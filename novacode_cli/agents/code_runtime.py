@@ -289,6 +289,35 @@ async def _script_deadline(seconds: float) -> AsyncIterator[None]:
         raise TimeoutError(message) from exc
 
 
+def _is_parse_error(error: str) -> bool:
+    """A parse-time SyntaxError: the snippet never ran, so a wrapped retry is safe."""
+    return "SyntaxError" in error and (
+        "parse error" in error or "Unexpected token" in error
+    )
+
+
+def _is_redeclaration(error: str) -> bool:
+    """A conflicting top-level declaration against the persistent eval scope."""
+    return "redeclaration" in error or "invalid redefinition" in error
+
+
+def _eval_retry_source(code: str, error: str) -> str | None:
+    """The wrapped retry for a parse-time eval failure, or ``None``.
+
+    Eval snippets run as bare scripts, so two whole classes of model errors
+    are parse-time failures that never executed anything — safe to retry once
+    with a wrapper: a ``return`` statement or leading statement is illegal in
+    a bare script but legal inside a function body, and a top-level
+    declaration collides with one that persisted from an earlier eval (a
+    block scopes it).
+    """
+    if _is_redeclaration(error):
+        return "{\n" + code + "\n}"
+    if _is_parse_error(error):
+        return "(async () => {\n" + code + "\n})()"
+    return None
+
+
 async def run_script(
     code: str,
     dispatch: Callable[[str], Awaitable[str]],
@@ -335,18 +364,32 @@ async def run_script(
     )
     try:
         repl = await open_repl(registry, thread)
+
+        def _translate(outcome: Any, error: str | None) -> str | None:
+            """The worker's error channel plus its outcome-level error field."""
+            if error is not None:
+                return error
+            if outcome.error_type:
+                if outcome.error_type == "Timeout":
+                    return f"QuickJS exceeded its {cpu_timeout:g}s interpreter timeout."
+                return f"{outcome.error_type}: {outcome.error_message}"
+            return None
+
         async with _script_deadline(wall_timeout):
             parent = contextvars.copy_context()
             source = (
                 code if expression else ("JSON.stringify(await (async () => {\n" + code + "\n})())")
             )
             outcome, error = await _run_worker(registry, thread, repl, source, runtime, proxy)
+            error = _translate(outcome, error)
+            retry = _eval_retry_source(code, error) if expression and error else None
+            if retry is not None:
+                outcome, retry_error = await _run_worker(
+                    registry, thread, repl, retry, runtime, proxy
+                )
+                error = _translate(outcome, retry_error)
             if error is not None:
                 return None, error
-            if outcome.error_type:
-                if outcome.error_type == "Timeout":
-                    return None, f"QuickJS exceeded its {cpu_timeout:g}s interpreter timeout."
-                return None, f"{outcome.error_type}: {outcome.error_message}"
             result = outcome.result
             if not expression:
                 result = None if result == "undefined" else json.loads(result)

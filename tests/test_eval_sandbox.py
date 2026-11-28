@@ -56,12 +56,13 @@ async def _eval_shared(
 async def test_eval_redeclaration_is_a_parse_error():
     """The trace's exact failure: top-level `let`/`const` bindings persist
     between evals in one thread, so re-declaring the same name in a later eval
-    throws `redeclaration of 'r'`. The escape hatch is block scoping."""
+    throws `redeclaration of 'r'`. The automatic block-scoped retry resolves
+    it (nothing ran, so the retry is safe)."""
     registry = _registry()
     first, error = await _eval_shared("let r = 1; r", registry)
     assert error is None and first == "1"
     second, error = await _eval_shared("let r = 2; r", registry)
-    assert error is not None and "redeclaration of 'r'" in error
+    assert error is None and second == "2", "the scoped retry resolves the collision"
     third, error = await _eval_shared("{ let r = 2; r }", registry)
     assert error is None and third == "2", "block scoping is the escape hatch"
 
@@ -88,6 +89,27 @@ async def test_sleep_is_capped_host_side():
     )
     assert error is None
     assert result == '{"slept_ms":10000}'
+
+
+async def test_return_statement_is_retried_inside_a_function_body():
+    """A `return` is a parse error in a bare eval script but legal inside a
+    function body — the automatic IIFE retry turns it into a working call
+    (the trace's 'Expected a semicolon' / 'Unexpected token' failures)."""
+    result, error = await _eval_shared(
+        "const rows = [1, 2, 3]\nreturn rows.length", _registry()
+    )
+    assert error is None
+    assert result == "3"
+
+
+async def test_redeclaration_against_a_persistent_binding_is_retried_scoped():
+    """`let r` from an earlier eval makes a later `let r` a redeclaration; the
+    automatic block-scoped retry runs the snippet in a fresh scope."""
+    registry = _registry()
+    first, error = await _eval_shared("let r = 1; r", registry)
+    assert error is None
+    second, error = await _eval_shared("let r = 2; r", registry)
+    assert error is None and second == "2", "the scoped retry resolves the collision"
 
 
 def test_recovery_hints_name_the_actual_trap():
