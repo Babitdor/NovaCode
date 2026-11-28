@@ -291,9 +291,7 @@ async def _script_deadline(seconds: float) -> AsyncIterator[None]:
 
 def _is_parse_error(error: str) -> bool:
     """A parse-time SyntaxError: the snippet never ran, so a wrapped retry is safe."""
-    return "SyntaxError" in error and (
-        "parse error" in error or "Unexpected token" in error
-    )
+    return "SyntaxError" in error and ("parse error" in error or "Unexpected token" in error)
 
 
 def _is_redeclaration(error: str) -> bool:
