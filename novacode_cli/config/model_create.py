@@ -654,9 +654,11 @@ def _build_chat_model(
         )
         if provider == "openrouter":
             # OpenRouter is OpenAI-compatible: same client, custom base URL + key.
+            # OPENROUTER_BASE_URL overrides the default so a compression proxy
+            # (billion-context) or a gateway can sit in front.
             from novacode_cli.config.model_manager import OPENROUTER_BASE_URL
 
-            openai_kwargs["base_url"] = OPENROUTER_BASE_URL
+            openai_kwargs["base_url"] = os.environ.get("OPENROUTER_BASE_URL") or OPENROUTER_BASE_URL
             # Resolve via settings (keyring-or-env) then env — a key saved to the
             # system keychain is NOT in os.environ on a fresh session, so reading
             # os.environ alone left the model with api_key=None on every restart.
@@ -668,7 +670,12 @@ def _build_chat_model(
             from novacode_cli.config.model_manager import MODEL_PRESETS
             from novacode_cli.config.opencode_gateway import headers, protocol
 
-            openai_kwargs["base_url"] = MODEL_PRESETS[provider]["base_url"]
+            openai_kwargs["base_url"] = (
+                os.environ.get(
+                    "OPENCODE_ZEN_BASE_URL" if provider == "opencode_zen" else "OPENCODE_BASE_URL"
+                )
+                or MODEL_PRESETS[provider]["base_url"]
+            )
             # Keyring-aware (see openrouter note): os.environ alone was empty on a
             # restart even with the key saved, so OpenCode silently 401'd.
             openai_kwargs["api_key"] = getattr(

@@ -67,6 +67,37 @@ cached=Y (cache hit Z%)` plus a `compress` event. In-session, `/acp` and
 `/acp-cache` are billion-context tool calls the model can make — Nova sees
 them as ordinary tool calls.
 
+## Does it work for other providers? — yes, with exceptions
+
+The `/bili/` lane works by overriding a provider's base URL, so *any provider
+whose endpoint Nova lets you override* routes through the proxy. Measured
+against the catalog:
+
+| Provider family | Override | Routs through bili? |
+|---|---|---|
+| 216 catalog providers (Mistral, Groq, Cerebras, xAI, DeepSeek, Kimi, MiniMax, Alibaba, …) | `<PROVIDER>_BASE_URL` | **Yes** — resolved on every call |
+| OpenAI | `OPENAI_BASE_URL` (or `/model`) | **Yes** (API-key auth always; plan auth keeps an explicit override) |
+| Anthropic | `ANTHROPIC_BASE_URL` (or `/model`) | **Yes** — as of v1.2.97 |
+| OpenRouter | `OPENROUTER_BASE_URL` | **Yes** — as of v1.2.97 |
+| OpenCode / OpenCode Zen | `OPENCODE_BASE_URL` / `OPENCODE_ZEN_BASE_URL` | **Yes** — as of v1.2.97 |
+| Ollama | `OLLAMA_HOST` (its own) | Partly — loopback is usually excluded from the proxy anyway |
+| Command Code | none | No — endpoint is fixed by the provider's routing split |
+| Google / Vertex | `GOOGLE_GEMINI_BASE_URL` (SDK) | Only via the SDK, not Nova's override |
+| Bedrock | AWS endpoint config | No — SigV4 signing; bili documents AWS as unsupported |
+
+Run this to confirm on your machine:
+
+```python
+from novacode_cli.config.model_manager import MODEL_PRESETS, provider_base_url
+import os
+os.environ["DEEPSEEK_BASE_URL"] = "http://localhost:8787/bili/https://api.deepseek.com"
+provider_base_url("deepseek")   # -> the proxy URL
+```
+
+A regression test (`test_every_openai_compatible_provider_resolves_its_override`)
+sweeps the whole catalog, so a provider that stops honoring its override fails
+CI rather than silently bypassing the proxy.
+
 ## Caveats to know before relying on it
 
 - **Only HTTP clients are routed.** Nova's MCP servers, subagents running
