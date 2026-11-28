@@ -532,7 +532,6 @@ def _build_chat_model(
         # Anthropic Messages route (400 elsewhere), every other model on Chat
         # Completions. The public /models list confirms the split by prefix.
         from novacode_cli.config.model_manager import COMMANDCODE_BASE_URL
-
         from novacode_cli.config.nova_config import _config_bool
 
         api_key = settings.commandcode_api_key or os.environ.get("COMMANDCODE_API_KEY")
@@ -732,9 +731,12 @@ def _build_chat_model(
             except Exception:  # noqa: BLE001 — config is best-effort here
                 base_url = None
             base_url = base_url or os.environ.get("OPENAI_BASE_URL")
-            if auth_mode == "chatgpt":
+            if auth_mode == "chatgpt" and not os.environ.get("OPENAI_BASE_URL"):
                 # ChatGPT-plan tokens are valid only for OpenAI's public
-                # Responses endpoint, regardless of a saved custom API URL.
+                # Responses endpoint. An explicit OPENAI_BASE_URL is kept: a
+                # local proxy that forwards to that endpoint (billion-context,
+                # a gateway) is the user's deliberate routing choice, and
+                # dropping it silently bypassed the proxy.
                 base_url = None
             if auth_mode == "api_key" and not openai_key and not base_url:
                 raise ValueError("OpenAI API-key auth is selected, but no API key is configured.")
@@ -857,6 +859,18 @@ def _build_chat_model(
         # omitting it failed with "Could not resolve authentication method".
         if key := settings.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY"):
             thinking_kwargs["api_key"] = key
+        # Custom Anthropic-compatible endpoint (a compression proxy such as
+        # billion-context, LiteLLM, a self-hosted gateway…). Saved by /model,
+        # overridable per-shell via ANTHROPIC_BASE_URL. Without this the client
+        # always went to api.anthropic.com and the proxy was silently bypassed.
+        anthropic_base_url = None
+        try:
+            anthropic_base_url = nova_config.get_model_base_url()
+        except Exception:  # noqa: BLE001 — config is best-effort here
+            anthropic_base_url = None
+        anthropic_base_url = anthropic_base_url or os.environ.get("ANTHROPIC_BASE_URL")
+        if anthropic_base_url:
+            thinking_kwargs["base_url"] = anthropic_base_url
         return ChatAnthropic(
             model_name=model_name,
             max_tokens=20_000,  # type: ignore[arg-type]
