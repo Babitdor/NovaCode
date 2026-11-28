@@ -25,6 +25,26 @@ HOST_CANCEL_GRACE = 0.5
 REPL_START_TIMEOUT = 30
 
 BOOTSTRAP = """
+// JSON.stringify silently DROPS undefined values, so `{file_path: x}` with an
+// undefined `x` reaches the host as {} — the schema gate sees a missing key,
+// and a tool that reads it crashes deep inside ("cannot read property 'trim'
+// of undefined"), far from the real mistake. Refuse it here instead, naming
+// the argument that was undefined.
+globalThis.__nova_guard = (args, label) => {
+  if (args === null || typeof args !== 'object') {
+    throw new TypeError(label + ' must be passed an object; got ' + typeof args + '.');
+  }
+  const bad = Object.keys(args).filter((k) => args[k] === undefined);
+  if (bad.length) {
+    throw new TypeError(
+      label + ' was called with undefined ' +
+      (bad.length === 1 ? 'argument' : 'arguments') + ': ' + bad.join(', ') +
+      '. The value is probably a variable from an earlier eval; read it first ' +
+      'or pass it inline.'
+    );
+  }
+  return args;
+};
 globalThis.tools = Object.freeze({
   search: (options = {}) => __nova_mcp({raw:JSON.stringify({
     limit:5, ...options, namespace:'tools', action:'search'
@@ -36,7 +56,8 @@ globalThis.tools = Object.freeze({
     namespace:'tools', action:'describe', tool_name
   })}).then(JSON.parse),
   call: (tool_name, args = {}) => __nova_mcp({raw:JSON.stringify({
-    namespace:'tools', action:'call', tool_name, arguments:args
+    namespace:'tools', action:'call', tool_name,
+    arguments: __nova_guard(args, 'tools.call')
   })}).then(JSON.parse),
   checkpoint: (name, value) => __nova_mcp({raw:JSON.stringify({
     namespace:'checkpoint', name, value
@@ -50,7 +71,8 @@ globalThis.mcp = Object.freeze({
     action:'describe', server_name, tool_name
   })}).then(JSON.parse),
   call: (server_name, tool_name, args = {}) => __nova_mcp({raw:JSON.stringify({
-    action:'call', server_name, tool_name, arguments:args
+    action:'call', server_name, tool_name,
+    arguments: __nova_guard(args, 'mcp.call')
   })}).then(JSON.parse)
 });
 globalThis.task = (options) => __nova_mcp({raw:JSON.stringify({

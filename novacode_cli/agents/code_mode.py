@@ -161,6 +161,41 @@ def _require_intermediate_size(encoded: str) -> str:
     return encoded
 
 
+def _is_pending_resource(text: str) -> bool:
+    """A result that does not exist YET: the thing asked for is still running.
+
+    Typical of CI/deployment CLIs (``gh run view --log`` before the run
+    finishes, ``docker logs`` on a starting container, a queue still
+    processing). Retrying immediately fails identically, so the hint has to
+    say "wait for completion", not the generic side-effect boilerplate.
+    """
+    lowered = text.lower()
+    pending = (
+        "still in progress",
+        "not finished yet",
+        "is still running",
+        "has not completed",
+        "not yet complete",
+        "no logs available",
+        "logs will be available when",
+        "is pending",
+        "queued",
+    )
+    guarded = ("logs", "run", "job", "deployment", "build", "task", "status", "artifact")
+    return any(marker in lowered for marker in pending) and any(
+        word in lowered for word in guarded
+    )
+
+
+def _is_undefined_argument(text: str) -> bool:
+    """A JavaScript ``undefined`` reached a tool argument (usually a stale var)."""
+    lowered = text.lower()
+    return (
+        "cannot read propert" in lowered
+        and "undefined" in lowered
+    ) or ("of undefined" in lowered and "typeerror" in lowered)
+
+
 def _recovery_hint(exc: Exception, outcomes: list[dict], *, omitted: bool) -> str:
     """Tell the next attempt what it can safely resume."""
     failure_text = str(exc)
@@ -183,6 +218,21 @@ def _recovery_hint(exc: Exception, outcomes: list[dict], *, omitted: bool) -> st
             "leave the value in its final expression instead of writing `return`. "
             "For Markdown, use quoted strings or join an array of lines with '\\n'. "
             "Escape template backticks once."
+        )
+    if _is_pending_resource(failure_text):
+        return (
+            "The command asked for a result that does not exist YET (the run, job "
+            "or deployment is still in progress), so retrying it immediately will "
+            "fail the same way. Use the platform's wait/`--watch` form, or poll "
+            "with a bounded `await sleep(ms)` between status checks, and only "
+            "fetch logs or artifacts after the status reports completion."
+        )
+    if _is_undefined_argument(failure_text):
+        return (
+            "A tool was called with an argument that was `undefined` — usually a "
+            "variable from a previous eval that no longer exists, or a missing key "
+            "on an object. Read the value first (`console.log`/inspect it), or pass "
+            "it inline in this snippet; do not retry the identical call."
         )
     hints = []
     timed_out = _failure_kind(exc) == "timeout" or any(
