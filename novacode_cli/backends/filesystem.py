@@ -229,6 +229,46 @@ def _decode_text_bytes(raw: bytes) -> str:
     return raw.decode("latin-1", errors="replace")
 
 
+#: An ellipsis is never literally in a source file; it means the argument was
+#: copied from output that had already been truncated (a tool result preview).
+_ELLIPSIS = re.compile(r"(?:\u2026|\.\.\.(?![\w./]))")
+#: A probe fragment shorter than this is a generic word, not a location signal.
+_MIN_FRAGMENT = 12
+
+
+def _looks_truncated(old_string: str) -> bool:
+    """Whether *old_string* carries a truncation ellipsis rather than real text."""
+    return bool(_ELLIPSIS.search(old_string))
+
+
+def _locate_edit_region(content: str, old_string: str) -> int | None:
+    """Best-effort line number where a non-matching *old_string* begins.
+
+    A long single-line ``old_string`` (an inline arrow function, a minified
+    expression) can never match one file line, and comparing the whole first
+    line — as this used to — found nothing at all, so the model got no
+    feedback. Instead, probe short fragments (two or three adjacent
+    identifiers) from the start of ``old_string`` and report the first line
+    containing one. Single generic words are deliberately not probed: matching
+    ``function`` or ``return`` would point at an unrelated line and send the
+    model to the wrong place, which is worse than saying nothing was found.
+    """
+    lines = content.splitlines()
+    if not lines or not old_string.strip():
+        return None
+    words = re.findall(r"[A-Za-z_$][\w$]*(?:\s*\([^)]{0,40}\))?", old_string)
+    for size in (3, 2):
+        for start in range(max(1, len(words) - size + 1)):
+            fragment = " ".join(words[start : start + size]).strip()
+            if len(fragment) < _MIN_FRAGMENT:  # too generic to be a signal
+                continue
+            needle = re.sub(r"\s+", " ", fragment)
+            for number, line in enumerate(lines, 1):
+                if needle in re.sub(r"\s+", " ", line):
+                    return number
+    return None
+
+
 class OptimizedFilesystemBackend(FilesystemBackend):
     """FilesystemBackend with a non-hanging grep fallback and regex support."""
 
@@ -242,7 +282,9 @@ class OptimizedFilesystemBackend(FilesystemBackend):
                 target = self._resolve_path(file_path)
                 library = target.parent.parent
                 if library.name == "skills" and library.parent.name in {
-                    ".nova", ".agents", ".claude",
+                    ".nova",
+                    ".agents",
+                    ".claude",
                 }:
                     from novacode_cli.skills.schema import prepare_skill_content
 
@@ -408,8 +450,12 @@ class OptimizedFilesystemBackend(FilesystemBackend):
         from novacode_cli.backends.native_search import ugrep_search
 
         native = ugrep_search(
-            pattern, base_full, include_glob, use_regex=use_regex,
-            skip_dirs=_SKIP_DIRS, timeout=_GREP_TIMEOUT,
+            pattern,
+            base_full,
+            include_glob,
+            use_regex=use_regex,
+            skip_dirs=_SKIP_DIRS,
+            timeout=_GREP_TIMEOUT,
         )
         if native is not None:
             if self.virtual_mode:
@@ -588,8 +634,7 @@ class OptimizedFilesystemBackend(FilesystemBackend):
 
         try:
             walk = (
-                [(str(root), [], [base_full.name])] if base_full.is_file()
-                else os.walk(str(root))
+                [(str(root), [], [base_full.name])] if base_full.is_file() else os.walk(str(root))
             )
             for dirpath, dirnames, filenames in walk:
                 if probe is not None and matched >= probe:
@@ -615,7 +660,8 @@ class OptimizedFilesystemBackend(FilesystemBackend):
                     if include_glob:
                         rel_path = fp.relative_to(root).as_posix()
                         if not wcglob.globmatch(
-                            rel_path, include_glob,
+                            rel_path,
+                            include_glob,
                             flags=wcglob.BRACE | wcglob.GLOBSTAR | wcglob.MATCHBASE,
                         ):
                             continue
@@ -761,9 +807,7 @@ class OptimizedFilesystemBackend(FilesystemBackend):
         except Exception:  # noqa: BLE001 — a suggestion must never break the read
             return ""
 
-    def _read_fallback_encoding(
-        self, file_path: str, offset: int, limit: int
-    ) -> ReadResult | None:
+    def _read_fallback_encoding(self, file_path: str, offset: int, limit: int) -> ReadResult | None:
         """Re-read ``file_path`` trying non-utf-8 encodings; ``None`` if all fail."""
         try:
             raw = self._resolve_path(file_path).read_bytes()
@@ -822,21 +866,27 @@ class OptimizedFilesystemBackend(FilesystemBackend):
             content = self._resolve_path(file_path).read_text(encoding="utf-8", errors="replace")
         except (OSError, RuntimeError, ValueError):
             return None
-        first = next((ln for ln in old_string.splitlines() if ln.strip()), "")
-        needle = re.sub(r"\s+", " ", first).strip()
-        if not needle:
-            return None
-        # Whitespace-insensitive locate: indentation / internal-spacing drift is
-        # the most common reason an otherwise-correct old_string doesn't match.
-        for i, line in enumerate(content.splitlines(), 1):
-            norm = re.sub(r"\s+", " ", line).strip()
-            if norm and needle in norm:
-                return (
-                    f"Hint: no exact match, but line {i} is close:\n  {i}: {line}\n"
-                    "old_string must match byte-for-byte (indentation, quotes, trailing "
-                    f"spaces). Re-read around line {i} and copy the exact text."
-                )
-        return None
+        if _looks_truncated(old_string):
+            return (
+                "Hint: old_string contains an ellipsis ('…' or '...'), which is never "
+                "literally in a file — usually the argument was copied from truncated "
+                "output. Re-read the exact region with read_file and copy it verbatim."
+            )
+        line = _locate_edit_region(content, old_string)
+        if line is None:
+            return (
+                "Hint: nothing similar was found. The text may live in another file, or "
+                "the quoted fragments came from separate places. Search with grep for a "
+                "short distinctive fragment before retrying."
+            )
+        return (
+            f"Hint: no exact match, but the edit region starts near line {line}:\n"
+            f"  {line}: {content.splitlines()[line - 1]}\n"
+            "old_string must match byte-for-byte (indentation, quotes, trailing spaces, "
+            "line breaks). A long single-line old_string is usually wrapped differently "
+            f"in the file — re-read around line {line} and copy the exact text, or edit "
+            "a shorter unique fragment."
+        )
 
     # -- glob: prune noise during the walk + newest-first ---------------------
 
@@ -879,7 +929,8 @@ class OptimizedFilesystemBackend(FilesystemBackend):
             native_files = bfs_files(search_path, _SKIP_DIRS)
             walk = (
                 [(str(p.parent), [], [p.name]) for p in native_files]
-                if native_files is not None else os.walk(str(search_path))
+                if native_files is not None
+                else os.walk(str(search_path))
             )
             for dirpath, dirnames, filenames in walk:
                 dirnames[:] = [

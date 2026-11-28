@@ -182,18 +182,15 @@ def _is_pending_resource(text: str) -> bool:
         "queued",
     )
     guarded = ("logs", "run", "job", "deployment", "build", "task", "status", "artifact")
-    return any(marker in lowered for marker in pending) and any(
-        word in lowered for word in guarded
-    )
+    return any(marker in lowered for marker in pending) and any(word in lowered for word in guarded)
 
 
 def _is_undefined_argument(text: str) -> bool:
     """A JavaScript ``undefined`` reached a tool argument (usually a stale var)."""
     lowered = text.lower()
-    return (
-        "cannot read propert" in lowered
-        and "undefined" in lowered
-    ) or ("of undefined" in lowered and "typeerror" in lowered)
+    return ("cannot read propert" in lowered and "undefined" in lowered) or (
+        "of undefined" in lowered and "typeerror" in lowered
+    )
 
 
 def _recovery_hint(exc: Exception, outcomes: list[dict], *, omitted: bool) -> str:
