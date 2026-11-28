@@ -47,10 +47,31 @@ get a specific hint:
 
 Both match on the error text, so they work whichever CLI produced it.
 
+## Fix: a failed edit explains itself
+
+A live `edit_file` failed on a long single-line `old_string` for an inline
+arrow function that the file wraps across several lines. Two things went wrong:
+
+- The upstream error echoes the **entire** `old_string` back — 111 characters
+  of one line with no indication of what to change.
+- Nova's recovery hint required one file line to contain the whole first line
+  of `old_string`, which a flattened multi-line fragment can never satisfy, so
+  the hint **never fired**.
+
+The hint now distinguishes the actual causes:
+
+| Situation | What the model is told |
+|---|---|
+| `old_string` contains `…` or `...` | it was copied from **truncated output** — re-read the region and copy it verbatim |
+| Long/reformatted fragment | the **actual line** where the edit region starts, with the byte-for-byte reminder and "edit a shorter unique fragment" |
+| Nothing similar in the file | say so, and suggest `grep` for a distinctive fragment — rather than pointing at a generic word like `function` |
+
+Escape sequences are not mistaken for truncation: spread (`[...a, ...b]`),
+optional access (`obj?.value`) and `join(".")` all still rank as normal text.
+
 ## Tests
 
-`tests/test_dispatch_failure_hints.py`: ten cases covering five
-pending-resource phrasings, the side-effect hint still applying to ordinary
-failures, and both halves of the bridge guard — an undefined argument produces
-**zero dispatches** with the argument named, while a defined one still goes
-through.
+`tests/test_dispatch_failure_hints.py` and
+`tests/test_edit_failure_feedback.py`: pending-resource phrasings, the bridge
+guard (undefined argument → zero dispatches, defined → dispatch), the three
+edit-miss shapes above, and the ellipsis false-positive cases.
