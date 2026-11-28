@@ -38,27 +38,56 @@ field), so no shell export is required.
 
 ### What had to change in Nova
 
-Two gaps silently bypassed a proxy. Both are fixed:
+Measured against the real SDKs (not assumed):
 
-1. **The Anthropic provider ignored `ANTHROPIC_BASE_URL` entirely.** It always
-   built `ChatAnthropic` against the public endpoint, so a compression proxy
-   was never reached. It now honors a saved `/model` endpoint and the
-   `ANTHROPIC_BASE_URL` environment override, like the OpenAI-compatible path.
-2. **The OpenAI ChatGPT-plan path discarded an explicit `OPENAI_BASE_URL`.** The
-   plan-token guard (ChatGPT tokens are only valid for OpenAI's public
-   Responses endpoint) blanked any override; it now keeps one the user set
-   explicitly, since a local proxy forwarding to that same endpoint is a
-   deliberate routing choice. A merely *saved* override still falls back to the
-   public endpoint for plan auth.
+| Path | Before | Outcome |
+|---|---|---|
+| Anthropic, `ANTHROPIC_BASE_URL` env | **already worked** — the `anthropic` SDK reads the variable itself | no change needed |
+| Anthropic, saved `/model` endpoint | ignored | **fixed** |
+| OpenAI, `OPENAI_BASE_URL` env | ignored — `langchain_openai` reads `OPENAI_API_BASE`, not this name | **fixed** |
+| OpenAI ChatGPT plan auth + explicit env | override discarded | **fixed** |
+| OpenRouter / OpenCode / OpenCode Zen | endpoint hardcoded, env var ignored | **fixed** |
+| 216 other catalog providers | already resolved `<PROVIDER>_BASE_URL` | no change needed |
 
-Regression tests: `tests/test_provider_endpoint_override.py`.
+The OpenAI-family gap mattered most: `OPENAI_BASE_URL` is the name
+billion-context documents for OpenAI-style clients, and Nova previously
+dropped it, so those clients went direct no matter what the shell said.
+
+The OpenAI ChatGPT-plan guard still exists — ChatGPT tokens are only valid for
+OpenAI's public Responses endpoint — but it now keeps an override the user set
+*explicitly*, since a local proxy forwarding to that same endpoint is a
+deliberate routing choice. A merely *saved* override still falls back to the
+public endpoint under plan auth.
+
+Regression tests: `tests/test_provider_endpoint_override.py` (including a sweep
+over every provider with a declared override variable).
+
+**Verification — live, not just unit tests.** With bili 0.1.217 actually
+running (port 8899; 8787 was occupied on this machine), a Nova-built client
+for each fixed path was invoked with a deliberately invalid key. Every case
+produced **+1 request in bili's `/__bili/stats` counter** and a
+`processTurn` line in the log — the request reached the proxy and bili
+forwarded it, with the upstream's own 401 coming back:
+
+| Provider | Override | bili requests | Result |
+|---|---|---|---|
+| DeepSeek | `DEEPSEEK_BASE_URL` | +1 (upstream `https://api.deepseek.com`) | upstream 401 |
+| OpenRouter | `OPENROUTER_BASE_URL` | +1 | upstream error |
+| Anthropic | `ANTHROPIC_BASE_URL` | +1 | upstream 401 |
+| OpenAI | `OPENAI_BASE_URL` | +1 | upstream 401 |
+
+bili recorded the session with `lastModel: deepseek-chat` and
+`contextTokens: 4490`, confirming it parsed the real payload rather than
+blind-tunnelling it. Compression itself (folding a long conversation into
+summaries) was **not** exercised — these were single short requests.
 
 ## Verify it is actually compressing
 
 ```
 curl -s http://localhost:8787/__bili/health     # {"ok":true,"upstream":"https://api.anthropic.com"}
+# if 8787 is taken, start bili with --port N and use N here and below
 # send one Nova message, then:
-curl -s http://localhost:8787/__bili/stats      # per-request rounds
+curl -s http://localhost:8787/__bili/stats      # per-session request counters
 ```
 
 Watch `~/.local/state/billion-context/bili.log` for a `processTurn` line per

@@ -866,10 +866,10 @@ def _build_chat_model(
         # omitting it failed with "Could not resolve authentication method".
         if key := settings.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY"):
             thinking_kwargs["api_key"] = key
-        # Custom Anthropic-compatible endpoint (a compression proxy such as
-        # billion-context, LiteLLM, a self-hosted gateway…). Saved by /model,
-        # overridable per-shell via ANTHROPIC_BASE_URL. Without this the client
-        # always went to api.anthropic.com and the proxy was silently bypassed.
+        # Custom Anthropic-compatible endpoint: a saved /model endpoint or the
+        # ANTHROPIC_BASE_URL override. The anthropic SDK already reads that
+        # variable itself; passing it explicitly also covers the saved value,
+        # which the SDK never saw.
         anthropic_base_url = None
         try:
             anthropic_base_url = nova_config.get_model_base_url()
