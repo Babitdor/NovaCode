@@ -4,6 +4,7 @@ Provides pre-configured templates for popular MCP servers that can be easily
 installed and configured through the /mcp command.
 """
 
+import os
 from typing import Any
 
 from novacode_cli.mcp.config import MCPServerConfig
@@ -223,6 +224,28 @@ MCP_PRESETS: dict[str, dict[str, Any]] = {
             "env": {},
         },
     },
+    "agentmemory": {
+        "name": "AgentMemory MCP",
+        "description": (
+            "Persistent memory shared across coding agents: session capture, BM25/vector/"
+            "graph recall, lessons, live viewer. Start it once with "
+            "`npx -y @agentmemory/agentmemory@latest`; the full toolset needs that server"
+        ),
+        "package": "@agentmemory/mcp",
+        "config": {
+            "transport": "stdio",
+            "command": "npx",
+            "args": ["-y", "@agentmemory/mcp"],
+            "env": {
+                # Unset values expand to empty strings and the shim falls back
+                # to http://localhost:3111 with the generated local secret.
+                "AGENTMEMORY_URL": "${AGENTMEMORY_URL}",
+                "AGENTMEMORY_SECRET": "${AGENTMEMORY_SECRET}",
+            },
+        },
+        # No setup prompt: both values are optional and the shim has defaults.
+        "env_mapping": {},
+    },
     "cua-driver": {
         "name": "CUA Driver MCP",
         "description": "Desktop computer automation using an installed CUA Driver",
@@ -388,7 +411,15 @@ def create_config_from_preset(
         env_mapping = preset.get("env_mapping", {})
         new_env = {}
         for env_key, env_value in config["env"].items():
-            if "{" in env_value:
+            if env_value.startswith("${") and env_value.endswith("}"):
+                # Shell pass-through (${VAR}). The adapter preserves an
+                # undefined reference *literally*, so pass it only when the
+                # variable is actually set: otherwise the child receives the
+                # string "${VAR}" instead of its own default.
+                shell_value = os.environ.get(env_value[2:-1])
+                if shell_value:
+                    new_env[env_key] = shell_value
+            elif "{" in env_value:
                 # Find the corresponding user input
                 for input_key, mapped_env_key in env_mapping.items():
                     if mapped_env_key == env_key and input_key in user_inputs:

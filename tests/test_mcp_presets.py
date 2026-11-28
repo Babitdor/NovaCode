@@ -19,7 +19,12 @@ def test_preset_installation_resolves_inputs_without_mutating_template(name: str
     assert config is not None
     assert config.command is None or "{" not in config.command
     assert all("{" not in arg for arg in config.args)
-    assert all("{" not in value for value in config.env.values())
+    # ${VAR} is a deliberate shell pass-through the MCP launch expands from the
+    # environment; anything else with braces is an unresolved setup input.
+    assert all(
+        value.startswith("${") and value.endswith("}") or "{" not in value
+        for value in config.env.values()
+    )
     assert config.description == preset["description"]
     assert preset == before
 
