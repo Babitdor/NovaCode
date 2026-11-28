@@ -185,20 +185,39 @@ async def test_fake_stream_routing_sessions_cancel_and_bound_tools(
             await release.wait()
         return cli.Turn(text="Reply", session="native-" + agent, usage={"input_tokens": 5})
 
+    async def converge(predicate, message: str) -> None:
+        """Wait for the background room worker, never for a fixed interval.
+
+        ``runtime.send`` only enqueues; the worker dispatches later. Fixed
+        sleeps raced it on loaded CI runners (the dispatch had not happened
+        when a "latest call" assertion ran, so it read the previous call).
+        """
+        deadline = asyncio.get_running_loop().time() + 10
+        while asyncio.get_running_loop().time() < deadline:
+            if predicate():
+                return
+            await asyncio.sleep(0.02)
+        pytest.fail(message)
+
     monkeypatch.setattr(cli, "run", fake)
     store = RoomStore(project)
     runtime = RoomRuntime(store)
     await runtime.open()
     try:
         await runtime.send("dm:codex", "private")
-        await asyncio.sleep(0.3)
+        await converge(lambda: len(calls) >= 1, "the dm dispatch never started")
         await runtime.send("general", "@claude public")
-        await asyncio.sleep(0.3)
+        await converge(
+            lambda: len(calls) >= 2 and calls[1][0] == "claude",
+            "the public dispatch never started",
+        )
         assert calls[0][0] == "codex"
         assert "private" not in json.dumps(calls[1][1])
         await runtime.send("general", "@claude followup")
-        await asyncio.sleep(0.3)
-        assert calls[-1][2] == "native-claude"
+        await converge(
+            lambda: calls[-1][2] == "native-claude" and len(calls) >= 3,
+            "the followup dispatch never recorded its native session",
+        )
         await runtime.send("general", "@codex wait")
         await asyncio.wait_for(started.wait(), 2)
         job = store.rows("SELECT * FROM jobs WHERE status='working'")[0]
