@@ -251,6 +251,10 @@ def test_virtual_path_is_workspace_relative():
     )
 
 
+def test_filesystem_root_is_the_virtual_workspace_root():
+    assert not path_approval.requires_path_approval("ls", {"path": "/"})
+
+
 def test_real_graph_skips_inside_reads_and_pauses_outside(
     isolated_workspace: Path, tmp_path: Path
 ):

@@ -373,13 +373,17 @@ def _is_host_path(path: Path) -> bool:
         return False
     if os.name == "nt":
         return True
+    anchor = Path(path.anchor)
+    if path == anchor:
+        # "/" is the virtual workspace root, not a host location to ask about.
+        return False
     try:
         if path.exists():
             return True
     except OSError:
         return False
     parent = _nearest_existing(path.parent)
-    return parent is not None and parent != Path(path.anchor)
+    return parent is not None and parent != anchor
 
 
 def _resolve_target(raw: str, workspace: Path) -> Path | None:
