@@ -20891,17 +20891,33 @@ async def run_tui(
         sandbox_type=sandbox_type,
         sandbox_meta=sandbox_meta,
     )
+    # Keep stray output off the screen while Textual owns the terminal. Textual
+    # redirects prints to its own capture, but the shared Rich console (on Windows
+    # built around the real stdout buffer at import) and any logging handler that
+    # predates the app still write underneath the frame, and that text stays
+    # there until a later repaint covers those cells -- the "stale text only a
+    # scroll clears" artifact. The guard collects it instead, and it is printed
+    # once the terminal is ours again.
+    from novacode_cli.tui.output_guard import guard_output
+
+    stray = guard_output()
     # Give the UI loop more chances to run while shell worker threads drain output.
     previous_switch_interval = sys.getswitchinterval()
     sys.setswitchinterval(0.002)
     try:
-        await app.run_async()
+        with stray:
+            await app.run_async()
     finally:
         sys.setswitchinterval(previous_switch_interval)
         await app._save_session(
             pane=getattr(app, "_root_pane", None),
             task_status="crashed" if getattr(app, "_exception", None) else "active",
         )
+    if captured := stray.output():
+        # write(), not the Rich console: this text is unfiltered library output and
+        # must not be re-interpreted as markup.
+        with contextlib.suppress(OSError, ValueError):
+            sys.stderr.write(f"Output captured while the TUI was running:\n{captured}\n")
     if not getattr(app, "_exception", None):
         from novacode_cli.ui.exit_summary import print_exit_summary
 

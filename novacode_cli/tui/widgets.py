@@ -663,7 +663,20 @@ class MatrixRain(Static):
                     Segment("".join(line[x:j]) if s else " " * (j - x), s or Style.null())
                 )
                 x = j
-            strips.append(Strip(segments, cols).apply_style(background))
+            strip = Strip(segments)
+            if strip.cell_length != cols:
+                # One buffer cell is one terminal cell, except where a glyph is
+                # two (Matrix3's Japanese characters, whose neighbour is a ""
+                # filler). Joining such a pair with the next cell renders wider
+                # than the cells it covers, and a Strip that claims less than it
+                # paints shifts every column after it into the next cell's
+                # place. Measure, then crop/pad so the declared width is true.
+                strip = (
+                    strip.crop(0, cols)
+                    if strip.cell_length > cols
+                    else strip.extend_cell_length(cols, Style.null())
+                )
+            strips.append(strip.apply_style(background))
         return strips
 
     def render(self) -> Text:

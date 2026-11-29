@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from rich.cells import cell_len
+from rich.style import Style
+
 from novacode_cli.tui.app import MatrixRain
 
 _ART = "NOVA"
@@ -157,3 +160,30 @@ def test_render_shows_the_logo_over_the_rain():
     mw = _rain()
     mw._build_strips()
     assert _ART in mw.render().plain
+
+
+def test_a_wide_glyph_keeps_the_row_width_truthful():
+    """One buffer cell can be two terminal cells, and that must not shift a row.
+
+    Matrix3 writes a Japanese glyph into a cell and a "" into its neighbour,
+    because the glyph occupies both. Joining those two entries yields text two
+    cells wide for one buffer entry, so the Strip claims a width it does not
+    have and every cell after it paints one column late — the leftover text
+    that only clears when something later repaints the row.
+    """
+    mw = _rain(width=40)
+    mw._fill_buffers = lambda: None  # freeze the rain; paint one fixed row
+    cols = mw._col_count
+    style = Style(color="red")
+    mw._frame_lines[0][:] = [" "] * cols
+    for row in mw._frame_styles:
+        row[:] = [None] * cols
+    mw._frame_lines[0][2] = "生"  # one buffer entry, two terminal cells
+    mw._frame_lines[0][3] = "x"  # its filler cell, overwritten by a later frame
+    mw._frame_styles[0][2] = style
+    mw._frame_styles[0][3] = style  # one run: both cells share a style
+
+    strip = mw._build_strips()[0]
+
+    assert strip.cell_length == cols, "the row must still fill the grid"
+    assert cell_len(strip.text) == cols, "a Segment cannot be wider than its cells"
