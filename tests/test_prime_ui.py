@@ -274,7 +274,14 @@ async def test_plan_composer_toggle_uses_plan_agent_and_keeps_draft(  # noqa: PL
         await pilot.pause()
         assert app.focused is toggle
         await pilot.press("enter")
-        await pilot.pause()
+        # The button handler runs as its own task. Refocusing the prompt is its
+        # final step, so waiting for it means the toggle has fully settled; a
+        # single pause could resume before the state flipped, which failed on a
+        # loaded Windows runner.
+        for _ in range(300):
+            if not app.session_state.plan_mode_enabled and app.focused is prompt:
+                break
+            await pilot.pause(0.01)
         assert not app.session_state.plan_mode_enabled
         assert app._active_agent() == (app.agent, app.backend)
         assert not app.screen.has_class("planning-mode")
