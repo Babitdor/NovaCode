@@ -100,6 +100,23 @@ def is_under_scratchpad(path: str | os.PathLike[str] | Path) -> bool:
     return resolved.is_relative_to(info.host_path)
 
 
+def is_under_any_scratchpad(path: str | os.PathLike[str] | Path) -> bool:
+    """True inside any scratchpad this process created.
+
+    Approval checks can run outside the plan-session context (HITL predicates,
+    delegated agents), where :func:`is_under_scratchpad` cannot see the owner.
+    Every registered scratchpad is Nova-created and removed at exit, so trusting
+    all of them is safe.
+    """
+    try:
+        resolved = Path(path).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return False
+    with _lock:
+        roots = list(_active.values())
+    return any(resolved.is_relative_to(root) for root in roots)
+
+
 def cleanup(session_id: str | None) -> None:
     """Remove and unregister the scratchpad for *session_id*."""
     if not session_id:

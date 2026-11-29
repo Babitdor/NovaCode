@@ -10,7 +10,8 @@ from pathlib import Path
 from rich.panel import Panel
 from rich.text import Text
 
-from .config.config import console
+from .config import config as _config
+from .config.config import MAIN_AGENT_ID, console
 
 
 class PathApprovalManager:
@@ -295,3 +296,165 @@ async def check_path_approval(path: Path | None = None) -> bool:
         return True
 
     return await manager.prompt_for_approval(path)
+
+
+# ---------------------------------------------------------------------------
+# Per-call access checks for file tools
+# ---------------------------------------------------------------------------
+
+#: File tools whose arguments name a host path, mapped to the argument that
+#: carries it. ``execute``/``shell`` run arbitrary commands and are judged by the
+#: shell policy; ``image_gen`` and ``file_outline`` already confine their target
+#: to the workspace in their own code.
+FILE_ACCESS_TOOLS: dict[str, tuple[str, ...]] = {
+    "read_file": ("file_path",),
+    "ls": ("path",),
+    # `glob` accepts an absolute host target as the pattern too, so both the
+    # base directory and the pattern are checked.
+    "glob": ("path", "pattern"),
+    "grep": ("path",),
+    "write_file": ("file_path",),
+    "edit_file": ("file_path",),
+    "NotebookEditTool": ("file_path",),
+    "read_memory": ("path",),
+    "write_memory": ("path",),
+}
+
+#: Workspaces agents were explicitly built for (Cowork grants, team workers,
+#: server roots). They are approved exactly like the launch workspace.
+_SERVED_WORKSPACES: set[Path] = set()
+
+
+def register_workspace_root(root: str | Path | None) -> None:
+    """Record a workspace an agent was built for, so its files need no prompt."""
+    if not root:
+        return
+    try:
+        _SERVED_WORKSPACES.add(Path(root).expanduser().resolve())
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return
+
+
+def _workspace_root(workspace_root: str | Path | None = None) -> Path:
+    if workspace_root:
+        try:
+            return Path(workspace_root).expanduser().resolve()
+        except (OSError, RuntimeError, TypeError, ValueError):
+            pass
+    try:
+        return _config.settings.get_workspace_root().resolve()
+    except Exception:  # noqa: BLE001 — an unreadable setting must not widen trust
+        return Path.cwd().resolve()
+
+
+def _resolve_target(raw: str, workspace: Path) -> Path | None:
+    """The real host path a file-tool argument names, or None if unresolvable.
+
+    Mirrors how the backend routes paths: a real host path (one that exists or
+    whose parent exists) is used as-is; a ``/``-rooted path that is not real is
+    virtual and resolves through the workspace routes; a relative path is
+    rooted at the workspace.
+    """
+    norm = str(raw).replace("\\", "/").strip()
+    if not norm:
+        return None
+    path = Path(norm)
+    try:
+        if path.is_absolute() and (path.exists() or path.parent.exists()):
+            return path.resolve()
+        if norm.startswith("/"):
+            from novacode_cli.utils.backend_paths import virtual_to_real_path
+
+            return virtual_to_real_path(norm, agent_id=MAIN_AGENT_ID, workspace_root=workspace)
+        return (workspace / norm).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _tool_targets(
+    tool_name: str, args: dict, workspace_root: str | Path | None = None
+) -> list[Path]:
+    """Real paths a file-tool call would touch; empty when there is none."""
+    if tool_name not in FILE_ACCESS_TOOLS:
+        return []
+    workspace = _workspace_root(workspace_root)
+    if tool_name in {"read_memory", "write_memory"}:
+        from novacode_cli.tools.memory_tools import _resolve_memory_path
+
+        try:
+            target, _ = _resolve_memory_path(
+                args.get("memory_type", "user"), args.get("path")
+            )
+        except (OSError, ValueError, RuntimeError):
+            return []
+        return [target.resolve()]
+
+    targets: list[Path] = []
+    for key in FILE_ACCESS_TOOLS.get(tool_name, ()):
+        raw = args.get(key)
+        if isinstance(raw, str) and raw.strip():
+            target = _resolve_target(raw, workspace)
+            if target is not None:
+                targets.append(target)
+    return targets
+
+
+def _is_access_approved(
+    target: Path, workspace_root: str | Path | None = None
+) -> bool:
+    """True inside a served workspace, saved trust, a skills dir, or Nova's data."""
+    from novacode_cli.sessions.scratchpad import is_under_any_scratchpad
+
+    try:
+        target = target.resolve()
+    except (OSError, RuntimeError):
+        return False
+    if is_under_any_scratchpad(target):
+        return True
+    roots = [
+        *sorted(_SERVED_WORKSPACES),
+        _workspace_root(workspace_root),
+        # The launch/project workspace stays trusted even when a session names a
+        # narrower root (a Cowork grant or a worktree); its own broker narrows
+        # access further.
+        _workspace_root(),
+        _config.HOME_DIR,
+        _config.settings.get_shared_skills_dir(),
+        _config.settings.get_global_claude_skills_dir(),
+    ]
+    # The background agent server names its session workspace in the environment
+    # (see agents/async_workspace.py) instead of building through core_agent.
+    served_env = os.environ.get("NOVA_WORKSPACE_ROOT", "").strip()
+    if served_env:
+        roots.append(Path(served_env))
+    for root in roots:
+        try:
+            if target.is_relative_to(Path(root).resolve()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return PathApprovalManager().is_path_approved(target)
+
+
+def requires_path_approval(
+    tool_name: str, args: dict | None, workspace_root: str | Path | None = None
+) -> bool:
+    """True when a file tool would touch a path outside the approved set.
+
+    Per-call by design: approving one call never widens the set. Only the
+    workspace-trust screen and ``nova paths approve`` add a directory.
+    """
+    return any(
+        not _is_access_approved(t, workspace_root)
+        for t in _tool_targets(tool_name, args or {}, workspace_root)
+    )
+
+
+__all__ = [
+    "FILE_ACCESS_TOOLS",
+    "PathApprovalManager",
+    "check_path_approval",
+    "register_workspace_root",
+    "requires_path_approval",
+]
+

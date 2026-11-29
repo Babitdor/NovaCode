@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 from novacode_cli.config.config import console
 from novacode_cli.config.plan_mode import plan_tool_rejection
+from novacode_cli.path_approval import requires_path_approval
 from novacode_cli.security.policy import irreversible_consequence
 from novacode_cli.security.session_allow import get_session_allow
 
@@ -144,6 +145,21 @@ def evaluate_tool_actions(
                 decisions.append(
                     {"type": "reject", "reason": f"Policy denied: {tool_name} — {detail}"}
                 )
+                continue
+            # A file tool reaching outside the workspace and saved trust always
+            # asks. This sits after deny (a hard denial stays authoritative) and
+            # before every silent-resolution branch below, so auto-approve,
+            # --allowed-tools, decision-model review, and session "always allow"
+            # rules cannot answer it. Directory trust is granted only by the
+            # workspace screen and `nova paths approve`.
+            try:
+                outside_path = requires_path_approval(
+                    tool_name, args, getattr(session_state, "workspace_root", None)
+                )
+            except Exception:  # noqa: BLE001 — a broken check must ask, not allow
+                outside_path = True
+            if outside_path:
+                decisions.append(None)
                 continue
             if irreversible_consequence(tool_name, args) is not None:
                 # Pushing and publishing leave this machine for good. A

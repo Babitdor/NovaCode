@@ -7,6 +7,7 @@ before execution. Each configuration includes:
 
 Tool Categories:
 - Destructive operations: shell, execute, write_file, edit_file
+- Outside-workspace reads: read_file, ls, glob, grep (only untrusted paths)
 - External operations: web_search, fetch_url, browser_automate
 - Code execution: run_tests, start_dev_server
 - Memory operations: write_memory, read_memory
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
 from langchain.agents.middleware import InterruptOnConfig
-from langchain.agents.middleware.types import AgentState
+from langchain.agents.middleware.types import AgentState, ToolCallRequest
 from langchain.messages import ToolCall
 from langgraph.runtime import Runtime
 
@@ -60,18 +61,64 @@ class InterruptSpec:
         fields: Ordered list of ``(arg_key, FieldSpec)`` tuples.
         static_lines: Lines appended verbatim after the field block.
         warnings: Notice lines prefixed with ⚠️.
+        when: Optional predicate deciding whether a call interrupts at all.
+            Read tools use it so only outside-workspace access pauses the graph.
     """
 
     fields: list[tuple[str, FieldSpec]] = field(default_factory=list)
     static_lines: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    when: Callable[[ToolCallRequest], bool] | None = None
 
 
 # ---------------------------------------------------------------------------
-# Schema data — all 11 tool specs (the only thing that varies)
+# Schema data — every gated tool spec (the only thing that varies)
 # ---------------------------------------------------------------------------
+
+
+def _outside_approved_path(request: ToolCallRequest) -> bool:
+    """Interrupt only when a file tool would reach outside the approved paths.
+
+    Read tools run silently inside the workspace and saved trusted folders;
+    prompting for every read would train the user to approve blindly.
+    """
+    try:
+        from novacode_cli.path_approval import requires_path_approval
+
+        call = request.tool_call
+        return requires_path_approval(call.get("name", ""), call.get("args") or {})
+    except Exception:  # noqa: BLE001 — an unreadable check must ask, not allow
+        return True
+
 
 INTERRUPT_SPECS: dict[str, InterruptSpec] = {
+    "read_file": InterruptSpec(
+        fields=[
+            ("file_path", FieldSpec("File")),
+            ("offset", FieldSpec("Offset", default_display="0")),
+            ("limit", FieldSpec("Limit", default_display="default")),
+        ],
+        when=_outside_approved_path,
+    ),
+    "ls": InterruptSpec(
+        fields=[("path", FieldSpec("Directory", default_display="/"))],
+        when=_outside_approved_path,
+    ),
+    "glob": InterruptSpec(
+        fields=[
+            ("pattern", FieldSpec("Pattern")),
+            ("path", FieldSpec("Base directory", default_display="/")),
+        ],
+        when=_outside_approved_path,
+    ),
+    "grep": InterruptSpec(
+        fields=[
+            ("pattern", FieldSpec("Pattern")),
+            ("path", FieldSpec("Directory", default_display="/")),
+            ("glob", FieldSpec("File filter", default_display="any")),
+        ],
+        when=_outside_approved_path,
+    ),
     "computer_action": InterruptSpec(fields=[
         ("action", FieldSpec("VM input")), ("text", FieldSpec("Text", truncate=500)),
         ("keys", FieldSpec("Keys")), ("x", FieldSpec("X")), ("y", FieldSpec("Y")),
@@ -202,6 +249,13 @@ INTERRUPT_SPECS: dict[str, InterruptSpec] = {
         ],
         warnings=["Will write to memory file"],
     ),
+    "read_memory": InterruptSpec(
+        fields=[
+            ("memory_type", FieldSpec("Memory Type")),
+            ("path", FieldSpec("Path")),
+        ],
+        when=_outside_approved_path,
+    ),
     "duckduckgo_search": InterruptSpec(
         fields=[
             ("query", FieldSpec("Query")),
@@ -215,6 +269,41 @@ INTERRUPT_SPECS: dict[str, InterruptSpec] = {
 # The single args_schema for each tool — still unique per tool.
 # Kept separate from InterruptSpec because schemas are JSON blobs, not formatting rules.
 _INTERRUPT_ARG_SCHEMAS: dict[str, dict[str, Any]] = {
+    "read_file": {
+        "type": "object",
+        "properties": {
+            "file_path": {"type": "string", "description": "Absolute path to read"},
+            "offset": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1},
+        },
+        "required": ["file_path"],
+    },
+    "ls": {
+        "type": "object",
+        "properties": {"path": {"type": "string", "description": "Directory to list"}},
+        "required": ["path"],
+    },
+    "glob": {
+        "type": "object",
+        "properties": {
+            "pattern": {"type": "string", "description": "Glob pattern"},
+            "path": {"type": "string", "description": "Base directory"},
+        },
+        "required": ["pattern"],
+    },
+    "grep": {
+        "type": "object",
+        "properties": {
+            "pattern": {"type": "string", "description": "Literal text to find"},
+            "path": {"type": "string", "description": "Directory to search"},
+            "glob": {"type": "string", "description": "File filter"},
+            "output_mode": {
+                "type": "string",
+                "enum": ["files_with_matches", "content", "count"],
+            },
+        },
+        "required": ["pattern"],
+    },
     "NotebookEditTool": {
         "type": "object",
         "properties": {
@@ -359,6 +448,18 @@ _INTERRUPT_ARG_SCHEMAS: dict[str, dict[str, Any]] = {
         },
         "required": ["content"],
     },
+    "read_memory": {
+        "type": "object",
+        "properties": {
+            "memory_type": {
+                "type": "string",
+                "description": "Type of memory",
+                "enum": ["user", "project"],
+            },
+            "path": {"type": "string", "description": "Path to read"},
+        },
+        "required": [],
+    },
     "duckduckgo_search": {
         "type": "object",
         "properties": {
@@ -475,8 +576,11 @@ def get_interrupt_configs(*, extra_tools: Iterable[Any] = ()) -> dict[str, Inter
     )
     configs: dict[str, InterruptOnConfig] = {}
     for tool_name in names:
+        spec = INTERRUPT_SPECS.get(tool_name)
         if (
-            policy is not None
+            spec is not None
+            and spec.when is None
+            and policy is not None
             and policy.tool_default(tool_name) == "allow"
             and not policy.has_arg_rules(tool_name)
         ):
@@ -486,6 +590,8 @@ def get_interrupt_configs(*, extra_tools: Iterable[Any] = ()) -> dict[str, Inter
             "description": _format_interrupt_description,  # type: ignore[typeddict-item]
             "args_schema": _INTERRUPT_ARG_SCHEMAS.get(tool_name, {}),
         }
+        if spec is not None and spec.when is not None:
+            configs[tool_name]["when"] = spec.when  # type: ignore[typeddict-item]
         if tool_name == "computer_action":
             from novacode_cli.tools.computer_tools import ComputerActionInput
 

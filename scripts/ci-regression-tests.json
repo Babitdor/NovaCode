@@ -160,6 +160,7 @@
   "tests/test_rootapp_ui.py": 5.49,
   "tests/test_approval_policy.py": 1,
   "tests/test_approval_decisions.py": 1,
+  "tests/test_outside_path_approval.py": 6.0,
   "tests/test_tool_verdicts.py": 1.03,
   "tests/test_verdict_tool_uses_edit.py": 1,
   "tests/test_context_compaction.py": 2.47,

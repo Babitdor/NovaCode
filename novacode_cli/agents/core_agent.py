@@ -2223,6 +2223,11 @@ def create_agent_with_config(
 
     # Determine workspace root for path containment (resolves to subdirectory if applicable)
     workspace_root = Path(workspace_root) if workspace_root else settings.get_workspace_root()
+    # The outside-approval gate trusts a workspace exactly when an agent was
+    # explicitly built for it (Cowork grants, team workers, server roots).
+    from novacode_cli.path_approval import register_workspace_root
+
+    register_workspace_root(workspace_root)
     from novacode_cli.tools.notebook_tools import build_notebook_tool
 
     tools = [
