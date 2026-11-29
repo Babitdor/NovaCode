@@ -328,69 +328,50 @@ def test_focus_returns_to_the_prompt_after_the_window_regains_focus():
     assert asyncio.run(drive()) == (True, True, True)
 
 
-def test_message_body_paint_lays_out_only_when_size_changes(monkeypatch):
-    """ChatMessage._paint_body records SelectableStatic.update kwargs.
+async def test_streamed_body_lays_out_only_when_wrapped_height_changes():
+    """A streamed body re-lays-out the screen only when it gains a wrapped row.
 
-    A streaming body whose (width, newline count, longest segment) is unchanged
-    only needs a repaint; anything that changes its wrapped height — a taller
-    body, or a longer longest segment that re-wraps at the widget width — must
-    take the layout path or the newest streamed row gets clipped.
+    The old size proxy included the text's total width, which changes on every
+    token, so every flush re-arranged the whole transcript. Height is what the
+    layout depends on, including past the 20k-char live-preview cap where the
+    tail's length stops changing but its rows still can.
     """
-    from novacode_cli.tui.widgets import ChatMessage, SelectableStatic
+    from textual.app import App
+    from textual.widget import Widget
 
-    layouts: list[bool] = []
+    from novacode_cli.tui.widgets import ChatMessage
 
-    def recording(self, content, *, layout=True):  # noqa: ANN001, ANN202
-        layouts.append(layout)
+    class Host(App):
+        def compose(self):
+            yield ChatMessage(Text(""), "nova")
 
-    monkeypatch.setattr(SelectableStatic, "update", recording)
+    layouts: list[int] = []
+    real = Widget.refresh
 
-    body = SelectableStatic("")
-    body._nova_painted = None
+    def recording(self, *regions, repaint=True, layout=False, recompose=False):  # noqa: ANN001, ANN202
+        if layout and type(self).__name__ == "SelectableStatic":
+            layouts.append(1)
+        return real(self, *regions, repaint=repaint, layout=layout, recompose=recompose)
 
-    ChatMessage._paint_body(body, Text("line one"))
-    assert layouts == [True], "first paint establishes sizes"
-
-    ChatMessage._paint_body(body, Text("line two"))
-    assert layouts == [True, False], "same newline count, same longest segment: repaint only"
-
-    ChatMessage._paint_body(body, Text("line one\nline two"))
-    assert layouts == [True, False, True], "taller body: layout"
-
-    # Same newline count, but a much longer longest segment re-wraps at the
-    # widget width — the wrap-aware dims must catch it and lay out.
-    ChatMessage._paint_body(body, Text("line one\nline two " + "x" * 200))
-    assert layouts == [True, False, True, True], "longer longest segment re-wraps: layout"
-
-
-def test_message_body_paint_always_lays_out_once_saturated(monkeypatch):
-    """Past the streamed-tail cap the plain length stops changing while wrapped
-    line counts still can, so the dims proxy is unsound and layout is forced."""
-    from novacode_cli.tui.widgets import ChatMessage, SelectableStatic, _STREAM_SATURATED_CHARS
-
-    layouts: list[bool] = []
-
-    def recording(self, content, *, layout=True):  # noqa: ANN001, ANN202
-        layouts.append(layout)
-
-    monkeypatch.setattr(SelectableStatic, "update", recording)
-
-    body = SelectableStatic("")
-    body._nova_painted = None
-
-    first = Text("a" * _STREAM_SATURATED_CHARS)
-    second = Text("b" * (_STREAM_SATURATED_CHARS - 1) + "a")
-    assert len(first.plain) == len(second.plain), "same saturated length"
-    ChatMessage._paint_body(body, first)
-    ChatMessage._paint_body(body, second)
-    assert layouts == [True, True], "identical dims at saturation must still lay out"
-
-
-def test_stream_saturation_chars_match_live_preview_chars():
-    # The saturation force in ChatMessage._paint_body only makes sense at the
-    # same tail size the app caps live previews at — this pairing is
-    # load-bearing, so pin it.
-    from novacode_cli.tui import app as tui_app
-    from novacode_cli.tui import widgets as tui_widgets
-
-    assert tui_widgets._STREAM_SATURATED_CHARS == tui_app._LIVE_PREVIEW_CHARS
+    app = Host()
+    async with app.run_test(size=(60, 20)) as pilot:
+        message = app.query_one(ChatMessage)
+        body = message.query_one(".body")
+        message.update_body(Text("x"))
+        await pilot.pause()
+        Widget.refresh = recording  # type: ignore[method-assign]
+        try:
+            text = "word " * 4  # one wrapped row at this width
+            message.update_body(Text(text))
+            message.update_body(Text(text + "more"))
+            assert layouts == [], "same row count: repaint only"
+            message.update_body(Text("word " * 40))  # wraps to several rows
+            assert layouts == [1], "taller body: layout"
+            await pilot.pause()
+            assert body.size.height == body.get_content_height(body.size, app.size, body.size.width)
+            layouts.clear()
+            message.update_body(Text("word " * 40))
+            message.update_body(Text("other" + "word " * 39))  # same rows, new text
+            assert layouts == [], "same height: repaint only"
+        finally:
+            Widget.refresh = real  # type: ignore[method-assign]

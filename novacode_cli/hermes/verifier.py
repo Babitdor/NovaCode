@@ -19,6 +19,7 @@ verdict. Verification is a safety net, never a gate that can wedge a turn shut.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -138,7 +139,8 @@ class InlineVerifier:
             if model is None:
                 from novacode_cli.config.model_create import create_model
 
-                model = create_model()
+                # Imports the provider SDK on first use: seconds on a cold disk.
+                model = await asyncio.to_thread(create_model)
             resp = await model.ainvoke(
                 [HumanMessage(content=prompt)],
                 config={

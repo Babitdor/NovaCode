@@ -40,6 +40,7 @@ import asyncio
 import contextlib
 import logging
 import json
+import mimetypes
 import os
 import re
 import sys
@@ -98,6 +99,7 @@ from novacode_cli.tui.diff_preview import DiffPreview, diff_preview_style
 
 logger = logging.getLogger(__name__)
 
+from rich.console import Group
 from rich.markup import escape as _esc
 from rich.text import Text
 from textual import events, on, work
@@ -844,6 +846,11 @@ def _approval_details(action_requests: list[dict]) -> Text:
 
 #: Characters of in-progress prose kept in the live (pre-commit) preview.
 _LIVE_PREVIEW_CHARS = 20_000
+#: How much of the stream's end is rendered as live Markdown. Parsing and
+#: wrapping is ~5 ms per KB, repeated every 100 ms flush, so the whole 20k
+#: preview as Markdown would cost the loop about its entire budget. Text before
+#: this window stays plain until the answer commits as full Markdown.
+_LIVE_MARKDOWN_CHARS = 4_000
 
 #: Toast coalescing: non-transcript _log notices queue for this long and are
 #: flushed as ONE combined toast (see _combine_toasts).
@@ -1052,7 +1059,8 @@ def _paint(widget: Any, content: Any) -> None:
     width and line count almost never do — those frames only need a repaint.
     Identical content is skipped entirely.
 
-    ChatMessage._paint_body mirrors this contract with wrap-aware dims and a saturation force (widgets.py) — keep them in sync.
+    ChatMessage._paint_body does the same for streamed bodies, but compares Textual's
+    measured wrapped height instead of this text-size proxy (widgets.py).
     """
     if not isinstance(content, (str, Text)):
         # A Group/Markdown/Table: its size is not knowable from text, so take
@@ -3041,6 +3049,9 @@ class NovaApp(App):
         # Build the slash-autocomplete skill list off the loop now: built lazily
         # on the first "/" keystroke it scans ~750 SKILL.md files on the loop.
         threading.Thread(target=self._get_skill_names, name="nova-skill-names", daemon=True).start()
+        # The first mimetypes lookup (any file read) loads the Windows registry:
+        # seconds on the loop that once froze the UI. Do it off-thread now.
+        threading.Thread(target=mimetypes.init, name="nova-mimetypes", daemon=True).start()
         # Register Nova's palette and apply the saved (or default) theme first,
         # so the whole UI renders with the right colors from the first frame.
         self._apply_saved_theme()
@@ -3392,7 +3403,7 @@ class NovaApp(App):
         """Resume MatrixRain when the terminal regains OS focus."""
         from novacode_cli.tui.windows_input import restore_input_mode
 
-        restore_input_mode(getattr(self, "_driver", None))
+        restore_input_mode(getattr(self, "_driver", None), force=True)
         self._os_focused = True
         self._schedule_status_tick()
         rain = self._matrix_rain()
@@ -6767,6 +6778,22 @@ class NovaApp(App):
         self._stream_flush_scheduled = False
         self._paint_stream()
 
+    @staticmethod
+    def _stream_renderable(text: str) -> Any:
+        """Markdown for the live answer: all of it when short, else its recent end.
+
+        A long answer is split at a paragraph break (so a heading, list or
+        table is not cut open); an open code fence is re-opened in the window.
+        """
+        if len(text) <= _LIVE_MARKDOWN_CHARS:
+            return Markdown(text)
+        cut = text.find("\n\n", len(text) - _LIVE_MARKDOWN_CHARS)
+        cut = len(text) - _LIVE_MARKDOWN_CHARS if cut < 0 else cut + 2
+        head, tail = text[:cut], text[cut:]
+        if head.count("```") % 2:
+            tail = "```\n" + tail
+        return Group(Text(head, no_wrap=False), Markdown(tail))
+
     def _paint_stream(self) -> None:
         """Repaint the in-progress stream/reasoning widgets from their buffers.
 
@@ -6783,7 +6810,7 @@ class NovaApp(App):
             # text is committed as markdown on AssistantMessage; the viewport is
             # pinned to the end anyway.
             self._stream_msg.update_body(
-                Text(self._rope_tail(self._live_buf_parts, _LIVE_PREVIEW_CHARS))
+                self._stream_renderable(self._rope_tail(self._live_buf_parts, _LIVE_PREVIEW_CHARS))
             )
             painted = True
         if self._reason_msg is not None:
@@ -16586,7 +16613,7 @@ class NovaApp(App):
         finally:
             from novacode_cli.tui.windows_input import restore_input_mode
 
-            restore_input_mode(getattr(self, "_driver", None))
+            restore_input_mode(getattr(self, "_driver", None), force=True)
 
     async def _update_and_restart(self) -> None:
         """Start one update preparation and keep failures visible without exiting."""

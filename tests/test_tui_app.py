@@ -1849,8 +1849,7 @@ async def _drive_stream_coalescing():
         # The repaint reflects the full buffer and clears the pending flag.
         app._flush_stream()
         assert app._stream_flush_scheduled is False
-        body = app._stream_msg.query_one(".body", Static)
-        assert "Hello world" in str(body.render())
+        assert "Hello world" in app._stream_msg.raw_text
         # Finalize: markdown commit clears buffers and cancels any pending flush.
         await app._render(
             ev.AssistantMessage(text="Hello world", agent_name="Nova", agent_color="cyan")
@@ -1896,8 +1895,7 @@ async def _drive_stream_leading_edge() -> None:
 
         await app._render(ev.TextDelta("first "))
         assert app._stream_msg is not None
-        body = app._stream_msg.query_one(".body", Static)
-        assert "first" in str(body.render()), (
+        assert "first" in app._stream_msg.raw_text, (
             "leading edge missing: the first fragment was not painted before "
             "the coalescing timer could fire"
         )
@@ -1906,7 +1904,7 @@ async def _drive_stream_leading_edge() -> None:
         # A later delta must be BATCHED, not painted eagerly, and must not arm
         # a second timer (that would defeat the coalescing contract).
         await app._render(ev.TextDelta("second"))
-        assert "second" not in str(body.render()), (
+        assert "second" not in app._stream_msg.raw_text, (
             "a later delta painted eagerly; the coalescing batch is broken"
         )
         assert app._live_buf == "first second"

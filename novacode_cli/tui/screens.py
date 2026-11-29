@@ -22,7 +22,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import (
     Button,
     Input,
@@ -1295,7 +1295,8 @@ class SessionsScreen(ModalScreen[None]):
         )
         if ok:
             try:
-                self._sm.delete_session(meta.session_id)
+                # Removes the session's Docker container: a blocking daemon call.
+                await asyncio.to_thread(self._sm.delete_session, meta.session_id)
             except Exception:  # noqa: BLE001
                 pass
             self._reload()
@@ -6665,16 +6666,21 @@ class SubagentPreviewScreen(ModalScreen[None]):
         self.dismiss(None)
 
 
-class ImagePreviewScreen(ModalScreen[None]):
-    """An image the agent read: native graphics when the terminal supports
-    them (Sixel/TGP via textual-image), half-block pixels otherwise."""
+class ImagePreviewScreen(Screen[None]):
+    """An image the agent read, full screen: native graphics when the terminal
+    supports them (Sixel/TGP via textual-image), half-block pixels otherwise.
 
-    BINDINGS = [("escape", "close", "Close")]
+    A real ``Screen``, not a modal: a modal keeps compositing the session
+    underneath, and every background repaint (status ticks, animations)
+    re-sent the whole sixel image, which showed as flicker and stutter.
+    """
+
+    BINDINGS = [("escape", "close", "Close"), ("q", "close", "Close")]
     DEFAULT_CSS = """
-    ImagePreviewScreen #image-page { width: 100%; height: 100%; background: $background; }
-    ImagePreviewScreen #image-head { height: auto; padding: 0 2; background: $surface; }
-    ImagePreviewScreen #image-scroll { height: 1fr; padding: 1 2; }
-    ImagePreviewScreen #image-hint { height: auto; padding: 0 2; color: $text-muted; }
+    ImagePreviewScreen { layout: vertical; background: $background; }
+    ImagePreviewScreen #image-stage { width: 100%; height: 1fr; align: center middle; }
+    ImagePreviewScreen #image-stage .preview-image { width: auto; height: auto; }
+    ImagePreviewScreen #image-hint { height: 1; padding: 0 1; color: $text-muted; background: $surface; }
     """
 
     def __init__(self, path: str) -> None:
@@ -6682,11 +6688,9 @@ class ImagePreviewScreen(ModalScreen[None]):
         self._path = path
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="image-page"):
-            yield Static(f"Image · {self._path}", id="image-head")
-            with VerticalScroll(id="image-scroll"):
-                yield Static(Text("  Loading image…", style="dim"), id="image-body")
-            yield Static(Text("Esc · back to the session", style="dim"), id="image-hint")
+        with Vertical(id="image-stage"):
+            yield Static(Text("  Loading image…", style="dim"), id="image-body")
+        yield Static(Text(f"{self._path} · Esc to close", style="dim", no_wrap=True), id="image-hint")
 
     def on_mount(self) -> None:
         # Decode + downscale off the UI loop: a full-resolution screenshot
@@ -6707,19 +6711,40 @@ class ImagePreviewScreen(ModalScreen[None]):
             return
         from novacode_cli.tui.avatar import native_image_type
 
+        stage = self.query_one("#image-stage", Vertical)
         body = self.query_one("#image-body", Static)
+        cols, rows = stage.size or self.app.size
         if native_image_type() is not None:
             try:
+                from textual_image._geometry import ImageSize
+                from textual_image._terminal import get_cell_size
                 from textual_image.widget import Image as TextualImage
 
+                # Encode the sixel once, at exactly the size it is shown: the
+                # widget re-scales and re-encodes on the UI loop otherwise.
+                cell = get_cell_size()
+                width, height = ImageSize(*pil.size, "auto", "auto").get_cell_size(
+                    cols, rows, cell
+                )
+                size = (max(1, width * cell.width), max(1, height * cell.height))
+                if size != pil.size:
+                    pil = await asyncio.to_thread(self._resize, pil, size)
+                if self._closing or not self.is_running:
+                    return
                 body.display = False
-                await self.query_one("#image-scroll", VerticalScroll).mount(TextualImage(pil))
+                await stage.mount(TextualImage(pil, classes="preview-image"))
                 return
             except Exception:  # noqa: BLE001 — fall through to half-blocks
                 pass
         # The half-block Text carries thousands of styled spans; building it on
         # the UI loop stalled the frame budget right when the preview opened.
-        body.update(await asyncio.to_thread(self._half_blocks, pil))
+        body.update(await asyncio.to_thread(self._half_blocks, pil, cols, rows))
+
+    @staticmethod
+    def _resize(pil, size: tuple[int, int]):
+        from PIL import Image as PILImage
+
+        return pil.resize(size, PILImage.Resampling.LANCZOS)
 
     def _load_pil(self):
         """Decode the image off-loop and downscale it to preview size."""
@@ -6734,18 +6759,18 @@ class ImagePreviewScreen(ModalScreen[None]):
         pil.thumbnail((1200, 1200))
         return pil
 
-    def _half_blocks(self, pil) -> RenderableType:
+    def _half_blocks(self, pil, max_cols: int = 100, max_rows: int = 50) -> RenderableType:
         """Half-block fallback: two pixel rows per terminal row, top pixel as
-        foreground colour, bottom as background."""
+        foreground colour, bottom as background. Fits the given cell area."""
         from rich.style import Style
         from rich.text import Text as RichText
 
         width, height = pil.size
-        cols = max(1, min(100, width))
+        cols = max(1, min(max_cols, int(max_rows * 2 * width / height), width))
         rows = max(1, round(height / width * cols / 2))
         scaled = pil.resize((cols, rows * 2))
         pixels = scaled.load()
-        text = RichText()
+        text = RichText(no_wrap=True)
         for y in range(rows):
             for x in range(cols):
                 top = pixels[x, y * 2]

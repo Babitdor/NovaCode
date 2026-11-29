@@ -12,6 +12,10 @@ from textual_image.widget import SixelImage
 from textual_image.widget.sixel import _ImageSixelImpl
 
 
+#: Two frames per animation state; room for a state change without evicting.
+_CACHED_FRAMES = 8
+
+
 class _SixelStrip(Strip):
     """Keep graphics attached when Textual divides or crops a terminal row."""
 
@@ -65,8 +69,9 @@ class _AvatarSixelData(_ImageSixelImpl):
             background,
             self._sixel_options,
         )
-        if key == getattr(self, "_avatar_cache_key", None):
-            return self._avatar_strips
+        cache = self.__dict__.setdefault("_avatar_cache", {})
+        if key in cache:
+            return cache[key]
         pixels = self._scale_image(PixelData(self.image), sizes)
         _, color = self.background_colors
         clear = Strip([Segment(" " * crop.width, Style(bgcolor=color.rich_color))], crop.width)
@@ -76,7 +81,12 @@ class _AvatarSixelData(_ImageSixelImpl):
             sixel = self._image_to_sixels(band.pil_image, self._sixel_options, background)
             origin = (self.region.x + crop.x, self.region.y + row)
             strips.append(_SixelStrip(clear, sixel, origin, origin[0]))
-        self._avatar_cache_key, self._avatar_strips = key, strips
+        # Animation flips between a few frames, each a PIL scale + quantize +
+        # sixel encode per band on the UI thread: keep every frame, not just
+        # the latest. Bounded for resizes, which change the key.
+        if len(cache) >= _CACHED_FRAMES:
+            cache.pop(next(iter(cache)))
+        cache[key] = strips
         return strips
 
 

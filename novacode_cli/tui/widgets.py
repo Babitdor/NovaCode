@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from rich.cells import cell_len
+from rich.console import Group
 from rich.markdown import Markdown
 from rich.segment import Segment
 from rich.style import Style
@@ -38,14 +39,6 @@ if TYPE_CHECKING:
     from novacode_cli.tui.scrollback import Scrollback
 
 from novacode_cli.image_utils import ImageData
-
-#: Streamed live previews stop growing once their bounded tail reaches this many
-#: characters — the widgets.py pairing of ``_LIVE_PREVIEW_CHARS`` in app.py
-#: (widgets.py must not import from app.py). Beyond the cap, the plain length
-#: no longer changes between chunks while wrapped line counts still can, so the
-#: size-dims proxy in ``ChatMessage._paint_body`` stops being sound and every
-#: paint there must take the layout path.
-_STREAM_SATURATED_CHARS = 20_000
 
 from novacode_cli.input_utils import (
     PASTE_MIN_CHARS,
@@ -1495,49 +1488,47 @@ class ChatMessage(Vertical):
 
     @staticmethod
     def _paint_body(body: SelectableStatic, renderable: Any) -> None:
-        """``Static.update`` that re-lays-out only when the content's size changed.
+        """``Static.update`` that re-lays-out only when the body's height changed.
 
-        Mirrors ``NovaApp._paint`` (app.py) — widgets.py must not import from
-        app.py. ``update()`` defaults to ``layout=True`` and a layout re-arranges
-        the whole screen; a streaming body whose line count is unchanged only
-        needs a repaint. Identical content is skipped entirely.
+        ``update()`` defaults to ``layout=True`` and a layout re-arranges the
+        whole screen, which costs time proportional to every widget in the
+        transcript. A streaming body grows a few characters per flush but gains
+        a wrapped row only every so often, so the rest only need a repaint.
+        Identical plain text is skipped entirely.
 
-        Dims are wrap-aware: a long single line re-wraps at the widget width,
-        so the longest segment is tracked alongside width and newline count.
-        Once a streamed tail saturates at ``_STREAM_SATURATED_CHARS`` even the
-        wrap dims stop moving, so layout is forced unconditionally — a stale
-        height there would clip the newest streamed row.
+        The decision uses Textual's own wrapped height at the widget's current
+        width (``refresh`` has just dropped its cache), so it is exact for any
+        text, saturated tails included. A widget that has not been laid out yet
+        always takes the layout path.
         """
-        if not isinstance(renderable, (str, Text)):
-            # A Group/Markdown/Table: its size is not knowable from text, so
-            # take the safe path.
-            body.update(renderable)
-            body._nova_painted = None
-            return
-        plain = renderable.plain if hasattr(renderable, "plain") else str(renderable)
-        width = renderable.cell_len if hasattr(renderable, "cell_len") else len(plain)
-        dims = (width, plain.count("\n"), max(len(seg) for seg in plain.split("\n")))
-        # Text.__eq__ compares plain text and spans but NOT the base style, so
-        # a recoloured body would look "identical" — include the style.
-        look = (
-            plain,
-            str(getattr(renderable, "style", "")),
-            tuple(getattr(renderable, "spans", ())),
-        )
-        prev = getattr(body, "_nova_painted", None)
-        if prev is not None and prev[0] == look:
-            return
-        body.update(
-            renderable,
-            layout=prev is None or prev[1] != dims or len(plain) >= _STREAM_SATURATED_CHARS,
-        )
-        body._nova_painted = (look, dims)
+        look = None  # only plain text is cheap to compare; anything else repaints
+        if isinstance(renderable, (str, Text)):
+            plain = renderable.plain if hasattr(renderable, "plain") else str(renderable)
+            # Text.__eq__ compares plain text and spans but NOT the base style, so
+            # a recoloured body would look "identical" — include the style.
+            look = (
+                plain,
+                str(getattr(renderable, "style", "")),
+                tuple(getattr(renderable, "spans", ())),
+            )
+            if getattr(body, "_nova_painted", None) == look:
+                return
+        body.update(renderable, layout=False)
+        body._nova_painted = look
+        width = body.content_size.width
+        if not width or body.get_content_height(body.size, body.app.size, width) != (
+            body.content_size.height
+        ):
+            # repaint=False keeps the height just measured (and cached) above.
+            body.refresh(layout=True, repaint=False)
 
     @staticmethod
     def _renderable_text(renderable: Any) -> str:
         """Best-effort plain text for a body renderable (Markdown/Text/other)."""
         if isinstance(renderable, Markdown):
             return renderable.markup
+        if isinstance(renderable, Group):
+            return "".join(ChatMessage._renderable_text(part) for part in renderable.renderables)
         if isinstance(renderable, Text):
             return renderable.plain
         if hasattr(renderable, "initial_cmd"):

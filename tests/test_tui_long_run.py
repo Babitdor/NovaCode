@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
+from tests.test_tui_app import _disable_live_update_checks  # noqa: F401
 from rich.text import Text
 from textual.app import App
 from textual.containers import VerticalScroll
@@ -57,15 +58,18 @@ def test_live_preview_reads_only_the_tail_without_flattening_stream():
     assert NovaApp._rope_tail(parts, 11) == "latest text"
     assert len(parts) == 3
     state = SimpleNamespace(
-        _stream_msg=SimpleNamespace(update_body=lambda body: painted.append(body.plain)),
+        _stream_msg=SimpleNamespace(update_body=lambda body: painted.append(body)),
         _reason_msg=None,
         _live_buf_parts=parts,
         _scroll_end=lambda **kwargs: None,
         _rope_tail=NovaApp._rope_tail,
+        _stream_renderable=NovaApp._stream_renderable,
     )
     painted = []
     NovaApp._paint_stream(state)
-    assert painted == ["".join(parts)[-app_module._LIVE_PREVIEW_CHARS :]]
+    # Newest text is painted as Markdown; the old head stays plain text.
+    assert painted[0].renderables[-1].markup.endswith("latest text")
+    assert len(painted[0].renderables[-1].markup) <= app_module._LIVE_MARKDOWN_CHARS
     assert parts[1:] == ["latest", " text"]
 
 
@@ -119,3 +123,45 @@ async def test_removed_chat_message_releases_markdown_and_copy_buffer():
         assert not body._styles_cache._cache
         message.update_body(Text("late stream callback"))
         assert message.raw_text == ""
+
+
+def test_stream_renders_markdown_while_streaming_and_bounds_the_parsed_window():
+    from rich.console import Group
+    from rich.markdown import Markdown
+
+    render = NovaApp._stream_renderable
+    short = "## Title\n\nsome **bold** text"
+    assert isinstance(render(short), Markdown) and render(short).markup == short
+
+    # Long answers: only the recent end is parsed per flush, cut at a paragraph.
+    paragraphs = "\n\n".join(f"paragraph {i} " + "word " * 40 for i in range(80))
+    assert len(paragraphs) > app_module._LIVE_MARKDOWN_CHARS
+    long = render(paragraphs)
+    assert isinstance(long, Group)
+    head, tail = long.renderables
+    assert len(tail.markup) <= app_module._LIVE_MARKDOWN_CHARS
+    assert head.plain + tail.markup == paragraphs and head.plain.endswith("\n\n")
+
+    # A window that starts inside a code fence re-opens it, so code stays code.
+    fenced = "```python\n" + "x = 1\n" * 1500
+    assert render(fenced).renderables[-1].markup.startswith("```\n")
+
+
+@pytest.mark.usefixtures("_disable_live_update_checks")
+async def test_streamed_text_is_markdown_before_the_answer_commits():
+    from rich.markdown import Markdown
+    from tests.test_tui_app import _FakeAgent, _SS
+
+    from novacode_cli import ui_events as ev
+    from novacode_cli.ui.ui_elements import TokenTracker
+
+    app = NovaApp(
+        agent=_FakeAgent(), assistant_id="nova-agent", session_state=_SS(), backend=None,
+        token_tracker=TokenTracker(), image_tracker=None, model_name="m", session_manager=None,
+    )
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app._render(ev.TextDelta("## Heading\n\nsome **bold** words"))
+        app._paint_stream()
+        await pilot.pause()
+        content = app._stream_msg.query_one(".body").content
+        assert isinstance(content, Markdown), "streamed prose should already be Markdown"

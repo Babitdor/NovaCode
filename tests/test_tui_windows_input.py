@@ -34,6 +34,7 @@ def terminal(monkeypatch: pytest.MonkeyPatch):
         set_console_mode=Mock(side_effect=set_mode),
     )
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("novacode_cli.tui.windows_input._last_check", float("-inf"))
     monkeypatch.setattr(textual.drivers, "win32", win32, raising=False)
     monkeypatch.setitem(
         sys.modules, "textual.drivers.windows_driver", SimpleNamespace(WindowsDriver=WindowsDriver)
@@ -49,9 +50,21 @@ def test_helper_overwritten_input_mode_is_repaired_once(terminal: Terminal):
     assert mode.value == 0x200
     win32.set_console_mode.assert_called_once_with(sys.__stdin__, 0x200)
     driver._enable_mouse_support.assert_called_once()
-    restore_input_mode(driver)
+    restore_input_mode(driver, force=True)
     win32.set_console_mode.assert_called_once()
     driver._enable_mouse_support.assert_called_once()
+
+
+def test_polling_does_not_call_the_console_every_tick(terminal: Terminal):
+    """GetConsoleMode blocks on the console host; the 20 Hz tick must not call it each time."""
+    from novacode_cli.tui.windows_input import restore_input_mode
+
+    driver, win32, _mode = terminal
+    for _ in range(50):
+        restore_input_mode(driver)
+    assert win32.get_console_mode.call_count == 1
+    restore_input_mode(driver, force=True)
+    assert win32.get_console_mode.call_count == 2
 
 
 @pytest.mark.parametrize("state", ["headless", "suspended", "other-driver", "non-windows"])
