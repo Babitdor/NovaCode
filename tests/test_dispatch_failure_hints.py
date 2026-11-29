@@ -49,6 +49,50 @@ def test_ordinary_failure_keeps_the_side_effect_hint():
     assert "Completed side effects remain in place" in hint
 
 
+def _refused_edit() -> list[dict]:
+    return [
+        {
+            "step": 1,
+            "status": "failed",
+            "dispatched": True,
+            "tool_name": "edit_file",
+            "error": {
+                "kind": "tool_error",
+                "type": "ValueError",
+                "message": "Error: String not found in file: 'foo'",
+            },
+        }
+    ]
+
+
+def test_a_refused_edit_does_not_claim_side_effects():
+    """The edit never matched, so the file is byte-identical.
+
+    The live trace showed the generic "completed side effects remain in place"
+    for exactly this: the model was told to verify state it had never changed.
+    """
+    hint = _recovery_hint(
+        ValueError("Error: String not found in file: 'foo'"), _refused_edit(), omitted=False
+    )
+    assert "Completed side effects remain in place" not in hint
+    assert "refused before changing anything" in hint
+
+
+def test_a_write_that_may_have_landed_keeps_the_side_effect_hint():
+    """A write that failed for another reason may have written before failing."""
+    outcomes = [
+        {
+            "step": 1,
+            "status": "failed",
+            "dispatched": True,
+            "tool_name": "write_file",
+            "error": {"kind": "tool_error", "message": "Permission denied"},
+        }
+    ]
+    hint = _recovery_hint(ValueError("Permission denied"), outcomes, omitted=False)
+    assert "Completed side effects remain in place" in hint
+
+
 def test_undefined_argument_gets_a_stale_variable_hint():
     """The trace's second failure: a TypeError deep inside a tool call."""
     exc = ValueError("TypeError: cannot read property 'trim' of undefined")

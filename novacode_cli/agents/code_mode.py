@@ -133,10 +133,30 @@ _SIDE_EFFECT_TOOLS = frozenset(
 )
 
 
+#: Failures where the tool provably did NOT write anything, even though it is a
+#: writing tool. A refused edit (the string never matched) leaves the file
+#: byte-identical, so claiming "completed side effects remain in place" sends
+#: the model off to verify a file it never touched.
+_NO_WRITE_FAILURES = (
+    "string not found",
+    "not found in file",
+    "did not match",
+    "old_string",
+    "appears",
+    "no changes to make",
+)
+
+
+def _wrote_nothing(step: dict) -> bool:
+    """Whether a writing tool's failure is known to have changed nothing."""
+    message = str((step.get("error") or {}).get("message") or "").lower()
+    return bool(message) and any(marker in message for marker in _NO_WRITE_FAILURES)
+
+
 def _side_effects_possible(outcomes: list[dict]) -> bool:
-    """Whether any dispatched call in *outcomes* could have changed state."""
+    """Whether a dispatched call could have left a real change behind."""
     return any(
-        str(step.get("tool_name") or "") in _SIDE_EFFECT_TOOLS
+        str(step.get("tool_name") or "") in _SIDE_EFFECT_TOOLS and not _wrote_nothing(step)
         for step in outcomes
         if step.get("dispatched")
     )
@@ -251,8 +271,22 @@ def _recovery_hint(exc: Exception, outcomes: list[dict], *, omitted: bool) -> st
             "interrupted operation before repeating it."
         )
     elif any(step.get("dispatched") for step in outcomes):
+        # Reaching here with a writing tool dispatched means every write was
+        # refused before touching anything (a refused edit never matched).
         hints.append(
-            "The dispatched calls were reads — no state changed. Fix the reported error and retry."
+            (
+                "The dispatched writes were refused before changing anything — "
+                "no state changed. Fix the reported error and retry."
+            )
+            if any(
+                str(step.get("tool_name") or "") in _SIDE_EFFECT_TOOLS
+                for step in outcomes
+                if step.get("dispatched")
+            )
+            else (
+                "The dispatched calls were reads — no state changed. "
+                "Fix the reported error and retry."
+            )
         )
     elif outcomes or not hints:
         hints.append("No host tools started. Fix the reported error before retrying.")
