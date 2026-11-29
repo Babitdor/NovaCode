@@ -127,9 +127,10 @@ def test_inside_workspace_write_keeps_normal_auto_approval(isolated_workspace: P
 
 def test_saved_trusted_directory_needs_no_prompt(tmp_path: Path):
     trusted = tmp_path / "trusted"
-    trusted.mkdir()
-    path_approval.PathApprovalManager().approve_path(trusted, recursive=True)
+    (trusted / "nested").mkdir(parents=True)
     target = trusted / "nested" / "file.txt"
+    target.write_text("x", encoding="utf-8")
+    path_approval.PathApprovalManager().approve_path(trusted, recursive=True)
     assert not path_approval.requires_path_approval("read_file", {"file_path": str(target)})
     assert not path_approval.requires_path_approval("write_file", {"file_path": str(target)})
 
@@ -138,11 +139,15 @@ def test_nova_data_and_skill_directories_are_pre_approved():
     from novacode_cli.config.config import HOME_DIR, settings
 
     memory_file = HOME_DIR / "agents" / "nova-agent" / "agent.md"
+    memory_file.parent.mkdir(parents=True, exist_ok=True)
+    memory_file.write_text("note", encoding="utf-8")
     assert not path_approval.requires_path_approval(
         "write_memory", {"memory_type": "user", "content": "note"}
     )
     assert not path_approval.requires_path_approval("write_file", {"file_path": str(memory_file)})
     skill_file = settings.get_global_claude_skills_dir() / "demo" / "SKILL.md"
+    skill_file.parent.mkdir(parents=True, exist_ok=True)
+    skill_file.write_text("# skill", encoding="utf-8")
     assert not path_approval.requires_path_approval("read_file", {"file_path": str(skill_file)})
 
 
@@ -158,6 +163,7 @@ def test_read_memory_outside_is_gated():
 def test_registered_agent_workspace_is_approved(tmp_path: Path):
     served = tmp_path / "granted"
     served.mkdir()
+    (served / "a.txt").write_text("x", encoding="utf-8")
     path_approval.register_workspace_root(served)
     try:
         assert not path_approval.requires_path_approval(
@@ -172,6 +178,7 @@ def test_background_agent_workspace_env_is_approved(
 ):
     served = tmp_path / "background"
     served.mkdir()
+    (served / "a.py").write_text("x", encoding="utf-8")
     monkeypatch.setenv("NOVA_WORKSPACE_ROOT", str(served))
     assert not path_approval.requires_path_approval(
         "read_file", {"file_path": str(served / "a.py")}
@@ -185,6 +192,7 @@ def test_scratchpad_is_pre_approved():
     assert info is not None
     try:
         target = info.host_path / "draft.md"
+        target.write_text("x", encoding="utf-8")
         assert not path_approval.requires_path_approval("write_file", {"file_path": str(target)})
     finally:
         scratchpad.cleanup("outside-approval-test")

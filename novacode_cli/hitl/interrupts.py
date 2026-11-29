@@ -578,11 +578,10 @@ def get_interrupt_configs(*, extra_tools: Iterable[Any] = ()) -> dict[str, Inter
     for tool_name in names:
         spec = INTERRUPT_SPECS.get(tool_name)
         if (
-            spec is not None
-            and spec.when is None
-            and policy is not None
+            policy is not None
             and policy.tool_default(tool_name) == "allow"
             and not policy.has_arg_rules(tool_name)
+            and (spec is None or spec.when is None)
         ):
             continue
         configs[tool_name] = {

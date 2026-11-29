@@ -347,20 +347,54 @@ def _workspace_root(workspace_root: str | Path | None = None) -> Path:
         return Path.cwd().resolve()
 
 
+def _nearest_existing(path: Path) -> Path | None:
+    """The first existing ancestor of *path*, or None at the filesystem root."""
+    current = path
+    while True:
+        try:
+            if current.exists():
+                return current
+        except OSError:
+            return None
+        parent = current.parent
+        if parent == current:
+            return None
+        current = parent
+
+
+def _is_host_path(path: Path) -> bool:
+    """True when an absolute path names a real location, not a virtual route.
+
+    Drive and UNC paths are unambiguous on Windows. On POSIX every ``/…`` path
+    shares the root, so a path only counts as real when it exists or a directory
+    below the root does; ``/new-file.txt`` is the virtual workspace form.
+    """
+    if not path.is_absolute():
+        return False
+    if os.name == "nt":
+        return True
+    try:
+        if path.exists():
+            return True
+    except OSError:
+        return False
+    parent = _nearest_existing(path.parent)
+    return parent is not None and parent != Path(path.anchor)
+
+
 def _resolve_target(raw: str, workspace: Path) -> Path | None:
     """The real host path a file-tool argument names, or None if unresolvable.
 
-    Mirrors how the backend routes paths: a real host path (one that exists or
-    whose parent exists) is used as-is; a ``/``-rooted path that is not real is
-    virtual and resolves through the workspace routes; a relative path is
-    rooted at the workspace.
+    Mirrors how the backend routes paths: a real host path is used as-is; a
+    ``/``-rooted path that is not real is virtual and resolves through the
+    workspace routes; a relative path is rooted at the workspace.
     """
     norm = str(raw).replace("\\", "/").strip()
     if not norm:
         return None
     path = Path(norm)
     try:
-        if path.is_absolute() and (path.exists() or path.parent.exists()):
+        if _is_host_path(path):
             return path.resolve()
         if norm.startswith("/"):
             from novacode_cli.utils.backend_paths import virtual_to_real_path
