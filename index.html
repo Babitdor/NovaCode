@@ -363,8 +363,7 @@ code{
   /* --px/--py are the cursor inside the stage, -1..1, written by the script */
   .crew-stage{--px:0;--py:0;--in:1.2s;--out:.9s;container-type:inline-size}
   .crew-silhouette{transform-origin:50% 18%}
-  .crew-card--nova .crew-figure{transform-origin:50% 8%}
-  .crew-figure{transform-origin:50% 18%;
+  .crew-figure{transform-origin:50% 8%;
     transform:perspective(900px) rotateY(calc(var(--px)*9deg)) rotateX(calc(var(--py)*-4deg));
     transition:scale var(--out) var(--ease-state),translate var(--out) var(--ease-state),filter var(--out) ease}
   /* she comes closer from just under the top edge, so her head stays in the card and the
@@ -409,14 +408,19 @@ code{
 
   /* shade so she stands off the plate */
   .crew-stage::before{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;opacity:0;
-    background:radial-gradient(circle at 72% 34%,transparent 18%,color-mix(in srgb,var(--ground) 82%,transparent) 78%);
+    background:radial-gradient(circle at calc(72% + var(--px)*9%) calc(34% + var(--py)*9%),transparent 18%,color-mix(in srgb,var(--ground) 82%,transparent) 78%);
     transition:opacity var(--out) ease}
   .crew-stage:is(:hover,.is-live)::before{opacity:1;transition-duration:var(--in)}
+  /* the corner mark wakes with its plate */
+  .crew-icon{transition:color .4s ease,border-color .4s ease,background-color .4s ease}
+  .crew-icon svg{transition:rotate .9s var(--ease-state)}
+  .crew-card:has(.crew-stage:is(:hover,.is-live)) .crew-icon{color:var(--accent);border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+  .crew-card:has(.crew-stage:is(:hover,.is-live)) .crew-icon svg{rotate:90deg}
 
-  /* Nova's plate: she comes much closer, toward her face, and the printed sticker travels
+  /* Every plate: she comes much closer, toward her face, and the printed sticker travels
      with her. She floats once she arrives, and her line types itself out. */
-  .crew-card--nova .crew-stage{--in:1.8s;--zoom:1.45;--shift:-10%}
-  .crew-card--nova .crew-stage:is(:hover,.is-live) .crew-figure{
+  .crew-stage{--in:1.8s;--zoom:1.45;--shift:-10%}
+  .crew-stage:is(:hover,.is-live) .crew-figure{
     scale:var(--zoom);translate:var(--shift) var(--bob);
     filter:drop-shadow(-18px 22px 22px rgba(0,0,0,.6)) drop-shadow(0 0 18px rgba(143,123,255,.4));
     transition-duration:var(--in);transition-timing-function:cubic-bezier(.22,.7,.25,1);
@@ -428,7 +432,7 @@ code{
   .crew-code i:nth-child(10){left:90%;animation-duration:7s;animation-delay:1.6s}
   .crew-type.is-typing [aria-hidden]::after{content:"\258C";color:var(--accent)}
   @keyframes crew-bob{0%,100%{--bob:0px}50%{--bob:-6px}}
-  @media (max-width:700px){.crew-card--nova .crew-stage{--zoom:1.25;--shift:-6%}}
+  @media (max-width:700px){.crew-stage{--zoom:1.25;--shift:-6%}}
 
   @keyframes crew-ring{0%{transform:scale(.25);opacity:0}20%{opacity:.55}100%{transform:scale(1.4);opacity:0}}
   @keyframes crew-rise{0%{transform:translateY(0) rotate(0);opacity:0}15%{opacity:.85}100%{transform:translateY(-72cqw) rotate(22deg);opacity:0}}
@@ -2344,7 +2348,7 @@ e55c392 tui: context compression</div>
       }
       var glyphs = isNova ? CREW_GLYPHS.concat(["</>", "01", "( )", "\u2726", "\u263e"]) : CREW_GLYPHS;
       build("crew-code", glyphs.map(function (g) { return "<i>" + g + "</i>"; }).join(""));
-      wakeCrew(stage, isNova ? $(".crew-line", card) : null);
+      wakeCrew(stage, $(".crew-line", card));
       stage.addEventListener("pointermove", function (e) {
         if (e.pointerType === "touch") return;
         var r = stage.getBoundingClientRect();
