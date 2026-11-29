@@ -348,16 +348,113 @@ code{
    feet rest on the bottom edge, and neither axis may exceed the stage */
 /* inset must clear the silhouette's own 7% horizontal expansion, or overflow:hidden
    slices the sticker outline along the card's right edge */
-.crew-silhouette,.crew-art{position:absolute;right:clamp(9px,1.5vw,18px);bottom:0;left:auto;height:min(94%,calc(100% - 8px));width:auto;max-width:none}
-.crew-silhouette{z-index:1;filter:var(--sticker);transform:scaleX(1.07) scaleY(1.025);transform-origin:50% 100%}
+.crew-silhouette,.crew-art,.crew-sweep{position:absolute;right:clamp(9px,1.5vw,18px);bottom:0;left:auto;height:min(94%,calc(100% - 8px));width:auto;max-width:none}
+/* the outline scale lives in the independent scale property, so transform is free for
+   the pointer lean and does not fight the sticker's own 7% / 2.5% expansion */
+.crew-silhouette{z-index:1;filter:var(--sticker);scale:1.07 1.025;transform-origin:50% 100%}
 .crew-art{z-index:2}
 .crew-icon{position:absolute;z-index:3;top:clamp(12px,1.6vw,18px);right:clamp(12px,1.6vw,18px);display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--line);color:var(--ink)}
 .crew-icon svg{display:block;width:18px;height:18px}
+/* The plates answer the pointer: the figure leans with the cursor, steps out of the card
+   and lights up. The scenery around her (outlined name, rings, sheen, glyphs) is built by
+   the script from what each card already holds, so no name or image path is written twice.
+   Mouse, tap and keyboard all trigger it; reduced motion keeps the still plate. */
+@media (prefers-reduced-motion:no-preference){
+  /* --px/--py are the cursor inside the stage, -1..1, written by the script */
+  .crew-stage{--px:0;--py:0;--in:1.2s;--out:.9s;container-type:inline-size}
+  .crew-silhouette{transform-origin:50% 18%}
+  .crew-card--nova .crew-figure{transform-origin:50% 8%}
+  .crew-figure{transform-origin:50% 18%;
+    transform:perspective(900px) rotateY(calc(var(--px)*9deg)) rotateX(calc(var(--py)*-4deg));
+    transition:scale var(--out) var(--ease-state),translate var(--out) var(--ease-state),filter var(--out) ease}
+  /* she comes closer from just under the top edge, so her head stays in the card and the
+     width still clears the stage: 1.16 of a 640x960 cut-out inside a 47% column */
+  .crew-stage:is(:hover,.is-live) .crew-figure{scale:1.16;filter:drop-shadow(-12px 16px 18px rgba(3,14,62,.45));transition-duration:var(--in)}
+  .crew-stage:is(:hover,.is-live) .crew-dots{scale:1.12 !important;opacity:.3;transition:scale var(--in) ease,opacity var(--in) ease}
+
+  /* giant outlined name sliding in behind her */
+  .crew-ghost{position:absolute;right:3%;bottom:16%;z-index:0;pointer-events:none;
+    font:900 26cqw/1 'Archivo',ui-sans-serif,system-ui,sans-serif;letter-spacing:-.03em;text-transform:uppercase;
+    color:transparent;-webkit-text-stroke:1px color-mix(in srgb,var(--accent) 55%,transparent);
+    opacity:0;transform:translateX(28%);transition:transform var(--out) ease,opacity var(--out) ease}
+  .crew-stage:is(:hover,.is-live) .crew-ghost{opacity:1;transform:translateX(calc(var(--px)*-2.5%));transition:transform var(--in) var(--ease-out),opacity var(--in) ease}
+
+  /* energy rings pulsing out from her chest */
+  .crew-rings{position:absolute;left:58%;top:42%;z-index:0;pointer-events:none;
+    translate:calc(var(--px)*-14px) calc(var(--py)*-10px)}
+  .crew-rings::before,.crew-rings::after{content:"";position:absolute;width:84cqw;aspect-ratio:1;margin:-42cqw;
+    border:1px solid var(--accent);border-radius:50%;opacity:0}
+  .crew-stage:is(:hover,.is-live) .crew-rings::before,.crew-stage:is(:hover,.is-live) .crew-rings::after{animation:crew-ring 3s ease-out infinite}
+  .crew-stage:is(:hover,.is-live) .crew-rings::after{animation-delay:1.5s}
+
+  /* code glyphs rising past her */
+  .crew-code{position:absolute;left:54%;right:0;top:0;bottom:0;z-index:1;pointer-events:none;opacity:0;transition:opacity .6s ease}
+  .crew-stage:is(:hover,.is-live) .crew-code{opacity:1}
+  .crew-code i{position:absolute;bottom:-6%;font:400 3.2cqw/1 var(--f-mono);font-style:normal;color:var(--accent);opacity:0;
+    text-shadow:0 0 10px color-mix(in srgb,var(--accent) 45%,transparent);animation:crew-rise linear infinite paused}
+  .crew-stage:is(:hover,.is-live) .crew-code i{animation-play-state:running}
+  .crew-code i:nth-child(1){left:2%;animation-duration:6s;animation-delay:0s}
+  .crew-code i:nth-child(2){left:22%;animation-duration:7.5s;animation-delay:1.2s}
+  .crew-code i:nth-child(3){left:42%;animation-duration:5.4s;animation-delay:2.4s}
+  .crew-code i:nth-child(4){left:62%;animation-duration:6.8s;animation-delay:.6s}
+  .crew-code i:nth-child(5){left:82%;animation-duration:8.2s;animation-delay:3s}
+
+  /* sheen pass, clipped to her own cut-out */
+  .crew-sweep{aspect-ratio:640/960;z-index:3;opacity:0;pointer-events:none;
+    background:linear-gradient(115deg,transparent 42%,color-mix(in srgb,#fff 30%,transparent) 47%,rgba(255,255,255,.5) 50%,color-mix(in srgb,var(--accent) 45%,transparent) 53%,transparent 58%) no-repeat 0 0/100% 300%;
+    -webkit-mask-image:var(--sil);mask-image:var(--sil);
+    -webkit-mask-size:100% 100%;mask-size:100% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+    transition:opacity .5s ease}
+  .crew-stage:is(:hover,.is-live) .crew-sweep{opacity:1;animation:crew-sweep 3.6s ease-in-out .7s infinite backwards}
+
+  /* shade so she stands off the plate */
+  .crew-stage::before{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;opacity:0;
+    background:radial-gradient(circle at 72% 34%,transparent 18%,color-mix(in srgb,var(--ground) 82%,transparent) 78%);
+    transition:opacity var(--out) ease}
+  .crew-stage:is(:hover,.is-live)::before{opacity:1;transition-duration:var(--in)}
+
+  /* Nova's plate: she comes much closer, toward her face, and the printed sticker travels
+     with her. She floats once she arrives, and her line types itself out. */
+  .crew-card--nova .crew-stage{--in:1.8s;--zoom:1.45;--shift:-10%}
+  .crew-card--nova .crew-stage:is(:hover,.is-live) .crew-figure{
+    scale:var(--zoom);translate:var(--shift) var(--bob);
+    filter:drop-shadow(-18px 22px 22px rgba(0,0,0,.6)) drop-shadow(0 0 18px rgba(143,123,255,.4));
+    transition-duration:var(--in);transition-timing-function:cubic-bezier(.22,.7,.25,1);
+    animation:crew-bob 4.4s ease-in-out var(--in) infinite}
+  .crew-code i:nth-child(6){left:12%;animation-duration:5s;animation-delay:3.6s}
+  .crew-code i:nth-child(7){left:33%;animation-duration:6.4s;animation-delay:.3s}
+  .crew-code i:nth-child(8){left:54%;animation-duration:7.8s;animation-delay:2s}
+  .crew-code i:nth-child(9){left:73%;animation-duration:5.8s;animation-delay:4.1s}
+  .crew-code i:nth-child(10){left:90%;animation-duration:7s;animation-delay:1.6s}
+  .crew-type.is-typing [aria-hidden]::after{content:"\258C";color:var(--accent)}
+  @keyframes crew-bob{0%,100%{--bob:0px}50%{--bob:-6px}}
+  @media (max-width:700px){.crew-card--nova .crew-stage{--zoom:1.25;--shift:-6%}}
+
+  @keyframes crew-ring{0%{transform:scale(.25);opacity:0}20%{opacity:.55}100%{transform:scale(1.4);opacity:0}}
+  @keyframes crew-rise{0%{transform:translateY(0) rotate(0);opacity:0}15%{opacity:.85}100%{transform:translateY(-72cqw) rotate(22deg);opacity:0}}
+  @keyframes crew-sweep{0%{background-position:0 100%}45%,100%{background-position:0 0}}
+
+}
+@property --bob{syntax:"<length>";inherits:false;initial-value:0px}
+.crew-icon{pointer-events:none}
+/* Each cut-out, sticker and sheen share one box, so a single transform moves all three.
+   It has to be a wrapper: motion.js drives .crew-art through GSAP, which writes inline
+   transform, scale and translate on the image and overrides any stylesheet zoom. */
+.crew-figure{position:absolute;z-index:2;right:clamp(9px,1.5vw,18px);bottom:0;height:min(94%,calc(100% - 8px));aspect-ratio:640/960}
+.crew-card .crew-stage .crew-figure :is(.crew-art,.crew-silhouette,.crew-sweep){right:0;width:100%;height:100%}
+/* the scroll drift on the drawing is switched off so the sheen stays registered with it */
+.crew-card .crew-stage .crew-figure .crew-art{transform:none !important}
+@media (max-width:700px){.crew-figure{height:min(100%,calc(100% - 6px))}}
+.crew-stage:focus-visible{outline-offset:-3px}
+.crew-type{display:grid}
+.crew-type > span{grid-area:1/1}
+/* the first copy holds the space and is what screen readers get; the second is typed */
+.crew-type > span:first-child{opacity:0}
 @media (max-width:700px){
   /* a 16:9 card cannot hold the copy on a phone: the card turns upright and the
      cut-out drops to a bottom-right stage under the text */
   .crew-card{display:block;aspect-ratio:4/5}
-  .crew-copy{padding:16px 18px;height:100%}
+  .crew-copy{padding:16px 18px;height:100%;pointer-events:none}
   .crew-body{max-width:clamp(180px,58%,300px)}
   .crew-stage{position:absolute;inset:auto 0 0 auto;width:70%;height:58%}
   .crew-silhouette,.crew-art{height:min(100%,calc(100% - 6px))}
@@ -769,15 +866,50 @@ html.js .art.art-ready{opacity:1}
 .scene-room{--depth:.5;--scroll-speed:.18}
 .scene-subject{--depth:1;--scroll-speed:.10}
 .scene-plants{--depth:1.8;--scroll-speed:.02}
+/* ---- the living scene: SVG overlays slotted between the planes, so the sky effects pass
+   behind the window frame and behind her. .fx-box reproduces the images' cover crop
+   (object-position 42% 38%) in the drawing's own 1672x941 coordinates. */
+.scene-fx{position:absolute;inset:0;container-type:size;pointer-events:none}
+.fx-box{
+  --w:max(100cqw,100cqh * 1672 / 941);--h:max(100cqh,100cqw * 941 / 1672);
+  position:absolute;width:var(--w);height:var(--h);max-width:none;overflow:hidden;
+  left:calc((100cqw - var(--w)) * .42);top:calc((100cqh - var(--h)) * .38);
+}
+.fx-star{opacity:0;animation:fx-twinkle ease-in-out infinite}
+.fx-comet{fill:none;stroke-linecap:round;stroke-dasharray:70 1100;animation:fx-comet linear infinite}
+.fx-comet--glow{stroke-width:20;opacity:.22}
+.fx-comet--core{stroke-width:6}
+.fx-breathe{opacity:.2;animation:fx-breathe 4s ease-in-out infinite}
+.fx-breathe--moon{animation-duration:6s}
+.fx-halo{fill:none;stroke:#b78bff;stroke-width:3;transform-box:fill-box;transform-origin:center;opacity:0;animation:fx-halo 4.5s ease-out infinite}
+.fx-scan{animation:fx-scan 4.2s linear infinite}
+.fx-glint{opacity:0;animation:fx-glint 5s ease-in-out infinite}
+.fx-win{fill:#050a2c;opacity:0;transition:opacity .5s}
+.fx-win.is-dark{opacity:.82}
+.fx-note rect{fill:#0b1250;fill-opacity:.88;stroke:#a99bff}
+.fx-note text{fill:#e6e0ff;font:400 21px var(--f-mono);text-anchor:middle}
+/* nothing runs while the plate is off screen */
+.art:not(.fx-live) .scene-fx *{animation-play-state:paused}
+@keyframes fx-twinkle{0%,100%{opacity:0;transform:scale(.3)}50%{opacity:.95;transform:scale(1.1)}}
+@keyframes fx-comet{from{stroke-dashoffset:70}to{stroke-dashoffset:-1030}}
+@keyframes fx-breathe{0%,100%{opacity:.18}50%{opacity:.8}}
+@keyframes fx-halo{from{transform:scale(1);opacity:.7}to{transform:scale(1.55);opacity:0}}
+@keyframes fx-scan{from{transform:translateY(-60px)}to{transform:translateY(520px)}}
+@keyframes fx-glint{0%,80%,100%{opacity:0;transform:scale(.2) rotate(0)}88%{opacity:1;transform:scale(1) rotate(45deg)}}
+/* the sky, window and screen effects are drawn for the night plate only */
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]) .fx-night{display:none}}
+:root[data-theme="light"] .fx-night{display:none}
+@media (max-width:560px){.fx-notes{display:none}}
+@media (prefers-reduced-motion:reduce){.scene-fx{display:none}}
 .art.layered .scene-flat{opacity:0}
 .art.layered .scene-layers{opacity:1}
 @media (prefers-reduced-motion:no-preference){
   .scene-flat,.scene-layers{transition:opacity .3s var(--ease-out)}
-  .art .scene-flat,.art .scene-layer{
+  .art .scene-flat,.art .scene-layer,.art .scene-fx{
     transform:translate3d(calc(var(--mx) * var(--depth) * -8px),calc(var(--my) * var(--depth) * -4px),0) scale(1.16);
     transition:transform .45s var(--ease-out),opacity .3s var(--ease-out);
   }
-  .art img{translate:0 calc(var(--ps) * var(--scroll-speed) * 22vh)}
+  .art img,.art .fx-box{translate:0 calc(var(--ps) * var(--scroll-speed) * 22vh)}
 }
 .hero > .wrap{
   position:relative;z-index:2;flex:none;margin:0;max-width:none;
@@ -849,6 +981,18 @@ html.js .art.art-ready{opacity:1}
 .hero .mega{font-size:clamp(2.2rem,1rem + 3.4vw,4rem);color:var(--ink)}
 .hero .lead{color:var(--muted)}
 .hero-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:clamp(22px,3vw,30px)}
+
+/* the two hero buttons: a gleam across the solid one, a border that draws across the other */
+.hero-actions .btn{overflow:hidden}
+.hero-actions .btn::after{content:"";position:absolute;pointer-events:none}
+.hero-actions .btn.solid::after{top:0;bottom:0;left:0;width:45%;
+  background:linear-gradient(100deg,transparent,rgba(255,255,255,.65),transparent);transform:translateX(-120%)}
+.hero-actions .btn:not(.solid)::after{inset:0;border:2px solid var(--accent);clip-path:inset(0 100% 0 0)}
+@media (prefers-reduced-motion:no-preference){
+  .hero-actions .btn.solid:is(:hover,:focus-visible)::after{transform:translateX(260%);transition:transform .75s ease}
+  .hero-actions .btn:not(.solid)::after{transition:clip-path .6s var(--ease-out)}
+}
+.hero-actions .btn:not(.solid):is(:hover,:focus-visible)::after{clip-path:inset(0)}
 
 /* ---------------------------------------------- contents: the tray of struck chips */
 .index{border-top:1px solid var(--line);margin-top:clamp(2.2rem,4vw,3.4rem)}
@@ -1238,13 +1382,48 @@ html[data-view="agent"] .page-progress{display:none !important}
             <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/hero-layers/dark-sky-ink-960.webp 960w, assets/hero-layers/dark-sky-ink.webp 1672w" sizes="(max-width:900px) 100vw, 1320px">
             <img src="assets/hero-layers/light-sky-ink.webp" srcset="assets/hero-layers/light-sky-ink-960.webp 960w, assets/hero-layers/light-sky-ink.webp 1672w" sizes="(max-width:900px) 100vw, 1320px" width="1672" height="941" loading="lazy" decoding="async" alt="">
           </picture>
+          <div class="scene-fx scene-sky fx-night">
+            <svg class="fx-box" viewBox="0 0 1672 941" focusable="false">
+              <defs>
+                <radialGradient id="fx-glow"><stop offset="0" stop-color="#cdd6ff" stop-opacity=".75"/><stop offset=".45" stop-color="#8f7bff" stop-opacity=".35"/><stop offset="1" stop-color="#8f7bff" stop-opacity="0"/></radialGradient>
+                <linearGradient id="fx-tail"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff"/></linearGradient>
+              </defs>
+              <g transform="translate(700 0) scale(.5)">
+                <circle class="fx-breathe fx-breathe--moon" cx="640" cy="280" r="380" fill="url(#fx-glow)"/>
+                <path class="fx-comet fx-comet--glow" pathLength="1000" style="animation-delay:-0.0s;animation-duration:6.0s;stroke:#d9a6ff" d="M415 0C560 55 700 130 790 205S930 390 922 470S885 570 860 590"/><path class="fx-comet fx-comet--core" pathLength="1000" style="animation-delay:-0.0s;animation-duration:6.0s;stroke:#d9a6ff" d="M415 0C560 55 700 130 790 205S930 390 922 470S885 570 860 590"/><path class="fx-comet fx-comet--glow" pathLength="1000" style="animation-delay:-1.9s;animation-duration:7.5s;stroke:#8feaff" d="M808 0C950 90 1060 210 1080 330C1095 520 880 690 720 703"/><path class="fx-comet fx-comet--core" pathLength="1000" style="animation-delay:-1.9s;animation-duration:7.5s;stroke:#8feaff" d="M808 0C950 90 1060 210 1080 330C1095 520 880 690 720 703"/><path class="fx-comet fx-comet--glow" pathLength="1000" style="animation-delay:-3.8s;animation-duration:9.0s;stroke:#ffc9a6" d="M1115 0C1250 100 1330 220 1325 340C1320 480 1150 620 960 672"/><path class="fx-comet fx-comet--core" pathLength="1000" style="animation-delay:-3.8s;animation-duration:9.0s;stroke:#ffc9a6" d="M1115 0C1250 100 1330 220 1325 340C1320 480 1150 620 960 672"/><path class="fx-comet fx-comet--glow" pathLength="1000" style="animation-delay:-5.7s;animation-duration:6.0s;stroke:#d9a6ff" d="M0 180C150 420 380 545 690 590S760 600 780 598"/><path class="fx-comet fx-comet--core" pathLength="1000" style="animation-delay:-5.7s;animation-duration:6.0s;stroke:#d9a6ff" d="M0 180C150 420 380 545 690 590S760 600 780 598"/><path class="fx-comet fx-comet--glow" pathLength="1000" style="animation-delay:-7.6s;animation-duration:7.5s;stroke:#8feaff" d="M250 640C450 698 560 705 700 702C1000 690 1450 560 1940 385"/><path class="fx-comet fx-comet--core" pathLength="1000" style="animation-delay:-7.6s;animation-duration:7.5s;stroke:#8feaff" d="M250 640C450 698 560 705 700 702C1000 690 1450 560 1940 385"/><path class="fx-comet fx-comet--glow" pathLength="1000" style="animation-delay:-9.5s;animation-duration:9.0s;stroke:#ffc9a6" d="M45 600C80 720 260 880 450 960S780 1062 950 1062S1280 1040 1400 1010C1650 940 1900 800 1905 715C1905 680 1860 660 1787 668"/><path class="fx-comet fx-comet--core" pathLength="1000" style="animation-delay:-9.5s;animation-duration:9.0s;stroke:#ffc9a6" d="M45 600C80 720 260 880 450 960S780 1062 950 1062S1280 1040 1400 1010C1650 940 1900 800 1905 715C1905 680 1860 660 1787 668"/><path class="fx-comet fx-comet--glow" pathLength="1000" style="animation-delay:-11.4s;animation-duration:6.0s;stroke:#d9a6ff" d="M720 1035C950 1010 1100 960 1250 890C1450 780 1560 690 1787 668"/><path class="fx-comet fx-comet--core" pathLength="1000" style="animation-delay:-11.4s;animation-duration:6.0s;stroke:#d9a6ff" d="M720 1035C950 1010 1100 960 1250 890C1450 780 1560 690 1787 668"/>
+                <g transform="translate(350 135)"><path class="fx-star" style="animation-delay:-0.00s;animation-duration:2.6s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#ffd9a0"/></g><g transform="translate(272 343)"><path class="fx-star" style="animation-delay:-0.73s;animation-duration:3.2s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#ffd9a0"/></g><g transform="translate(713 266)"><path class="fx-star" style="animation-delay:-1.46s;animation-duration:3.8s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#ffd9a0"/></g><g transform="translate(686 602)"><path class="fx-star" style="animation-delay:-2.19s;animation-duration:4.4s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#ffd9a0"/></g><g transform="translate(1787 665)"><path class="fx-star" style="animation-delay:-2.92s;animation-duration:2.6s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#ffd9a0"/></g><g transform="translate(1378 1018)"><path class="fx-star" style="animation-delay:-3.65s;animation-duration:3.2s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#ffd9a0"/></g><g transform="translate(247 228)"><path class="fx-star" style="animation-delay:-0.38s;animation-duration:3.8s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(35 282)"><path class="fx-star" style="animation-delay:-1.11s;animation-duration:4.4s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(425 192)"><path class="fx-star" style="animation-delay:-1.84s;animation-duration:2.6s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(358 303)"><path class="fx-star" style="animation-delay:-2.57s;animation-duration:3.2s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(405 415)"><path class="fx-star" style="animation-delay:-3.30s;animation-duration:3.8s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(80 425)"><path class="fx-star" style="animation-delay:-0.03s;animation-duration:4.4s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(855 135)"><path class="fx-star" style="animation-delay:-0.76s;animation-duration:2.6s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(1615 85)"><path class="fx-star" style="animation-delay:-1.49s;animation-duration:3.2s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(1615 185)"><path class="fx-star" style="animation-delay:-2.22s;animation-duration:3.8s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(1445 375)"><path class="fx-star" style="animation-delay:-2.95s;animation-duration:4.4s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(1175 505)"><path class="fx-star" style="animation-delay:-3.68s;animation-duration:2.6s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(483 780)"><path class="fx-star" style="animation-delay:-0.41s;animation-duration:3.2s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(925 818)"><path class="fx-star" style="animation-delay:-1.14s;animation-duration:3.8s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g><g transform="translate(1170 795)"><path class="fx-star" style="animation-delay:-1.87s;animation-duration:4.4s" d="M0-40Q5-5 32 0Q5 5 0 40Q-5 5-32 0Q-5-5 0-40Z" fill="#dfe8ff"/></g>
+                <circle class="fx-halo" cx="829" cy="580" r="48"/><circle class="fx-halo" cx="1247" cy="329" r="48" style="animation-delay:-2.2s"/>
+              </g>
+              <line class="fx-shoot" stroke="url(#fx-tail)" stroke-width="3" stroke-linecap="round" opacity="0"/>
+              <rect class="fx-win" x="1480" y="664" width="7" height="11"/><rect class="fx-win" x="988" y="686" width="6" height="6"/><rect class="fx-win" x="1057" y="638" width="5" height="11"/><rect class="fx-win" x="1111" y="706" width="7" height="9"/><rect class="fx-win" x="1139" y="722" width="8" height="9"/><rect class="fx-win" x="936" y="652" width="6" height="9"/><rect class="fx-win" x="1250" y="635" width="5" height="7"/><rect class="fx-win" x="1007" y="627" width="7" height="10"/><rect class="fx-win" x="1109" y="606" width="10" height="9"/><rect class="fx-win" x="1119" y="706" width="6" height="9"/><rect class="fx-win" x="942" y="738" width="6" height="9"/><rect class="fx-win" x="1035" y="679" width="6" height="7"/><rect class="fx-win" x="1485" y="622" width="10" height="11"/><rect class="fx-win" x="1347" y="663" width="11" height="11"/><rect class="fx-win" x="909" y="730" width="6" height="13"/><rect class="fx-win" x="1149" y="731" width="10" height="6"/><rect class="fx-win" x="1294" y="698" width="7" height="7"/><rect class="fx-win" x="1119" y="673" width="6" height="6"/><rect class="fx-win" x="1480" y="652" width="7" height="9"/><rect class="fx-win" x="1197" y="639" width="8" height="7"/><rect class="fx-win" x="1113" y="670" width="6" height="10"/><rect class="fx-win" x="1201" y="662" width="8" height="15"/><rect class="fx-win" x="983" y="608" width="6" height="9"/><rect class="fx-win" x="1267" y="668" width="10" height="14"/><rect class="fx-win" x="1247" y="669" width="7" height="13"/><rect class="fx-win" x="1491" y="655" width="10" height="14"/><rect class="fx-win" x="1238" y="635" width="5" height="8"/><rect class="fx-win" x="1453" y="745" width="5" height="7"/><rect class="fx-win" x="921" y="650" width="5" height="7"/><rect class="fx-win" x="1432" y="687" width="6" height="7"/><rect class="fx-win" x="1180" y="718" width="6" height="15"/><rect class="fx-win" x="1014" y="699" width="7" height="14"/><rect class="fx-win" x="1119" y="717" width="7" height="11"/><rect class="fx-win" x="1110" y="717" width="9" height="15"/><rect class="fx-win" x="969" y="720" width="7" height="12"/><rect class="fx-win" x="1418" y="655" width="7" height="8"/><rect class="fx-win" x="1315" y="610" width="13" height="9"/><rect class="fx-win" x="1489" y="720" width="7" height="16"/><rect class="fx-win" x="1279" y="756" width="5" height="5"/><rect class="fx-win" x="1473" y="652" width="7" height="9"/><rect class="fx-win" x="1365" y="691" width="6" height="7"/><rect class="fx-win" x="995" y="723" width="6" height="9"/><rect class="fx-win" x="1102" y="668" width="9" height="12"/><rect class="fx-win" x="1277" y="642" width="7" height="7"/><rect class="fx-win" x="1246" y="635" width="5" height="5"/><rect class="fx-win" x="1495" y="720" width="6" height="16"/><rect class="fx-win" x="1306" y="756" width="8" height="5"/><rect class="fx-win" x="1327" y="643" width="12" height="14"/>
+            </svg>
+          </div>
           <picture class="scene-layer scene-room">
             <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/hero-layers/dark-room-ink-960.webp 960w, assets/hero-layers/dark-room-ink.webp 1672w" sizes="(max-width:900px) 100vw, 1320px">
             <img src="assets/hero-layers/light-room-ink.webp" srcset="assets/hero-layers/light-room-ink-960.webp 960w, assets/hero-layers/light-room-ink.webp 1672w" sizes="(max-width:900px) 100vw, 1320px" width="1672" height="941" loading="lazy" decoding="async" alt="">
           </picture>
+          <div class="scene-fx scene-room fx-night">
+            <svg class="fx-box" viewBox="0 0 1672 941" focusable="false">
+              <defs>
+                <linearGradient id="fx-band" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7df3ff" stop-opacity="0"/><stop offset=".5" stop-color="#7df3ff" stop-opacity=".38"/><stop offset="1" stop-color="#7df3ff" stop-opacity="0"/></linearGradient>
+                <clipPath id="fx-screens"><path d="M190 24L416 54L410 290L184 230ZM166 262L390 300L386 480L164 420Z"/></clipPath>
+              </defs>
+              <g clip-path="url(#fx-screens)"><rect class="fx-scan" x="150" y="0" width="290" height="80" fill="url(#fx-band)"/></g>
+            </svg>
+          </div>
           <picture class="scene-layer scene-subject">
             <img src="assets/hero-layers/subject-ink.webp" srcset="assets/hero-layers/subject-ink-960.webp 960w, assets/hero-layers/subject-ink.webp 1672w" sizes="(max-width:900px) 100vw, 1320px" width="1672" height="941" loading="lazy" decoding="async" alt="">
           </picture>
+          <div class="scene-fx scene-subject">
+            <svg class="fx-box" viewBox="0 0 1672 941" focusable="false">
+              <defs><radialGradient id="fx-soft"><stop offset="0" stop-color="#cdd6ff" stop-opacity=".75"/><stop offset=".45" stop-color="#8f7bff" stop-opacity=".35"/><stop offset="1" stop-color="#8f7bff" stop-opacity="0"/></radialGradient></defs>
+              <circle class="fx-breathe" cx="850" cy="764" r="100" fill="url(#fx-soft)"/>
+              <g transform="translate(497 418)"><path class="fx-glint" d="M0-22Q2-2 20 0Q2 2 0 22Q-2 2-20 0Q-2-2 0-22Z" fill="#fff3c4"/></g>
+              <circle class="fx-panel" cx="832" cy="328" r="85" fill="url(#fx-soft)" opacity=".1"/>
+              <path class="fx-route" d="M1010 625C1050 540 970 420 862 355" fill="none"/>
+              <g class="fx-notes"></g>
+            </svg>
+          </div>
           <picture class="scene-layer scene-plants">
             <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/hero-layers/dark-plants-ink-960.webp 960w, assets/hero-layers/dark-plants-ink.webp 1672w" sizes="(max-width:900px) 100vw, 1320px">
             <img src="assets/hero-layers/light-plants-ink.webp" srcset="assets/hero-layers/light-plants-ink-960.webp 960w, assets/hero-layers/light-plants-ink.webp 1672w" sizes="(max-width:900px) 100vw, 1320px" width="1672" height="941" loading="lazy" decoding="async" alt="">
@@ -1534,7 +1713,7 @@ e55c392 tui: context compression</div>
   </section>
 
   <section class="wrap crew-band" aria-labelledby="crew-nova">
-    <article class="crew-card" data-fade>
+    <article class="crew-card crew-card--nova" data-fade>
       <div class="crew-copy">
         <p class="crew-badge">The core architect</p>
         <h3 class="crew-name" id="crew-nova">Nova</h3>
@@ -1542,13 +1721,15 @@ e55c392 tui: context compression</div>
         <p class="crew-line">&ldquo;Spec understood. Executing.&rdquo;</p>
         <p class="crew-tools">Native tools &middot; the default</p>
       </div>
-      <div class="crew-stage">
+      <div class="crew-stage" tabindex="0">
         <span class="crew-dots" aria-hidden="true"></span>
-        <img class="crew-silhouette" src="assets/crew/nova.webp" alt="" aria-hidden="true" width="640" height="960" loading="lazy" decoding="async">
-        <picture>
-          <source srcset="assets/crew/nova.webp" type="image/webp">
-          <img class="crew-art" src="assets/nova.png" alt="Nova: short brown hair, a dark zip jacket with a Nova patch on the sleeve, holding a tablet beside a floating code panel" width="640" height="960" loading="lazy" decoding="async">
-        </picture>
+        <div class="crew-figure">
+          <img class="crew-silhouette" src="assets/crew/nova.webp" alt="" aria-hidden="true" width="640" height="960" loading="lazy" decoding="async">
+          <picture>
+            <source srcset="assets/crew/nova.webp" type="image/webp">
+            <img class="crew-art" src="assets/nova.png" alt="Nova: short brown hair, a dark zip jacket with a Nova patch on the sleeve, holding a tablet beside a floating code panel" width="640" height="960" loading="lazy" decoding="async">
+          </picture>
+        </div>
       </div>
         <span class="crew-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><rect x="6.5" y="6.5" width="19" height="19"/><rect x="13" y="13" width="6" height="6"/></svg></span>
     </article>
@@ -1563,13 +1744,15 @@ e55c392 tui: context compression</div>
         <p class="crew-line">&ldquo;Stay in scope. Cut once.&rdquo;</p>
         <p class="crew-tools">Own toolset only</p>
       </div>
-      <div class="crew-stage">
+      <div class="crew-stage" tabindex="0">
         <span class="crew-dots" aria-hidden="true"></span>
-        <img class="crew-silhouette" src="assets/crew/serena.webp" alt="" aria-hidden="true" width="640" height="960" loading="lazy" decoding="async">
-        <picture>
-          <source srcset="assets/crew/serena.webp" type="image/webp">
-          <img class="crew-art" src="assets/serena.png" alt="Serena: long black hair, thin glasses and a long white lab coat, arms folded" width="640" height="960" loading="lazy" decoding="async">
-        </picture>
+        <div class="crew-figure">
+          <img class="crew-silhouette" src="assets/crew/serena.webp" alt="" aria-hidden="true" width="640" height="960" loading="lazy" decoding="async">
+          <picture>
+            <source srcset="assets/crew/serena.webp" type="image/webp">
+            <img class="crew-art" src="assets/serena.png" alt="Serena: long black hair, thin glasses and a long white lab coat, arms folded" width="640" height="960" loading="lazy" decoding="async">
+          </picture>
+        </div>
       </div>
         <span class="crew-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><path d="M7 25 25 7M25 7H15M25 7v10"/></svg></span>
     </article>
@@ -1584,13 +1767,15 @@ e55c392 tui: context compression</div>
         <p class="crew-line">&ldquo;Failed? Cool. Running iteration 14.&rdquo;</p>
         <p class="crew-tools">Autonomous loops</p>
       </div>
-      <div class="crew-stage">
+      <div class="crew-stage" tabindex="0">
         <span class="crew-dots" aria-hidden="true"></span>
-        <img class="crew-silhouette" src="assets/crew/ralph.webp" alt="" aria-hidden="true" width="640" height="960" loading="lazy" decoding="async">
-        <picture>
-          <source srcset="assets/crew/ralph.webp" type="image/webp">
-          <img class="crew-art" src="assets/ralph.png" alt="Ralph: tousled brown hair, a hooded dark jacket, gloves and a full tool belt, boots planted, holding a tablet" width="640" height="960" loading="lazy" decoding="async">
-        </picture>
+        <div class="crew-figure">
+          <img class="crew-silhouette" src="assets/crew/ralph.webp" alt="" aria-hidden="true" width="640" height="960" loading="lazy" decoding="async">
+          <picture>
+            <source srcset="assets/crew/ralph.webp" type="image/webp">
+            <img class="crew-art" src="assets/ralph.png" alt="Ralph: tousled brown hair, a hooded dark jacket, gloves and a full tool belt, boots planted, holding a tablet" width="640" height="960" loading="lazy" decoding="async">
+          </picture>
+        </div>
       </div>
         <span class="crew-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><path d="M25 15.6A9 9 0 1 1 22.3 9"/><path d="M25 6v4.4h-4.4"/></svg></span>
     </article>
@@ -1605,13 +1790,15 @@ e55c392 tui: context compression</div>
         <p class="crew-line">&ldquo;Let me pull up a browser and check.&rdquo;</p>
         <p class="crew-tools">Browser &middot; web &middot; desktop</p>
       </div>
-      <div class="crew-stage">
+      <div class="crew-stage" tabindex="0">
         <span class="crew-dots" aria-hidden="true"></span>
-        <img class="crew-silhouette" src="assets/crew/nora.webp" alt="" aria-hidden="true" width="640" height="960" loading="lazy" decoding="async">
-        <picture>
-          <source srcset="assets/crew/nora.webp" type="image/webp">
-          <img class="crew-art" src="assets/nora.png" alt="Nora: sunglasses pushed up into long dark hair, an olive field jacket and a backpack, camera at her hip, holding a laptop marked with a crescent" width="640" height="960" loading="lazy" decoding="async">
-        </picture>
+        <div class="crew-figure">
+          <img class="crew-silhouette" src="assets/crew/nora.webp" alt="" aria-hidden="true" width="640" height="960" loading="lazy" decoding="async">
+          <picture>
+            <source srcset="assets/crew/nora.webp" type="image/webp">
+            <img class="crew-art" src="assets/nora.png" alt="Nora: sunglasses pushed up into long dark hair, an olive field jacket and a backpack, camera at her hip, holding a laptop marked with a crescent" width="640" height="960" loading="lazy" decoding="async">
+          </picture>
+        </div>
       </div>
         <span class="crew-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><circle cx="16" cy="16" r="8.5"/><path d="M16 5v4M16 23v4M5 16h4M23 16h4"/></svg></span>
     </article>
@@ -2129,6 +2316,133 @@ e55c392 tui: context compression</div>
       art.style.setProperty("--mx", "0"); art.style.setProperty("--my", "0");
     });
     readyScene();
+  }
+
+  /* ---- crew plates: lean toward the cursor, and grow the hover scenery out of what the
+     card already is (its name, its cut-out) so nothing is authored twice. Only a fine
+     plate answers a mouse, a tap or the keyboard; reduced motion keeps the still plate. ---- */
+  var crewStages = $$(".crew-stage");
+  if (crewStages.length && !rm) {
+    var CREW_GLYPHS = ["{ }", "=>", "fn", "[]", ";;"];
+    crewStages.forEach(function (stage) {
+      var isNova = !!stage.closest(".crew-card--nova");
+      var card = stage.closest(".crew-card"), name = $(".crew-name", card), sil = $(".crew-silhouette", stage);
+      var build = function (cls, html) {
+        var node = document.createElement("span");
+        node.className = cls;
+        node.setAttribute("aria-hidden", "true");
+        if (html) node.innerHTML = html;
+        stage.appendChild(node);
+        return node;
+      };
+      if (name) build("crew-ghost").textContent = name.textContent;
+      build("crew-rings");
+      if (sil) {
+        var sheen = build("crew-sweep");
+        sheen.style.setProperty("--sil", "url(" + sil.getAttribute("src") + ")");
+        sil.parentNode.appendChild(sheen);
+      }
+      var glyphs = isNova ? CREW_GLYPHS.concat(["</>", "01", "( )", "\u2726", "\u263e"]) : CREW_GLYPHS;
+      build("crew-code", glyphs.map(function (g) { return "<i>" + g + "</i>"; }).join(""));
+      wakeCrew(stage, isNova ? $(".crew-line", card) : null);
+      stage.addEventListener("pointermove", function (e) {
+        if (e.pointerType === "touch") return;
+        var r = stage.getBoundingClientRect();
+        stage.style.setProperty("--px", ((e.clientX - r.left) / r.width * 2 - 1).toFixed(3));
+        stage.style.setProperty("--py", ((e.clientY - r.top) / r.height * 2 - 1).toFixed(3));
+      }, { passive: true });
+      stage.addEventListener("pointerleave", function () {
+        stage.style.setProperty("--px", "0");
+        stage.style.setProperty("--py", "0");
+      });
+    });
+  }
+
+  /* ---- crew plates: one on/off state from mouse, keyboard or touch; a quote, if given, types itself ---- */
+  function wakeCrew(stage, quote) {
+    var text = quote ? quote.textContent : "", typed = null, timer = 0, on = false, hover = false, held = false;
+    if (quote) {
+      var full = document.createElement("span");
+      typed = document.createElement("span");
+      full.textContent = typed.textContent = text;
+      typed.setAttribute("aria-hidden", "true");
+      quote.textContent = "";
+      quote.classList.add("crew-type");
+      quote.appendChild(full); quote.appendChild(typed);
+    }
+    function update() {
+      stage.classList.toggle("is-live", held);
+      if ((hover || held) === on) return;
+      on = hover || held;
+      if (!quote) return;
+      clearInterval(timer);
+      typed.textContent = text; quote.classList.remove("is-typing");
+      if (!on) return;
+      var n = 0;
+      typed.textContent = ""; quote.classList.add("is-typing");
+      timer = setInterval(function () {
+        typed.textContent = text.slice(0, ++n);
+        if (n >= text.length) { clearInterval(timer); quote.classList.remove("is-typing"); }
+      }, 55);
+    }
+    function release() {
+      held = hover = false;
+      stage.style.setProperty("--px", "0"); stage.style.setProperty("--py", "0");
+      update();
+    }
+    stage.addEventListener("pointerenter", function (e) { if (e.pointerType === "mouse") { hover = true; update(); } });
+    stage.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse") { hover = false; update(); } });
+    stage.addEventListener("pointerup", function (e) { if (e.pointerType !== "mouse") { held = true; update(); } });
+    stage.addEventListener("focus", function () { if (stage.matches(":focus-visible")) { held = true; update(); } });
+    stage.addEventListener("blur", release);
+    document.addEventListener("pointerdown", function (e) { if ((held || hover) && !stage.contains(e.target)) release(); });
+  }
+
+  /* ---- the living scene: memory notes, window lights and the shooting star. One loop,
+     running only while the plate is on screen and its layers are showing. ---- */
+  if (art && !rm && "IntersectionObserver" in window) {
+    var NOTES = ["## decisions", "- use pytest", "# memory.md", "- checks run", "## notes"];
+    var SVG = "http://www.w3.org/2000/svg";
+    var route = $(".fx-route", art), panelGlow = $(".fx-panel", art), shoot = $(".fx-shoot", art), wins = $$(".fx-win", art);
+    var routeLength = route.getTotalLength(), fxFrame = 0, born = 0, from = [1000, 90], lit = 0;
+    var notes = NOTES.map(function (label) {
+      var g = document.createElementNS(SVG, "g"), box = document.createElementNS(SVG, "rect"), word = document.createElementNS(SVG, "text");
+      var width = label.length * 12.7 + 28;
+      g.setAttribute("class", "fx-note"); g.setAttribute("opacity", "0");
+      [["x", -width / 2], ["y", -20], ["width", width], ["height", 40], ["rx", 5]].forEach(function (a) { box.setAttribute(a[0], a[1]); });
+      word.setAttribute("y", "7"); word.textContent = label;
+      g.appendChild(box); g.appendChild(word); $(".fx-notes", art).appendChild(g);
+      return g;
+    });
+    var fxTick = function (t) {
+      var flash = 0;
+      notes.forEach(function (note, i) {
+        var p = (t / 7500 + i / notes.length) % 1, at = route.getPointAtLength(p * routeLength);
+        note.setAttribute("transform", "translate(" + at.x.toFixed(1) + " " + at.y.toFixed(1) + ") scale(" + (1 - .45 * p * p).toFixed(3) + ")");
+        note.setAttribute("opacity", Math.max(0, Math.min(1, p * 6, (1 - p) * 5)).toFixed(2));
+        if (p > .86) flash = Math.max(flash, Math.sin((p - .86) / .14 * Math.PI));
+      });
+      panelGlow.setAttribute("opacity", (.1 + .8 * flash).toFixed(2));
+      if (!born) born = t + 1500;
+      var k = (t - born) / 900;
+      if (k > 1) { born = t + 6000 + Math.random() * 4000; from = [880 + Math.random() * 360, 40 + Math.random() * 180]; k = -1; }
+      if (k >= 0) {
+        var x = from[0] + k * 240, y = from[1] + k * 115;
+        shoot.setAttribute("x1", x - 95); shoot.setAttribute("y1", y - 45); shoot.setAttribute("x2", x); shoot.setAttribute("y2", y);
+        shoot.setAttribute("opacity", Math.sin(k * Math.PI).toFixed(2));
+      } else shoot.setAttribute("opacity", "0");
+      if (t - lit > 450 && wins.length) {
+        lit = t;
+        for (var n = 0; n < 3; n++) wins[Math.random() * wins.length | 0].classList.toggle("is-dark");
+      }
+      fxFrame = requestAnimationFrame(fxTick);
+    };
+    new IntersectionObserver(function (entries) {
+      var live = entries[entries.length - 1].isIntersecting;
+      art.classList.toggle("fx-live", live);
+      if (live && !fxFrame) fxFrame = requestAnimationFrame(fxTick);
+      else if (!live && fxFrame) { cancelAnimationFrame(fxFrame); fxFrame = 0; }
+    }).observe(art);
   }
 
   /* ---- Nova: aligned sprites follow the pointer; a click gets a reaction. ---- */
