@@ -55,7 +55,9 @@
   var hero = document.querySelector(".hero");
   if (hero) {
     var enter = gsap.utils.toArray("[data-enter]").filter(function (el) { return hero.contains(el); });
-    if (enter.length) {
+    /* The head script drops .enter on a 2s deadline; by then the copy is already showing, so
+       striking it here would hide it again and replay the press late. */
+    if (enter.length && doc.classList.contains("enter")) {
       gsap.set(enter, { y: -18, autoAlpha: 0 });
       gsap.timeline({ delay: 0.14, onComplete: function () { doc.classList.remove("enter"); } })
         .add(press(enter, { press: 0.55, stagger: 0.07 }));

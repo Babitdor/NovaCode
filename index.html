@@ -40,8 +40,13 @@
     document.documentElement.classList.add("plot-skip");
   } else {
     /* Hides the hero copy before the first paint so the strike can play. motion.js removes it,
-       and so do the no-GSAP path and the script's onerror, so nothing can stay hidden. */
+       and so do the no-GSAP path and the script's onerror, so nothing can stay hidden. The
+       deadline is the backstop for a slow link: motion.js only runs once GSAP, ScrollTrigger
+       and Lenis have come down behind the page's images, and the hero's lead paragraph is the
+       LCP element, so unbounded the copy waits seconds for an enhancement. Past the deadline
+       motion.js finds .enter gone and skips the strike instead of hiding the copy again. */
     document.documentElement.classList.add("enter");
+    setTimeout(function () { document.documentElement.classList.remove("enter"); }, 2000);
   }
 </script>
 <link rel="stylesheet" href="assets/theme.css">
@@ -1054,7 +1059,9 @@ html.js .art.art-ready{opacity:1}
 
 /* ---------------------------------------------- motion */
 /* GSAP owns the state below; every hidden form is applied from assets/motion.js after its
-   gate, so nothing here can hide the page when script, GSAP or motion is unavailable. */
+   gate, so nothing here can hide the page when script, GSAP or motion is unavailable. The hero
+   copy is the one state set before the gate, so the head script's 2s deadline is what bounds it:
+   a slow link shows the copy unanimated rather than waiting on the vendor scripts. */
 html.enter .hero [data-enter]{opacity:0}
 html[data-view="agent"] .hero [data-enter]{opacity:1 !important}
 @media (prefers-reduced-motion:reduce){html.enter .hero [data-enter]{opacity:1}}
@@ -1219,6 +1226,36 @@ html[data-view="agent"] .page-progress{display:none !important}
   <span class="boot-strike"><span class="boot-line"></span></span>
   <nav><span data-step="fonts">type</span><span data-step="sheet">page</span><span data-step="measure">strike</span></nav>
 </div>
+<script>
+  (function () {
+    var boot = document.getElementById("boot");
+    if (!boot) return;
+    var rm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    var line = boot.querySelector(".boot-line"), steps = {}, finished = false, painted = false;
+    [].forEach.call(boot.querySelectorAll("[data-step]"), function (s) { steps[s.getAttribute("data-step")] = s; });
+    function mark(k) { if (steps[k]) steps[k].classList.add("on"); }
+    function progress(p) { if (line) line.style.width = p + "%"; }
+    function finish() {
+      if (finished) return;
+      finished = true;
+      progress(100); mark("measure");
+      boot.classList.add("lift");
+      setTimeout(function () { if (boot.parentNode) boot.remove(); }, rm ? 0 : 520);
+    }
+    window.__novaBootFinish = finish;
+    progress(14);
+    if (rm) { finish(); return; }
+    /* The moment stays, the wait does not: lift at the first real frame once type and the
+       sheet have had a chance to settle, capped at 900ms so a slow link never stares at a
+       veil instead of the page. The end-of-body driver keeps the same milestones as a backstop. */
+    function ready() { if (painted) return; painted = true; mark("sheet"); progress(78); finish(); }
+    requestAnimationFrame(function () { requestAnimationFrame(ready); });
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(function () { mark("fonts"); progress(46); });
+    }
+    setTimeout(finish, 900);
+  })();
+</script>
 
 <header class="bar">
   <div class="bar-in">
@@ -2509,32 +2546,26 @@ e55c392 tui: context compression</div>
     });
   }
 
-  /* ---- die press: real milestones, then it leaves the DOM ---- */
-  var boot = $("#boot");
-  if (boot) {
-    var line = $(".boot-line", boot), steps = {}, finished = false;
-    $$("[data-step]", boot).forEach(function (s) { steps[s.getAttribute("data-step")] = s; });
-    function mark(k) { if (steps[k]) steps[k].classList.add("on"); }
-    function progress(p) { if (line) line.style.width = p + "%"; }
-    function finish() {
-      if (finished) return;
-      finished = true;
-      progress(100); mark("measure");
-      boot.classList.add("lift");
-      setTimeout(function () { boot.remove(); }, rm ? 0 : 520);
-    }
-    progress(14);
-    if (rm) { finish(); }
-    else {
-      if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(function () { mark("fonts"); progress(46); });
+  /* ---- die press: backstop for the head driver, never a second clock ---- */
+  if (window.__novaBootFinish) {
+    window.__novaBootFinish();
+  } else {
+    var boot = $("#boot");
+    if (boot) {
+      var line = $(".boot-line", boot), steps = {}, finished = false;
+      $$("[data-step]", boot).forEach(function (s) { steps[s.getAttribute("data-step")] = s; });
+      function mark(k) { if (steps[k]) steps[k].classList.add("on"); }
+      function progress(p) { if (line) line.style.width = p + "%"; }
+      function finish() {
+        if (finished) return;
+        finished = true;
+        progress(100); mark("measure");
+        boot.classList.add("lift");
+        setTimeout(function () { boot.remove(); }, rm ? 0 : 520);
       }
-      requestAnimationFrame(function () {
-        requestAnimationFrame(function () { mark("sheet"); progress(78); });
-      });
-      setTimeout(finish, 920);
-      setTimeout(finish, 1400);
-      window.addEventListener("load", function () { setTimeout(finish, 320); });
+      progress(14);
+      if (rm) { finish(); }
+      else { requestAnimationFrame(function () { requestAnimationFrame(finish); }); setTimeout(finish, 900); }
     }
   }
 
