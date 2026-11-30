@@ -23,10 +23,10 @@ from novacode_cli.core.subagent_tasks import PROFILE_PHASE
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
+    from typing import Any
 
     from langchain.agents.middleware.types import AgentState
     from langgraph.runtime import Runtime
-    from typing import Any
 
 current_workers: ContextVar[ProfileWorkers | None] = ContextVar(
     "nova_profile_workers", default=None
@@ -241,6 +241,8 @@ class ProfileWorkers:
         child = SessionState(auto_approve=self.session.auto_approve, no_splash=True)
         child.agent_profile = profile
         child.team_member = self.team
+        # A headless operator's --allowed-tools grant covers the run, workers included.
+        child.headless_allowed_tools = getattr(self.session, "headless_allowed_tools", None)
         child.workspace_root = getattr(self.session, "workspace_root", None)
         child.handoff_enabled = getattr(self.session, "handoff_enabled", False)
         child.prime_enabled = getattr(self.session, "prime_enabled", False)

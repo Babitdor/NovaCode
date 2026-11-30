@@ -20,7 +20,6 @@ from novacode_cli.core.profile_workers import ProfileWorkers, current_workers, s
 from novacode_cli.core.subagent_tasks import format_context, panel_body
 from novacode_cli.mcp.generic import MCPInput, build_mcp_tool, resolve_target
 
-
 PROFILES = ("nova", "serena", "ralph", "nora")
 PERSONALITY = {
     "nova": ("the integrator", "steady, warm and decisive"),
@@ -822,3 +821,62 @@ def test_headless_streams_describe_team_notes():
         "kind": "report",
         "text": "Done",
     }
+
+
+def test_summoning_is_taught_as_a_direct_tool_call_never_a_code_mode_call():
+    """A real run had Nova start generic `task` subagents inside eval instead.
+
+    summon_agent is direct-only (Code Mode cannot reach it), so the guidance must
+    say to call it directly and must not point at tools.call or task.
+    """
+    from novacode_cli.agents.code_mode import DIRECT_ONLY_TOOLS
+    from novacode_cli.prompts import render_template
+
+    assert "summon_agent" in DIRECT_ONLY_TOOLS
+    for name in ("agent_profile_handoff.jinja", "agent_profile_team.jinja"):
+        text = render_template(name)
+        assert "tools.call('summon_agent'" not in text, name
+        assert "never inside eval" in text and "task" in text, name
+    member = render_template("agent_profile_team_member.jinja")
+    assert "team_message tool directly (not inside eval)" in member
+
+
+def test_teammate_messages_never_need_an_approval_prompt():
+    """A real run had every team_message rejected for approval: no one is there to answer.
+
+    The tool only writes a note to this turn's in-memory mailbox, so its default tier is allow.
+    """
+    from novacode_cli.hitl.interrupts import get_interrupt_configs
+    from novacode_cli.security.policy import get_policy
+
+    assert get_policy().tool_default("team_message") == "allow"
+    from novacode_cli.core.profile_workers import team_message
+
+    assert "team_message" not in get_interrupt_configs(extra_tools=[team_message])
+
+
+async def test_workers_inherit_the_headless_allowed_tools_grant(monkeypatch):
+    """--allowed-tools names the tools approved for the whole run, delegated agents included."""
+    from novacode_cli.states.Session import SessionState
+
+    seen = {}
+
+    async def stream(prompt, _agent, _assistant_id, state, **_kwargs):
+        seen["allowed"] = state.headless_allowed_tools
+        yield ev.AssistantMessage("ok", agent_name="Nora", agent_color=None)
+        yield ev.Done()
+
+    monkeypatch.setattr("novacode_cli.core.agent_loop.iterate_agent_events", stream)
+    session = SessionState()
+    session.headless_allowed_tools = frozenset({"read_file", "team_message"})
+    workers = ProfileWorkers(object(), None, None, session, None)
+    plan_token = active_plan_session.set(session)
+    worker_token = current_workers.set(workers)
+    try:
+        started = await summon_agent.coroutine(agent="nora", task="Look")
+        await summon_agent.coroutine(worker_id=started["worker_id"])
+        assert seen["allowed"] == frozenset({"read_file", "team_message"})
+    finally:
+        await workers.close()
+        current_workers.reset(worker_token)
+        active_plan_session.reset(plan_token)

@@ -121,6 +121,7 @@ _DEFAULT_TOOL_TIERS: dict[str, Tier] = {
     "CronListTool": "allow",
     "CtxInspectTool": "allow",
     "caveman": "allow",  # Read-only recovery/audit of the invoking thread's state.
+    "team_message": "allow",  # A note to a teammate in this turn's in-memory mailbox; no outside effect.
     "TerminalCaptureTool": "allow",
     "computer_status": "allow",
     "computer_screenshot": "allow",

@@ -112,6 +112,35 @@ usage despite shorter visible answers. These are synthetic individual samples,
 not a session benchmark, correctness certification, or cost guarantee; cache-hit
 patterns also differed. Raw local evidence: `reports/caveman-style-replacement.json`.
 
+### Nova's wording against the official Caveman skills
+
+Nova's Say less prompt is its own text (`agents/caveman.py`, about 500 tokens), not the
+official `skills/caveman/SKILL.md` (about 1,350 tokens) or `skills/ultracave/SKILL.md`
+(about 810) from [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman).
+Reviewed 2026-11-30 against upstream revision `41d4d9af`. The two differ in wording; for
+example the official ultra forbids arrows and invented abbreviations and Nova's ultra uses
+both. A paired check through the same injection point (`prepare_instructions`), with Nova's
+clarity and language boundaries added to each official variant, found no reason to switch:
+
+| Variant (6 calls each) | Visible answer | Answer tokens | Total tokens |
+| --- | --- | --- | --- |
+| Nova full | -46% | -43% | -6% |
+| Nova ultra | -38% | -34% | -4% |
+| Official core | -32% | -28% | +9% |
+| Official ultracave | -36% | -31% | 0% |
+
+Changes are against the same prompt with the style off. Every one of the 30 calls ended
+normally and kept the required strings (`rm -rf ./data`, `ECONNRESET`, the corrected
+function), and Portuguese stayed Portuguese. The longer official prompt costs more input
+than it saves in output on this model.
+
+Limits: one saved model (`commandcode`, a reasoning model whose hidden reasoning is about
+80% of its output tokens), three synthetic cases, two repeats each. Per-case results vary (in
+one case Nova ultra answered longer than the unstyled prompt), so read the table as a
+direction, not a guarantee. A first attempt with a 1,500-token cap was discarded: reasoning
+used the whole budget and almost no call produced an answer. Raw local evidence, including
+every response: `reports/caveman-upstream-comparison.json`.
+
 ## Research: the six features
 
 Reviewed 2026-10-23 against the upstream Caveman project. Nova implements native
