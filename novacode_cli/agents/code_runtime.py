@@ -338,7 +338,7 @@ def _eval_retry_source(code: str, error: str) -> str | None:
     return None
 
 
-async def run_script(
+async def run_script(  # noqa: PLR0915 -- one guarded run: bind, evaluate, retry once, collect.
     code: str,
     dispatch: Callable[[str], Awaitable[str]],
     *,

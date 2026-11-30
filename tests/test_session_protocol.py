@@ -78,6 +78,9 @@ def _sample(name: str):
         "SubagentPreview": lambda: ev.SubagentPreview(
             task_id="ptc_task_ab12cd34", kind="tool", text="grep(docling)"
         ),
+        "TeamNote": lambda: ev.TeamNote(
+            sender="serena", to="nova", text="Two callers found.", kind="report"
+        ),
         "SubagentCompaction": lambda: ev.SubagentCompaction(
             task_id="ptc_task_ab12cd34", compacting=True
         ),

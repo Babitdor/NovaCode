@@ -412,6 +412,12 @@ async def test_inline_sixel_avatar_animates_resizes_and_yields_to_dialogs(monkey
         prompt = app.query_one("#prompt-dock").region
         assert avatar.sprite_region.right == min(prompt.right - 1, app.size.width - 1)
         assert avatar.sprite_region.bottom == prompt.y - 1
+        # A new frame recomposes the image, replacing its sixel child; on a slow
+        # runner one idle pause can land before the replacement is mounted.
+        for _ in range(50):
+            if avatar._native.query(_AvatarSixelData):
+                break
+            await pilot.pause(0.05)
         data = avatar._native.query_one(_AvatarSixelData)
         output = data.render_lines(Region(0, 0, WIDTH, HEIGHT))[0].render(app.console)
         assert Control.move_to(data.region.x, data.region.y).segment.text in output
