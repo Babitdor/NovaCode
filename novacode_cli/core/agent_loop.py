@@ -744,20 +744,7 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
 
     profile_token = current_profile.set(profile)
     parent_workers = current_workers.get()
-    live_team = getattr(session_state, "_team_workers", None)
-    if (
-        parent_workers is None
-        and profile == "team"
-        and live_team is not None
-        and live_team.keep_alive()
-    ):
-        # A background team is still working: this lead turn is the same team,
-        # so its teammates, mailbox and reports carry over.
-        workers = live_team
-        workers.agent, workers.backend = agent, backend
-        workers.budget[0] = 4
-    else:
-        workers = ProfileWorkers(agent, backend, assistant_id, session_state, parent_workers)
+    workers = ProfileWorkers(agent, backend, assistant_id, session_state, parent_workers)
     workers_token = current_workers.set(workers)
     if parent_workers is None and workers.team:
         # Lets the UI hand a mid-turn "@serena ..." to that teammate (deliver_from_user).
@@ -1771,12 +1758,9 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
         code_approvals.close()
         if _current_stream_gen is not None:
             await _current_stream_gen.aclose()
-        if workers.keep_alive():
-            pass  # Background Team mode: teammates work on; the UI watches and wakes Nova.
-        else:
-            await workers.close()
-            if getattr(session_state, "_team_workers", None) is workers:
-                session_state._team_workers = None
+        await workers.close()
+        if getattr(session_state, "_team_workers", None) is workers:
+            session_state._team_workers = None
         current_workers.reset(workers_token)
         current_profile.reset(profile_token)
         current_code_approvals.reset(code_approvals_token)

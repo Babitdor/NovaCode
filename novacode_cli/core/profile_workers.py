@@ -1,12 +1,4 @@
-"""Background agent threads: scoped to their turn, or to the session in background Team mode.
-
-In the TUI, Team mode runs in the background (``session.team_async``): the
-lead's turn ends once the work is handed out, teammates keep running, the TUI
-renders their events between turns, and Nova is woken to read their mail
-(``NovaApp._team_watch``). Elsewhere (headless, the server) the lead keeps the
-floor until every teammate has reported, so a one-shot process never leaves
-teammates behind.
-"""
+"""Background agent threads scoped to the turn that requested them."""
 
 from __future__ import annotations
 
@@ -224,8 +216,6 @@ class TeamInboxMiddleware(AgentMiddleware):
         workers = current_workers.get()
         if workers is None or not workers.team or active_profile() != "team":
             return None  # Only the lead of a Team-mode turn holds the floor.
-        if workers.background:
-            return None  # The team works on after this turn; Nova is woken with its mail.
         messages = state.get("messages") or []
         last = messages[-1] if messages else None
         if not isinstance(last, AIMessage) or last.tool_calls:
@@ -308,52 +298,6 @@ class ProfileWorkers:
         self.activity: dict[str, float] = parent.activity if parent is not None else {}
         self.stalled: set[str] = parent.stalled if parent is not None else set()
         self.asking: dict[str, asyncio.Future] = parent.asking if parent is not None else {}
-        # Turns currently streaming this team's events; between turns (0) the UI drains them.
-        self.attached = 0
-
-    @property
-    def background(self) -> bool:
-        """Team mode that outlives the lead's turn (the TUI sets ``team_async``)."""
-        return self.team and bool(getattr(self.session, "team_async", False))
-
-    def working(self) -> list[str]:
-        """Teammates still running and not given up on."""
-        return sorted(
-            agent
-            for agent, task in self.running.items()
-            if not task.done() and agent not in self.stalled
-        )
-
-    def lead_mail(self) -> bool:
-        """Messages or reports waiting for Nova."""
-        return bool(self.mailbox.get("nova")) or bool(self.reports)
-
-    def keep_alive(self) -> bool:
-        """Whether a background team must outlive the turn that is ending."""
-        return self.background and self.depth == 0 and bool(self.working() or self.lead_mail())
-
-    def sweep_stalled(self, now: float | None = None) -> list[str]:
-        """Give up on teammates silent for ``TEAM_IDLE_SECONDS`` (not counting approvals).
-
-        They are not cancelled here (the team's close does that); Nova is told,
-        so she can finish with what the team has.
-        """
-        now = time.monotonic() if now is None else now
-        idle = [
-            agent
-            for agent in self.working()
-            if now - self.activity.get(agent, now) > TEAM_IDLE_SECONDS
-            and (self.asking.get(agent) is None or self.asking[agent].done())
-        ]
-        if idle:
-            self.stalled.update(idle)
-            names = ", ".join(agent.title() for agent in idle)
-            text = f"No activity from {names} for {round(TEAM_IDLE_SECONDS / 60)} min; no longer waiting."
-            self.events.put_nowait(ev.TeamNote("nova", "team", text, "status"))
-            self.mailbox.setdefault("nova", []).append(
-                ("team", f"{text} Finish with what the team has, and tell the user what is missing.")
-            )
-        return idle
 
     async def close(self) -> None:
         for task in self.tasks.values():
@@ -362,41 +306,26 @@ class ProfileWorkers:
         await asyncio.gather(*self.tasks.values(), return_exceptions=True)
 
     async def merge_stream(self, stream: AsyncGenerator[Any, None]) -> AsyncIterator[Any]:
-        """Deliver worker events across graph streams restarted by parent approvals.
-
-        Graph chunks travel on a private queue, so a consumer draining ``events``
-        between turns (the TUI, for a background team) can never take one.
-        """
+        """Deliver worker events across graph streams restarted by parent approvals."""
         end = object()
-        out: asyncio.Queue[Any] = asyncio.Queue()
         consumed = asyncio.Event()
 
         async def pump() -> None:
             try:
                 async with aclosing(stream):
                     async for chunk in stream:
-                        out.put_nowait((end, chunk))
+                        self.events.put_nowait((end, chunk))
                         await consumed.wait()
                         consumed.clear()
             finally:
-                out.put_nowait(end)
+                self.events.put_nowait(end)
 
-        async def forward() -> None:
-            while True:
-                out.put_nowait(await self.events.get())
-
-        self.attached += 1
         graph = asyncio.create_task(pump())
-        relay = asyncio.create_task(forward())
         try:
             while True:
-                event = await out.get()
+                event = await self.events.get()
                 if event is end:
                     await graph
-                    relay.cancel()
-                    await asyncio.gather(relay, return_exceptions=True)
-                    while not out.empty():  # forwarded just before the graph ended
-                        yield out.get_nowait()
                     return
                 if isinstance(event, tuple) and event[0] is end:
                     yield event[1]
@@ -404,11 +333,9 @@ class ProfileWorkers:
                 else:
                     yield event
         finally:
-            self.attached -= 1
-            for task in (graph, relay):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(graph, relay, return_exceptions=True)
+            if not graph.done():
+                graph.cancel()
+            await asyncio.gather(graph, return_exceptions=True)
 
     async def run(
         self,
