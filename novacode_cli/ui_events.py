@@ -213,7 +213,7 @@ class SubagentPreview:
 class TeamNote:
     """A message between teammates, or a teammate's finished report (Team mode).
 
-    ``sender`` and ``to`` are agent names (nova, serena, nora, ralph). ``kind`` is
+    ``sender`` and ``to`` are agent names (nova, serena, nora, ralph, bambi). ``kind`` is
     ``"message"`` for ``team_message`` traffic or ``"report"`` for a teammate's
     final answer to the lead. Shown in the transcript; consumers may ignore it.
     """

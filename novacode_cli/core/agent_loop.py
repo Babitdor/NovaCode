@@ -287,11 +287,11 @@ async def iterate_agent_events(
 ) -> AsyncGenerator[Any, None]:
     """Drive one turn with usage attribution shared by every frontend."""
     from novacode_cli.prime_factory.runtime import is_factory_request, iterate_factory_events
-    from novacode_cli.agents.profiles import selected_profile
+    from novacode_cli.agents.profiles import TEAMMATES, selected_profile
     from novacode_cli.core.profile_workers import current_workers
 
     profile = "ralph" if assistant_id == "ralph" else selected_profile(session_state)
-    specialist = profile in {"serena", "nora", "ralph"} or current_workers.get() is not None
+    specialist = profile in TEAMMATES or current_workers.get() is not None
     if (
         not specialist
         and not getattr(session_state, "plan_mode_enabled", False)

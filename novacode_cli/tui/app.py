@@ -9740,7 +9740,11 @@ class NovaApp(App):
             )
             return
 
-        mention = re.match(r"\s*@(serena|nora|ralph)\b[\s:,]*(.*)", text, re.IGNORECASE | re.DOTALL)
+        from novacode_cli.agents.profiles import TEAMMATES
+
+        mention = re.match(
+            rf"\s*@({'|'.join(TEAMMATES)})\b[\s:,]*(.*)", text, re.IGNORECASE | re.DOTALL
+        )
         if mention and getattr(self.session_state, "_team_workers", None) is not None:
             from novacode_cli.core.profile_workers import deliver_from_user
 

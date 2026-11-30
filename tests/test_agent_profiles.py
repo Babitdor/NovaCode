@@ -20,12 +20,13 @@ from novacode_cli.core.profile_workers import ProfileWorkers, current_workers, s
 from novacode_cli.core.subagent_tasks import format_context, panel_body
 from novacode_cli.mcp.generic import MCPInput, build_mcp_tool, resolve_target
 
-PROFILES = ("nova", "serena", "ralph", "nora")
+PROFILES = ("nova", "serena", "ralph", "nora", "bambi")
 PERSONALITY = {
     "nova": ("the integrator", "steady, warm and decisive"),
     "serena": ("the surgeon", "precise, composed and quietly exacting"),
     "ralph": ("the experimenter", "relentless, upbeat and scrappy"),
     "nora": ("the researcher", "curious, sceptical and patient"),
+    "bambi": ("the ghost-bug hunter", "dry, nocturnal and obsessively focused"),
 }
 
 
@@ -76,7 +77,7 @@ def test_the_default_agent_is_nova_but_planners_and_custom_agents_get_no_persona
     assert "You are Nova," not in prepared.system_message.text
 
 
-def test_the_four_personalities_and_approaches_are_distinct():
+def test_the_personalities_and_approaches_are_distinct():
     prompts = {
         profile: _prepare(profile, tools=[])[1].system_message.text for profile in PROFILES
     }
@@ -86,6 +87,8 @@ def test_the_four_personalities_and_approaches_are_distinct():
     assert "Locating before reading" in prompts["serena"]
     assert "Framing it" in prompts["nora"]
     assert "Defining done as a measurement" in prompts["ralph"]
+    assert "Making it happen on demand" in prompts["bambi"]
+    assert "Killing one hypothesis at a time" in prompts["bambi"]
 
 
 @pytest.mark.parametrize("profile", [None, *PROFILES])
@@ -102,7 +105,7 @@ def test_handoff_guidance_follows_the_tool_and_mode_not_the_agent(
     prompt = prepared.system_message.text
     assert ("Use summon_agent" in prompt) == can_summon
     if can_summon:
-        for name in ("Nova", "Serena", "Nora", "Ralph"):
+        for name in ("Nova", "Serena", "Nora", "Ralph", "Bambi"):
             assert name in prompt
         assert "choose by approach, not capability" in prompt
 
@@ -506,8 +509,8 @@ async def test_composer_agent_picker_keeps_draft_and_selects_any_agent():
         button.press()
         assert await _wait_until(pilot, lambda: isinstance(app.screen, PickScreen))
         await pilot.press("end", "up", "enter")
-        assert await _wait_until(pilot, lambda: getattr(state, "agent_profile", None) == "nora")
-        assert "Nora" in str(button.label)
+        assert await _wait_until(pilot, lambda: getattr(state, "agent_profile", None) == "bambi")
+        assert "Bambi" in str(button.label)
         assert prompt.text == "Unsent draft"
 
         button.press()
@@ -524,7 +527,7 @@ async def test_composer_agent_picker_keeps_draft_and_selects_any_agent():
 def test_team_is_a_fifth_picker_entry_and_never_a_summon_target():
     from novacode_cli.agents.profiles import AGENT_COLORS, AGENT_SUMMARIES, profile_identity
 
-    assert list(AGENT_COLORS) == ["nova", "serena", "ralph", "nora", "team"]
+    assert list(AGENT_COLORS) == ["nova", "serena", "ralph", "nora", "bambi", "team"]
     assert set(AGENT_SUMMARIES) == set(AGENT_COLORS)
     assert profile_identity("team")[0] == "Team"
     schema = summon_agent.args_schema.model_json_schema()
@@ -547,7 +550,7 @@ def test_the_team_lead_does_not_run_a_team_while_planning():
     assert "You are leading Team mode." not in prompt
 
 
-@pytest.mark.parametrize("profile", ["serena", "nora", "ralph"])
+@pytest.mark.parametrize("profile", ["serena", "nora", "ralph", "bambi"])
 def test_a_teammate_keeps_its_personality_and_learns_the_team_rules(profile):
     from tests.test_prime import Model
 
@@ -1177,6 +1180,10 @@ async def test_the_team_chat_survives_a_resume_and_mentions_reach_teammates():
             assert state.steering_instructions == [], "it went to Serena, not to Nova"
             app._add_live_steer("@nora are you there?")  # Nora is not working
             assert [s.instruction for s in state.steering_instructions] == ["@nora are you there?"]
+            workers.running["bambi"] = _forever()
+            app._add_live_steer("@bambi the leak only shows after an hour")
+            assert workers.mailbox["bambi"] == [("you", "the leak only shows after an hour")]
+            workers.running["bambi"].cancel()
         finally:
             workers.running["serena"].cancel()
 
@@ -1250,3 +1257,24 @@ async def test_workers_share_the_owners_session_approvals(monkeypatch):
     finally:
         await workers.close()
         active_plan_session.reset(plan_token)
+
+
+def test_bambi_is_a_full_member_of_the_arsenal():
+    """A new agent is one entry: picker, summon target, @mention, team prompts, specialist."""
+    from novacode_cli.agents.profiles import AGENT_COLORS, AGENT_SUMMARIES, TEAMMATES
+
+    assert TEAMMATES == ("serena", "ralph", "nora", "bambi")
+    assert AGENT_COLORS["bambi"]
+    assert AGENT_SUMMARIES["bambi"].startswith("Ghost-bug hunter · ")
+    assert "Bambi" in AGENT_SUMMARIES["team"]
+    schema = summon_agent.args_schema.model_json_schema()
+    assert "bambi" in str(schema["properties"]["agent"])
+    assert "For Bambi" in summon_agent.description
+    lead = _prepare("team", tools=[summon_agent])[1].system_message.text
+    assert "Serena, Nora, Ralph and Bambi" in lead
+    assert "five of you" in lead
+    prompt = _prepare("bambi", tools=[])[1].system_message.text
+    assert "Built At Midnight By Insomniacs" in prompt
+    assert "I'm already awake. Show me the cursed logs." in prompt
+    assert "Say it once at most" in prompt, "the catchphrase is not filler"
+    assert "never declare a heisenbug fixed" in prompt.lower()

@@ -18,7 +18,7 @@ from pydantic import Field
 from typing_extensions import Annotated
 
 from novacode_cli import ui_events as ev
-from novacode_cli.agents.profiles import WorkerProfile, active_profile
+from novacode_cli.agents.profiles import TEAMMATES, WorkerProfile, active_profile
 from novacode_cli.config.plan_mode import active_plan_session
 from novacode_cli.core.subagent_tasks import PROFILE_PHASE
 
@@ -37,7 +37,7 @@ _MAX_RESULT_CHARS = 8 * _RESULT_PAGE_CHARS
 _MAX_NOTE_CHARS = 8000  # The transcript row; the lead still collects the whole result.
 #: How long a teammate may show no activity before the lead stops waiting for it.
 TEAM_IDLE_SECONDS = 600.0
-_TEAMMATES = ("serena", "nora", "ralph")
+_TEAMMATES = TEAMMATES
 
 
 @tool
@@ -49,14 +49,16 @@ async def summon_agent(
 ) -> dict:
     """Start an agent in a separate background conversation, or collect its result.
 
-    Set agent (nova, serena, nora, or ralph) and task to start. Choose a different
+    Set agent (nova, serena, nora, ralph, or bambi) and task to start. Choose a different
     agent from your current profile. Give a self-contained
     brief with the objective, relevant files or sources, constraints, and the
     deliverable or acceptance check. Specify whether edits are allowed. For Ralph,
     include the success measure and when to stop. For Nora, request sources and
     evidence. For Serena, give the relevant paths or symbols and the verification
-    needed. Each agent runs at most one worker at a time; to start it again,
-    collect or wait for its running worker first. Continue independent work while
+    needed. For Bambi, give the symptom, every log, trace or error you have, how
+    often it happens and what has already been ruled out. Each agent runs at most
+    one worker at a time; to start it again, collect or wait for its running
+    worker first. Continue independent work while
     the agent runs. Call again with worker_id to await the result before ending
     the turn. If it includes
     next_offset, call with the same worker_id and result_offset=next_offset to

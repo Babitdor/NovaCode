@@ -136,8 +136,15 @@ promise durable reconnect/resume for every worker path.
 
 ### Team mode (composer agent toggle)
 
-**Benefit:** Nova, Serena, Nora and Ralph work on one task together in the chat,
-each in its own way, and come to you only for approvals and doubts.
+**Benefit:** Nova, Serena, Nora, Ralph and Bambi work on one task together in the
+chat, each in its own way, and come to you only for approvals and doubts.
+
+Every agent has the same tools; they differ in personality and approach. Nova
+integrates across the system, Serena makes symbol-level changes with the smallest
+blast radius, Nora establishes facts from primary sources, Ralph iterates against a
+measured target, and Bambi (Built At Midnight By Insomniacs) hunts the cursed bugs:
+he reproduces races, leaks and flaky failures on demand, bisects them and proves
+the root cause is dead. Pick any of them, or Team, in the composer's agent toggle.
 
 - Pick **Team** in the composer's agent toggle. It needs no setting or flag and is
   separate from the experimental teams above.
@@ -150,7 +157,7 @@ each in its own way, and come to you only for approvals and doubts.
   Her turn does not end while a teammate is working: she waits, then answers each
   message and report as it arrives. Reports reach her on their own.
 - **Talk to a teammate yourself.** While the team works, type `@serena ...`,
-  `@nora ...` or `@ralph ...` to message that teammate directly; it shows as
+  `@nora ...`, `@ralph ...` or `@bambi ...` to message that teammate directly; it shows as
   *You → Serena* and outranks the brief. Anything else steers Nova as usual.
 - **Doubts and approvals.** Teammates send doubts to Nova, who batches them into one
   question. Tool approvals use the normal flow, preceded by a line saying which

@@ -26,18 +26,22 @@ if TYPE_CHECKING:
     from langchain.agents.middleware.types import AgentState, ModelResponse
     from langgraph.runtime import Runtime
 
-#: The four agents. Team mode is a fifth picker entry made of all four, so it is
-#: an ``AgentProfile`` for selection but never a ``WorkerProfile`` to summon.
-WorkerProfile = Literal["nova", "serena", "ralph", "nora"]
-AgentProfile = Literal["nova", "serena", "ralph", "nora", "team"]
+#: The five agents. Team mode is a further picker entry made of all of them, so it
+#: is an ``AgentProfile`` for selection but never a ``WorkerProfile`` to summon.
+WorkerProfile = Literal["nova", "serena", "ralph", "nora", "bambi"]
+AgentProfile = Literal["nova", "serena", "ralph", "nora", "bambi", "team"]
 current_profile: ContextVar[AgentProfile | None] = ContextVar("nova_agent_profile", default=None)
 AGENT_COLORS: dict[AgentProfile, str | None] = {
     "nova": None,
     "serena": "#56d6aa",
     "ralph": "#ffad64",
     "nora": "#bd9aff",
+    "bambi": "#ff7a93",
     "team": "#7cc4ff",
 }
+#: Nova's teammates: every agent but the lead, in picker order. The one list that
+#: summoning, @mentions and the specialist routing read.
+TEAMMATES: tuple[str, ...] = tuple(p for p in AGENT_COLORS if p not in {"nova", "team"})
 #: Team mode in a session that cannot start teammates (a sandbox or a broker).
 TEAM_UNAVAILABLE = (
     "Team mode is selected, but this session cannot start teammates (it runs in a "
@@ -50,7 +54,8 @@ AGENT_SUMMARIES: dict[AgentProfile, str] = {
     "serena": "Surgeon · symbol-level precision, smallest blast radius",
     "ralph": "Experimenter · measure, iterate, repeat until the target",
     "nora": "Researcher · evidence first, from primary sources",
-    "team": "Team · Nova leads Serena, Nora and Ralph; they coordinate and only ask you for approvals or doubts",
+    "bambi": "Ghost-bug hunter · reproduce the cursed bug, bisect it, kill the root cause",
+    "team": "Team · Nova leads Serena, Nora, Ralph and Bambi; they coordinate and only ask you for approvals or doubts",
 }
 
 

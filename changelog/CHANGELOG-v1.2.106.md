@@ -1,4 +1,4 @@
-# v1.2.106 — Learning that is checked before it is trusted
+# v1.2.106 — Meet Bambi, and learning that is checked before it is trusted
 
 **Released 2026-11-30** · PyPI `novacode-cli==1.2.106` · tag `v1.2.106`
 
@@ -6,7 +6,31 @@ Nova's learning loop proposes skills and lessons from its own work. Until now
 nothing tested a proposal: with `/learning auto on` a generated skill was
 approved the moment it was written. This release puts a judge between the
 proposal and approval, and lets Nova see a weakness that keeps coming back
-across sessions. It also gives the launch screen a new look.
+across sessions. It also adds a fifth agent, Bambi, and gives the launch screen a
+new look.
+
+## Meet Bambi, the ghost-bug hunter
+
+Bambi (Built At Midnight By Insomniacs) joins Nova, Serena, Nora and Ralph. He
+has the same tools as everyone else; what sets him apart is how he works. He
+lives for the cursed bugs: the race that only fires under load, the leak that
+takes a day to show, the regex that hangs on one input, the dependency that
+changed under everyone's feet. Dry, nocturnal and quietly sardonic, he reads the
+bytes, not the brochure. "I'm already awake. Show me the cursed logs."
+
+- He makes the bug happen on demand first (pinned versions, seeds, timing and a
+  shrunk reproduction), reads the raw evidence (traces, timestamps, hex dumps),
+  kills one hypothesis at a time and bisects, fixes the cause rather than adding a
+  retry or a sleep, and proves the bug is dead before saying so.
+- Pick him in the composer's agent toggle, summon him with `summon_agent`, or
+  type `@bambi ...` to message him while the team works. In Team mode Nova
+  hands him the flaky, racy, leaking or environment-specific failures.
+- Adding him exposed four hard-coded lists of agents: summoning, `@mentions`,
+  specialist routing and the docs. They now read one `TEAMMATES` list, so the
+  next agent is a one-place change.
+- Verified on the configured default model in the real TUI: given a config file
+  that visibly contains `name=nova` yet raises `KeyError: 'name'`, Bambi found the
+  invisible UTF-8 byte-order mark and fixed the read (`utf-8-sig`), not the key.
 
 ## Candidates are judged before they are trusted
 
@@ -99,4 +123,7 @@ from a recurring failure to an approved skill. `tests/test_failure_signatures.py
 (8) covers normalization, redaction, the bound, concurrent writers (checked to
 fail without the lock) and the tracker. `tests/test_learning_tui.py`,
 `tests/test_learning_command_lifecycle.py` and `tests/test_brand.py` cover the
-Learning screen, the commands and the boot animation.
+Learning screen, the commands and the boot animation. `tests/test_agent_profiles.py`
+runs Bambi through every per-agent check (personality, picker, summoning, team
+rules and `@mentions`); `tests/test_tui_server_protocol.py` selects him over the
+socket.

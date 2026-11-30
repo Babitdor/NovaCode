@@ -229,11 +229,15 @@ async def test_queued_prompt_runs_after_the_running_turn(
 async def test_agent_picker_publishes_the_selected_role() -> None:
     host, sent = await _host()
     try:
-        for count, profile, expected in [(1, "serena", "Serena"), (2, "nora", "Nora")]:
+        for count, profile, expected in [
+            (1, "serena", "Serena"),
+            (2, "nora", "Nora"),
+            (3, "bambi", "Bambi"),
+        ]:
             pending = asyncio.create_task(host.command(f"agent-{count}", "ui-composer", "agent"))
             screen = await _wait_for(sent, "screen", count=count)
             assert [item["id"] for item in screen["payload"]["items"]] == [
-                "nova", "serena", "ralph", "nora", "team",
+                "nova", "serena", "ralph", "nora", "bambi", "team",
             ]
             await host.resolve_screen(screen["id"], {"id": profile})
             await pending
