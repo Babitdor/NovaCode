@@ -1306,6 +1306,17 @@ class DesktopNotificationClicked(Message):
         self.notification_id = notification_id
 
 
+#: The prompt of the turn that wakes Nova when her team has sent mail; the mail
+#: itself arrives through her team inbox (TeamInboxMiddleware).
+TEAM_WAKE_PROMPT = (
+    "[Team update] Your teammates have sent messages or finished reports; they are "
+    "in the team messages of this turn. Act on them: answer questions, redirect work "
+    "or start the next piece, then end your turn. When every teammate has reported, "
+    "verify the integrated result and give the user one final report. The user has "
+    "already seen the team's messages in the chat; do not repeat them."
+)
+
+
 class NovaApp(App):
     """Phase-1 Nova chat TUI."""
 
@@ -3712,6 +3723,8 @@ class NovaApp(App):
         from novacode_cli.tui.loop_commands import close_loops
 
         close_loops(self)
+        with contextlib.suppress(Exception):
+            await self._stop_team("Nova is closing")
         proactive = getattr(self, "_proactive_runtime", None)
         if proactive is not None:
             await proactive.close()
@@ -9610,6 +9623,8 @@ class NovaApp(App):
             else:
                 self._add_live_steer(text)
             return
+        if self._route_team_mention(text):
+            return  # an "@bambi ..." to a teammate working in the background
         self._dispatch(text)
 
     def _input_history_path(self) -> Any:  # noqa: ANN401 - a Path, or None
@@ -9740,19 +9755,8 @@ class NovaApp(App):
             )
             return
 
-        from novacode_cli.agents.profiles import TEAMMATES
-
-        mention = re.match(
-            rf"\s*@({'|'.join(TEAMMATES)})\b[\s:,]*(.*)", text, re.IGNORECASE | re.DOTALL
-        )
-        if mention and getattr(self.session_state, "_team_workers", None) is not None:
-            from novacode_cli.core.profile_workers import deliver_from_user
-
-            agent, body = mention[1].lower(), mention[2].strip()
-            # Team mode: talk to a working teammate directly; it reads it at its next step.
-            if body and deliver_from_user(self.session_state, agent, body):
-                return
-            self.notify(f"{agent.title()} is not working right now; Nova will get your message.")
+        if self._route_team_mention(text):
+            return
 
         from novacode_cli.bootstrap.steering import SteeringInstruction
 
@@ -11125,6 +11129,9 @@ class NovaApp(App):
         self._reset_streaming()
         self._current_assistant_id = assistant_id
         self._turn_active = True
+        # Team mode in the TUI: the lead hands out the work and ends its turn; the
+        # team works on, its replies land here, and Nova is woken with its mail.
+        self.session_state.team_async = True
         if turn_pane is not None:
             from novacode_cli.remote.streaming import RemoteAnswerStream
 
@@ -11208,6 +11215,7 @@ class NovaApp(App):
             # (e.g. a review triggered on the final turn never drained its
             # completion event).
             self._set_nova_indicator("")
+            self._watch_team()
         # Every entry point (plain prompts, skills and remote commands) must
         # perform the approval handoff. Do it before deferred commands or async
         # reports can start another exclusive turn and cancel this continuation.
@@ -15051,6 +15059,7 @@ class NovaApp(App):
             pass
         resumed_id = session_data.meta.session_id
         resumed_todos = session_data.todos
+        await self._stop_team("another conversation was resumed")
         self.session_state.reset_conversation()  # fresh thread_id, cleared state
         self.session_state.session_id = resumed_id
         self._refresh_session_identity()
@@ -16878,6 +16887,8 @@ class NovaApp(App):
                 severity="warning",
             )
             return False
+        # A team working in the background belongs to the old conversation.
+        await self._stop_team("the conversation was cleared")
         # Distil this conversation's un-reviewed work before it's gone.
         await self._consolidate_learning()
         # Belt-and-suspenders: explicitly mark the session cleared even if the
@@ -20419,6 +20430,109 @@ class NovaApp(App):
         task_id = self._pending_async_completion_ids.pop(0)
         self._log(Text("↻ Async agent finished — fetching result…", style="cyan"))
         self._auto_report_async_done(task_id)
+
+    # -- Team mode in the background ------------------------------------------
+
+    def _live_team(self) -> Any:  # noqa: ANN401 - ProfileWorkers or None
+        team = getattr(self.session_state, "_team_workers", None)
+        return team if team is not None and team.keep_alive() else None
+
+    def _watch_team(self) -> None:
+        """After a turn: if teammates are still working, keep their chat coming."""
+        team = self._live_team()
+        if team is None:
+            return
+        working = ", ".join(agent.title() for agent in team.working())
+        if working and not getattr(self, "_team_watching", False):
+            self.notify(f"{working} keep working; you can keep talking to Nova.", timeout=5)
+        if not getattr(self, "_team_watching", False):
+            self._team_watching = True
+            self.run_worker(self._team_watch(team), group="team-watch", exclusive=True)
+        if team.lead_mail():
+            self._schedule_team_wake()
+
+    async def _team_watch(self, team: Any) -> None:  # noqa: ANN401
+        """Render the team's events between turns and wake Nova when mail arrives.
+
+        During a turn the turn's own stream carries the events (``team.attached``);
+        this only drains them while no turn is listening.
+        """
+        try:
+            while getattr(self.session_state, "_team_workers", None) is team and team.keep_alive():
+                team.sweep_stalled()
+                if team.attached:
+                    await asyncio.sleep(0.25)
+                    continue
+                try:
+                    event = await asyncio.wait_for(team.events.get(), 0.25)
+                except TimeoutError:
+                    event = None
+                if event is not None and not isinstance(event, tuple):
+                    await self._render(event)
+                if team.lead_mail() and not getattr(self, "_turn_active", False):
+                    self._schedule_team_wake()
+        finally:
+            self._team_watching = False
+
+    def _schedule_team_wake(self) -> None:
+        """Wake Nova once the current turn has settled; a short pause batches reports."""
+        if getattr(self, "_team_wake_scheduled", False) or getattr(self, "_turn_active", False):
+            return
+        self._team_wake_scheduled = True
+        self.set_timer(1.0, self._dispatch_team_wake)
+
+    def _dispatch_team_wake(self) -> None:
+        self._team_wake_scheduled = False
+        team = self._live_team()
+        if team is None or not team.lead_mail() or getattr(self, "_turn_active", False):
+            return
+        self._team_wake_turn()
+
+    @work(exclusive=True, group="turn")
+    async def _team_wake_turn(self) -> None:
+        """Nova's turn to read the team's messages and reports (delivered by her inbox)."""
+        from novacode_cli import ui_events as ev
+
+        await self._show_team_note(ev.TeamNote("nova", "team", "Reading the team's updates.", "status"))
+        previous = self.session_state.agent_profile
+        self.session_state.agent_profile = "team"  # the team's lead, even if you switched agents
+        try:
+            await self._stream_prompt(TEAM_WAKE_PROMPT)
+        finally:
+            if self.session_state.agent_profile == "team":
+                self.session_state.agent_profile = previous
+
+    async def _stop_team(self, reason: str) -> None:
+        """Cancel a background team (on /clear and quit)."""
+        team = getattr(self.session_state, "_team_workers", None)
+        if team is None:
+            return
+        working = team.working()
+        self.session_state._team_workers = None
+        await team.close()
+        if working:
+            names = ", ".join(agent.title() for agent in working)
+            self.notify(f"Stopped {names}: {reason}.", timeout=5)
+
+    def _route_team_mention(self, text: str) -> bool:
+        """Send "@serena ..." to that teammate if it is working; True when delivered."""
+        from novacode_cli.agents.profiles import TEAMMATES
+
+        mention = re.match(
+            rf"\s*@({'|'.join(TEAMMATES)})\b[\s:,]*(.*)", text, re.IGNORECASE | re.DOTALL
+        )
+        if mention is None or getattr(self.session_state, "_team_workers", None) is None:
+            return False
+        from novacode_cli.core.profile_workers import deliver_from_user
+
+        agent, body = mention[1].lower(), mention[2].strip()
+        # Team mode: talk to a working teammate directly; it reads it at its next step.
+        if body and deliver_from_user(self.session_state, agent, body):
+            if not getattr(self, "_turn_active", False):
+                self._watch_team()  # between turns the watcher shows it
+            return True
+        self.notify(f"{agent.title()} is not working right now; Nova will get your message.")
+        return False
 
     @work(exclusive=True, group="turn")
     async def _auto_report_async_done(self, task_id: str) -> None:

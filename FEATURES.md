@@ -152,10 +152,15 @@ the root cause is dead. Pick any of them, or Team, in the composer's agent toggl
   each teammate's replies appear live under its own name and colour; messages
   between agents show as *Serena → Nora*; short status lines say who is waiting,
   who needs an approval and who stopped. Replies over 40 lines start folded.
-- **Nova leads and keeps the floor.** She splits the work and starts each teammate
-  with `summon_agent` (one worker per agent at a time; only Nova starts teammates).
-  Her turn does not end while a teammate is working: she waits, then answers each
-  message and report as it arrives. Reports reach her on their own.
+- **The team works in the background.** Nova splits the work, starts each teammate
+  with `summon_agent` (one worker per agent at a time; only Nova starts teammates),
+  says who does what and ends her turn: the composer is yours again while the
+  teammates work in parallel. Their replies, messages and approval prompts keep
+  arriving in the same chat, and you can keep talking to Nova meanwhile.
+- **Nova wakes up on her own.** When a teammate messages her or finishes, Nova
+  takes a turn by herself ("Reading the team's updates."), reacts, and once
+  everyone has reported verifies the result and gives you one final report. If you
+  are talking to her at that moment, the update waits for her current turn.
 - **Talk to a teammate yourself.** While the team works, type `@serena ...`,
   `@nora ...`, `@ralph ...` or `@bambi ...` to message that teammate directly; it shows as
   *You → Serena* and outranks the brief. Anything else steers Nova as usual.
@@ -169,8 +174,11 @@ the root cause is dead. Pick any of them, or Team, in the composer's agent toggl
 - In a sandboxed or restricted session, which cannot start teammates, Nova says the
   team is unavailable and works alone. Headless output carries the team's chat as
   `team_note` events.
-- Team mode is in-process and per turn: the team ends when the turn does. A message
-  reaches an agent at its next step, not mid-step.
+- The team lives in this Nova window: `/clear`, resuming another conversation or
+  closing Nova stops working teammates. Headless runs and the server keep the
+  team inside one turn (Nova waits for every report), since a one-shot process
+  cannot leave teammates behind. A message reaches an agent at its next step,
+  not mid-step.
 
 ## 4. Web Council: decisions through discussion
 

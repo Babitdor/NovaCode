@@ -119,7 +119,13 @@ class AgentProfileMiddleware(AgentMiddleware):
             # The lead is Nova, with Nova's personality, plus the team protocol.
             sections = [render_template("agent_profile_nova.jinja")]
             if can_summon:
-                sections.append(render_template("agent_profile_team.jinja"))
+                session = active_plan_session.get()
+                sections.append(
+                    render_template(
+                        "agent_profile_team.jinja",
+                        background=bool(getattr(session, "team_async", False)),
+                    )
+                )
             elif not getattr(active_plan_session.get(), "plan_mode_enabled", False):
                 # A sandboxed or broker session has no team tools: never pretend.
                 sections.append(TEAM_UNAVAILABLE)
