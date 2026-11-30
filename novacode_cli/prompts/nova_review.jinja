@@ -14,6 +14,13 @@ Previously recorded (do not restate or re-derive):
 {{ outcome }}
 
 {% endif %}
+{% if recurring_failures %}
+### Recurring failures across sessions
+These have failed the same way in several sessions. A lesson or skill that would
+prevent one of them is worth more than a one-off; it will be judged against them.
+{{ recurring_failures }}
+
+{% endif %}
 ### 1. Extract Lessons
 What did you learn that should be remembered? (1-3 bullets; skip anything above)
 

@@ -24,6 +24,7 @@ Environment Configuration:
 - Project-specific settings override global settings
 """
 
+import math
 import os
 import random
 import re
@@ -43,6 +44,7 @@ from rich.text import Text
 from novacode_cli._version import __version__
 from novacode_cli.brand import (
     TAGLINE,
+    WORDMARK_LINES,
     art_for,
     compact_mark,
     get_accent_hex,
@@ -467,6 +469,119 @@ class BootRail:
         yield from console.render(self.frame(time.monotonic() - self._start), options)
 
 
+def _blend(base: str, top: str, amount: float) -> str:
+    """Mix two ``#rrggbb`` colours; ``amount`` 0 is *base*, 1 is *top*."""
+    amount = max(0.0, min(1.0, amount))
+    a = [int(base[i : i + 2], 16) for i in (1, 3, 5)]
+    b = [int(top[i : i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x + (y - x) * amount):02x}" for x, y in zip(a, b, strict=True))
+
+
+class BootHeader:
+    """The launch header: the NOVA wordmark ignites, then a light sweeps across it.
+
+    Like :class:`BootRail` it is pure in elapsed time and re-rendered on every
+    ``Live`` tick, so it keeps moving through silent boot phases (MCP discovery
+    can block for seconds without a single ``boot_status``). The ink never
+    changes after the reveal -- only colour moves -- so the art cannot jitter.
+
+    Two star rows twinkle around the mark. A window too narrow for the
+    wordmark gets the one-line ``compact_mark`` with the same light.
+    """
+
+    #: Seconds for the wordmark to ignite, left to right.
+    REVEAL = 0.5
+    #: Seconds for one pass of the light across the mark.
+    SWEEP = 2.4
+    #: Half-width of the light, in cells.
+    BAND = 5.0
+    #: Cells the light leans per row, so it travels as a diagonal.
+    LEAN = 1.5
+    STARS = ("·", "⋆", "✦")
+
+    def __init__(self, accent: str, start: float | None = None) -> None:
+        """Store the theme accent and the animation epoch."""
+        self.accent = accent if re.fullmatch(r"#[0-9a-fA-F]{6}", accent or "") else "#7aa2f7"
+        self._start = time.monotonic() if start is None else start
+
+    def _stars(self, width: int, elapsed: float, seed: int) -> Text:
+        """A row of twinkling stars at fixed, seeded positions."""
+        rng = random.Random(seed)  # noqa: S311 - decoration, not security
+        row = [" "] * width
+        styles: dict[int, str] = {}
+        for _ in range(max(3, width // 6)):
+            col, phase = rng.randrange(width), rng.random() * 6.283
+            glow = (math.sin(elapsed * 2.6 + phase) + 1) / 2
+            row[col] = self.STARS[min(2, int(glow * 3))]
+            styles[col] = _blend("#3b3f51", _blend(self.accent, "#ffffff", 0.4), glow)
+        text = Text()
+        for col, ch in enumerate(row):
+            text.append(ch, style=styles.get(col, ""))
+        return text
+
+    def frame(self, elapsed: float, width: int) -> Text:
+        """The header at *elapsed* seconds for a console *width* cells wide."""
+        rows = WORDMARK_LINES if width >= len(WORDMARK_LINES[0]) + 4 else (compact_mark(),)
+        cols = max(len(r) for r in rows)
+        elapsed = max(elapsed, 0.0)
+        lit = cols * min(1.0, elapsed / self.REVEAL)
+        travel = cols + 2 * self.BAND + self.LEAN * len(rows)
+        sweep = elapsed - self.REVEAL
+        centre = (sweep % self.SWEEP) / self.SWEEP * travel - self.BAND if sweep > 0 else -99.0
+        dim = _blend(self.accent, "#000000", 0.25)
+        out = Text()
+        tall = len(rows) > 1
+        if tall:
+            out.append_text(self._stars(cols, elapsed, 7))
+            out.append("\n")
+        for r, line in enumerate(rows):
+            for c, ch in enumerate(line):
+                if c >= lit or ch == " ":
+                    out.append(" ")
+                    continue
+                light = max(0.0, 1 - abs(c - centre - r * self.LEAN) / self.BAND)
+                edge = max(0.0, 1 - (lit - c) / 3) if lit < cols else 0.0  # the igniting edge
+                base = _blend(dim, self.accent, r / max(1, len(rows) - 1)) if tall else self.accent
+                out.append(ch, style=f"bold {_blend(base, '#ffffff', 0.8 * max(light, edge))}")
+            out.append("\n")
+        if tall:
+            out.append_text(self._stars(cols, elapsed + 1.7, 11))
+        else:
+            out.rstrip()
+        return out
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Yield the current frame, re-rendered on every ``Live`` tick."""
+        frame = self.frame(time.monotonic() - self._start, options.max_width)
+        frame.pad_left(2)
+        yield frame
+
+
+class BootFooter:
+    """The sweeping rail and the elapsed time, both live on every ``Live`` tick.
+
+    ``_refresh`` used to bake one rail frame and one elapsed value into the
+    layout, so both froze whenever no ``boot_status`` arrived -- exactly the
+    silent MCP discovery the rail exists to cover.
+    """
+
+    def __init__(self, accent: str, start: float) -> None:
+        """Store the accent and the boot's epoch."""
+        self.rail = BootRail(accent=accent, start=start)
+        self._start = start
+
+    def frame(self, elapsed: float) -> Text:
+        """Rail plus timer at *elapsed* seconds."""
+        row = Text("  ")
+        row.append_text(self.rail.frame(elapsed))
+        row.append(f"   {max(elapsed, 0.0):.1f}s", style="grey30")
+        return row
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Yield the current frame."""
+        yield self.frame(time.monotonic() - self._start)
+
+
 class BootAnimation:
     """Animated startup sequence with live spinner and accumulating status lines.
 
@@ -509,7 +624,7 @@ class BootAnimation:
         with Live(
             layout,
             console=console,
-            refresh_per_second=12,
+            refresh_per_second=20,
             transient=True,
         ) as live:
             cls._live = live
@@ -538,7 +653,7 @@ class BootAnimation:
         layout = Table.grid(padding=(0, 1))
         layout.add_column(no_wrap=True)
 
-        live = Live(layout, console=console, refresh_per_second=12, transient=True)
+        live = Live(layout, console=console, refresh_per_second=20, transient=True)
         live.__enter__()
         cls._live = live
         cls._instance = cls()
@@ -606,16 +721,12 @@ class BootAnimation:
         if not cls._live:
             return
 
-        elapsed = time.monotonic() - cls._start_time
         accent = get_accent_hex()
         layout = Table.grid(padding=(0, 1))
         layout.add_column(no_wrap=True)
 
-        # ── Header: the compact mark (see brand.py) ──
-        header = Text()
-        header.append("  ")
-        header.append(compact_mark(), style=f"bold {accent}")
-        layout.add_row(header)
+        # ── Header: the wordmark, igniting then catching the light (live) ──
+        layout.add_row(BootHeader(accent, start=cls._start_time))
 
         caption = Text("  ", style="grey30")
         caption.append(f"{TAGLINE}  ·  v{settings.version}", style="grey30")
@@ -653,18 +764,9 @@ class BootAnimation:
         # subsystem is conditional, so ``done/total`` was nearly always 0/1 and
         # the old rail sat pinned at 0% for the whole boot. A sweeping rail
         # reports activity, which is the one thing that is always true.
-        rail_row = Text("  ")
-        rail_row.append_text(cls._rail(accent))
-        rail_row.append(f"   {elapsed:.1f}s", style="grey30")
-        layout.add_row(rail_row)
+        # Live renderables, so the rail and timer move between status calls too.
+        layout.add_row(BootFooter(accent, start=cls._start_time))
         cls._live.update(layout)
-
-    @classmethod
-    def _rail(cls, accent: str) -> Text:
-        """The rail for the current instant; shared by ``_refresh`` and tests."""
-        return BootRail(accent=accent, start=cls._start_time).frame(
-            time.monotonic() - cls._start_time
-        )
 
 
 def boot_status(message: str, level: str = "info") -> None:

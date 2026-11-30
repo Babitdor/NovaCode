@@ -139,3 +139,40 @@ async def test_console_learning_routes_settings_and_revision_decisions(tmp_path,
     ctx.cmd_args = "approve missing@1"
     await handle_learning_command(ctx)
     assert "does not belong" in print_result.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_console_learning_evaluate_checks_and_judges_a_revision(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from langgraph.store.memory import InMemoryStore
+
+    from novacode_cli.commands.learning_handler import handle_learning_command
+    from novacode_cli.config import config
+    from novacode_cli.hermes import memory_tiers
+    from novacode_cli.memory import store as store_module
+
+    print_result = Mock()
+    monkeypatch.setattr(config.console, "print", print_result)
+    monkeypatch.setattr(config.settings, "get_agent_dir", lambda _assistant: tmp_path)
+    monkeypatch.setattr(memory_tiers, "project_memory_key", lambda _path: "p")
+
+    async def in_memory():
+        return InMemoryStore()
+
+    monkeypatch.setattr(store_module, "get_async_durable_store", in_memory)
+    record = LearningLedger(tmp_path / "learning.sqlite3").propose(
+        content="review me", project="p", evidence=("review:s:outcome:ok:heuristic",)
+    )
+    ctx = SimpleNamespace(cmd_args="evaluate", session_state=None, assistant_id="assistant")
+    await handle_learning_command(ctx)
+    assert print_result.call_args.args[0] == "Usage: /learning evaluate <id@revision>"
+    ctx.cmd_args = "evaluate missing@1"
+    await handle_learning_command(ctx)
+    assert "does not belong" in print_result.call_args.args[0]
+    ctx.cmd_args = f"evaluate {record.reference}"
+    await handle_learning_command(ctx)
+    assert print_result.call_args.args[0] == (
+        f"{record.reference}: unknown (no failures to replay)."
+    )

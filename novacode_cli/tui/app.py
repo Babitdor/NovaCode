@@ -709,7 +709,8 @@ TUI_COMMANDS: dict[str, SlashCommand] = {
         "_run_auto_approve", "toggle tool auto-approval (on / off / status)"
     ),
     "learning": SlashCommand(
-        "_run_learning", "Nova's learning loop (/learning on|off|status|auto on|off|review)"
+        "_run_learning",
+        "Nova's learning loop (/learning on|off|status|auto on|off|review|evaluate)",
     ),
     "guardrails": SlashCommand(
         "_passthrough_command",
@@ -17411,12 +17412,34 @@ class NovaApp(App):
                 self._log(Text(str(error), style="red"))
             return
 
+        if arg.startswith("evaluate"):
+            from novacode_cli.config.config import settings
+            from novacode_cli.hermes.candidate_eval import evaluate_now
+            from novacode_cli.hermes.memory_tiers import project_memory_key
+
+            reference = arg.removeprefix("evaluate").strip()
+            if not reference:
+                self._log(Text("Usage: /learning evaluate <id@revision>", style="yellow"))
+                return
+            self.notify(f"Evaluating {reference}…", timeout=4)
+            try:
+                result = await evaluate_now(
+                    reference,
+                    agent_dir=settings.get_agent_dir(self.assistant_id),
+                    project=project_memory_key(Path.cwd()),
+                )
+                self._log(Text(result), transcript=True)
+            except (ValueError, OSError) as error:
+                self._log(Text(str(error), style="red"))
+            return
+
         if arg in ("auto on", "auto off"):
             cfg.set_learning_auto_approve(arg == "auto on")
             self._log(
                 Text(
-                    "● New skills will be approved automatically; wiki lessons and prompt changes "
-                    "still wait for /learning review."
+                    "● New skills will be approved automatically once they pass evaluation "
+                    "against the failures they cite; wiki lessons and prompt changes still "
+                    "wait for /learning review."
                     if arg == "auto on"
                     else "● New skills, wiki lessons and prompt changes will wait for /learning review.",
                     style="green",
@@ -17440,7 +17463,8 @@ class NovaApp(App):
                 style="dim",
             )
             t.append(
-                "Usage: /learning on|off|status|auto on|auto off|review|approve|reject|rollback\n",
+                "Usage: /learning on|off|status|auto on|auto off|review|approve|reject|rollback"
+                "|evaluate\n",
                 style="dim",
             )
             self._log(t, transcript=True)

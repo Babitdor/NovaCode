@@ -1106,7 +1106,7 @@ CATALOG: dict[str, CommandSpec] = {
     "learning": CommandSpec(
         name="learning",
         handler="_run_learning",
-        help="Nova's learning loop (/learning on|off|status|auto on|off|review)",
+        help="Nova's learning loop (/learning on|off|status|auto on|off|review|evaluate)",
         route=ROUTE_PASSTHROUGH,
         served=True,
         evidence=EVIDENCE_SHARED_COMMAND,

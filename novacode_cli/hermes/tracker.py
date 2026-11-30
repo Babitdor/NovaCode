@@ -52,6 +52,14 @@ _READ_TOOLS: frozenset[str] = frozenset({"read_file", "read", "view", "cat"})
 _SKILL_ATTRIBUTION_BUDGET = 8
 # How many recent failure excerpts to retain per skill (for grounded refinement).
 _MAX_FAILURE_SAMPLES = 5
+
+
+def _clean_error(excerpt: str) -> str:
+    from novacode_cli.hermes.failure_signatures import clean
+
+    return clean(excerpt)
+
+
 _BUILTIN_TOOLS: frozenset[str] = frozenset(
     {
         "read_file",
@@ -240,11 +248,23 @@ class ToolUsageTracker:
                     "session": self.owner,
                     "task": self.task,
                     "event_id": uuid.uuid4().hex,
+                    **(
+                        {"error": _clean_error(error_excerpt)}
+                        if error_excerpt and not success
+                        else {}
+                    ),
                 }
             )
             await self._store.aput(
                 ("nova", self.owner, "tool_history"), "history", {"entries": history}
             )
+            if not success and error_excerpt:
+                # One weakness across sessions, not N unrelated episodes.
+                from novacode_cli.hermes import failure_signatures
+
+                await failure_signatures.record(
+                    self._store, tool_name, error_excerpt, session=self.owner
+                )
 
             await self._track_tool_stats(tool_name, success)
 

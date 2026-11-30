@@ -253,3 +253,74 @@ def test_a_short_window_gets_the_wordmark_instead_of_the_tall_art():
     assert not any("\u2800" <= ch <= "\u28ff" for ch in short), "no portrait"
     assert len(short.strip("\n").splitlines()) <= 8
     assert brand.art_for(40, height=10) == f"\n{brand.compact_mark()}\n", "narrow and short"
+
+
+# ── the launch animation keeps moving ──────────────────────────────────────
+
+
+def test_a_silent_boot_still_animates_header_rail_and_timer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One status, then silence (MCP discovery): every Live tick must draw a new frame.
+
+    ``_refresh`` used to bake a rail frame and an elapsed value into the
+    layout, so the screen froze until the next ``boot_status``.
+    """
+    import io
+
+    from rich.console import Console
+
+    import novacode_cli.config.config as nova_config
+    from novacode_cli.config.config import BootAnimation
+
+    captured: list = []
+    monkeypatch.setattr(
+        BootAnimation, "_live", type("L", (), {"update": staticmethod(captured.append)})()
+    )
+    monkeypatch.setattr(BootAnimation, "_messages", [("mcp: discovering servers", "info")])
+    monkeypatch.setattr(BootAnimation, "_start_time", 100.0)
+    BootAnimation._refresh()
+    (layout,) = captured  # one status call, one layout
+
+    def draw(now: float) -> str:
+        monkeypatch.setattr(nova_config.time, "monotonic", lambda: now)
+        console = Console(file=io.StringIO(), width=100, force_terminal=True, record=True)
+        console.print(layout)
+        return console.export_text(styles=True)
+
+    frames = [draw(100.0 + t) for t in (0.3, 1.0, 1.6, 2.2)]
+    assert len(set(frames)) == len(frames), "the same layout must animate on its own"
+    assert "1.6s" in frames[2], "the timer runs between status calls"
+    console = Console(file=io.StringIO(), width=100, record=True)
+    console.print(layout)
+    assert "███╗" in console.export_text(), "the wordmark is drawn"
+
+
+def test_header_ignites_then_only_the_light_moves() -> None:
+    from novacode_cli.config.config import BootHeader
+
+    header = BootHeader("#7aa2f7", start=0.0)
+    rows = header.frame(5.0, 100).plain.splitlines()
+    assert len(rows) == len(brand.WORDMARK_LINES) + 2, "stars, the wordmark, stars"
+    assert rows[1:-1] == list(brand.WORDMARK_LINES)
+    early = header.frame(0.1, 100).plain
+    assert early.count("█") < header.frame(5.0, 100).plain.count("█"), "ignition reveals"
+    after = {
+        "".join(c for c in header.frame(t, 100).plain if c not in BootHeader.STARS)
+        for t in (0.6, 1.1, 2.0, 3.3)
+    }
+    assert len(after) == 1, "after ignition the ink never shifts (no jitter)"
+    styled = {str(header.frame(t, 100).spans) for t in (0.6, 1.1, 2.0, 3.3)}
+    assert len(styled) > 1, "the light moves"
+
+
+def test_header_fits_narrow_terminals_and_survives_odd_accents() -> None:
+    from novacode_cli.config.config import BootHeader
+
+    narrow = BootHeader("#ff9e64", start=0.0).frame(2.0, 30)
+    assert narrow.plain == brand.compact_mark()
+    for accent in ("", "red", "#12345", None):
+        BootHeader(accent, start=0.0).frame(1.0, 100)  # falls back, never raises
+    for t in [i * 0.07 for i in range(200)]:
+        lines = BootHeader("#7aa2f7", start=0.0).frame(t, 100).plain.splitlines()
+        assert all(len(line) <= len(brand.WORDMARK_LINES[0]) for line in lines), t

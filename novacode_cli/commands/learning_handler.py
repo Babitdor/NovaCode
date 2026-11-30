@@ -7,6 +7,24 @@ from novacode_cli.commands import CommandContext, CommandRegistry
 from novacode_cli.hermes.ledger import LearningLedger
 
 
+def evaluation_line(result: dict | None) -> str:
+    """The automated judge's verdict on this revision (advisory unless /learning auto)."""
+    if not result:
+        return "not evaluated"
+    verdict = result.get("verdict", "unknown")
+    if verdict == "unknown":
+        return f"unknown ({result.get('reason') or 'grader unavailable'})"
+    line = f"{verdict} {result.get('score', 0):.2f}"
+    if result.get("cited"):
+        line += (
+            f" · addresses {len(result.get('addresses') or [])}/{result['cited']} cited failures"
+        )
+    risks = result.get("risks") or []
+    if risks:
+        line += " · risks: " + "; ".join(str(r) for r in risks[:3])
+    return line
+
+
 def handle_learning_review(args: str, *, agent_dir: Path, project: str) -> str:
     """List concrete proposals or apply a decision for an exact revision."""
     parts = args.split()
@@ -65,6 +83,7 @@ def handle_learning_review(args: str, *, agent_dir: Path, project: str) -> str:
                 f"Applicability: {r.applicability or 'unspecified'}\n"
                 f"Target: {r.target or r.kind}; source hash: {r.source_hash or 'unverified'}\n"
                 f"Evidence: {', '.join(r.evidence) or 'unverified'}\n"
+                f"Evaluation: {evaluation_line(ledger.evaluation(r.reference))}\n"
                 f"Intended change: {r.content}\nRevisions: "
                 + ", ".join(f"{v.revision}:{v.status}" for v in ledger.history(r.id))
                 for r in records
@@ -88,7 +107,8 @@ def handle_learning_review(args: str, *, agent_dir: Path, project: str) -> str:
             )
         return f"{record.reference}: {record.status}. Application occurs at the next turn boundary."
     msg = (
-        "Usage: /learning review|approve <id@revision>|reject <id@revision>|rollback <id@revision>"
+        "Usage: /learning review|approve <id@revision>|reject <id@revision>|"
+        "rollback <id@revision>|evaluate <id@revision>"
     )
     raise ValueError(msg)
 
@@ -112,8 +132,28 @@ async def handle_learning_command(ctx: CommandContext) -> bool:
         cfg.set_learning_auto_approve(args == "auto on")
         console.print(
             f"Automatic approval of generated skills {args.split()[1]}; "
-            "wiki lessons and prompt changes still require /learning review."
+            "a skill is approved only after it passes evaluation against "
+            "the failures it cites. "
+            "Wiki lessons and prompt changes still require /learning review."
         )
+    elif args.startswith("evaluate"):
+        from novacode_cli.hermes.candidate_eval import evaluate_now
+
+        reference = args.removeprefix("evaluate").strip()
+        if not reference:
+            console.print("Usage: /learning evaluate <id@revision>")
+            return True
+        try:
+            console.print(
+                await evaluate_now(
+                    reference,
+                    agent_dir=settings.get_agent_dir(ctx.assistant_id),
+                    project=project_memory_key(Path.cwd()),
+                ),
+                markup=False,
+            )
+        except (ValueError, OSError) as error:
+            console.print(str(error), markup=False)
     elif args == "status":
         console.print(
             f"Learning {'on' if cfg.get_learning_enabled() else 'off'}; automatic approval "

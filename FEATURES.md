@@ -513,6 +513,17 @@ restored merely by resuming a conversation.
   does not replace the baked-in base system prompt.
 - Review learning and proposal history through `/learning`, `/evolution` and
   related controls. Generated proposals still follow their approval lifecycle.
+- Judge skill and lesson candidates against the failures they cite before they
+  can be approved automatically. A judge replays the cited failed tool calls and
+  recurring failure signatures, and checks overlap with approved knowledge.
+  Only `pass` auto-approves a skill (with `/learning auto on`); lessons always
+  wait for you. Model, parse and timeout errors are `unknown`, never `pass`.
+  Verdicts appear in `/learning review`; `/learning evaluate <id@revision>` or
+  the Learning screen's Evaluate (e) judges a candidate on demand.
+- Track recurring failures across sessions: a failed tool call's error text,
+  with token-shaped secrets masked, is normalized into a signature so the same
+  failure in different sessions and machines counts as one weakness. Reviews see
+  the recurring ones and cite them as evidence.
 - Load skills progressively with `$skill-name`, `/skill-name` or Pin to prompt.
 - Read supporting resources on demand with `skills_load` and
   `skills_read_resource`, instead of preloading every reference.

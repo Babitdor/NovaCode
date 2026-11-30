@@ -95,6 +95,60 @@ class LearningLedger:
                 "CREATE TABLE IF NOT EXISTS events (reference TEXT, action TEXT, timestamp REAL)"
             )
             db.execute("CREATE TABLE IF NOT EXISTS imports (identity TEXT PRIMARY KEY)")
+            # Automated candidate evaluations (candidate_eval.py), kept beside the
+            # immutable revisions so the record schema never changes.
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS evaluations (reference TEXT, verdict TEXT, "
+                "payload TEXT NOT NULL, timestamp REAL)"
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS evaluations_reference ON evaluations (reference)"
+            )
+
+    def record_evaluation(self, reference: str, evaluation: dict) -> None:
+        """Store the evaluator's verdict for one exact revision (``id@revision``)."""
+        with self._connect() as db:
+            db.execute(
+                "INSERT INTO evaluations VALUES (?, ?, ?, ?)",
+                (
+                    reference,
+                    str(evaluation.get("verdict", "unknown")),
+                    json.dumps(evaluation),
+                    time.time(),
+                ),
+            )
+
+    def evaluation(self, reference: str) -> dict | None:
+        """The latest verdict on this revision's content, or None if never evaluated.
+
+        A decision (approve, apply, ...) adds a revision with the same content, so
+        the verdict on the candidate still describes it; an edited proposal starts
+        unevaluated.
+        """
+        identity, _, revision = reference.partition("@")
+        if not revision.isdigit():
+            return None
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT revision, payload FROM revisions WHERE id=? AND revision<=? "
+                "ORDER BY revision DESC",
+                (identity, int(revision)),
+            ).fetchall()
+            if not rows or rows[0][0] != int(revision):
+                return None
+            content = self._decode(rows[0][1]).content
+            same = []
+            for number, payload in rows:
+                if self._decode(payload).content != content:
+                    break
+                same.append(f"{identity}@{number}")
+            marks = ",".join("?" * len(same))
+            row = db.execute(
+                f"SELECT payload FROM evaluations WHERE reference IN ({marks}) "  # noqa: S608 - placeholders only
+                "ORDER BY rowid DESC LIMIT 1",
+                same,
+            ).fetchone()
+        return json.loads(row[0]) if row else None
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -369,7 +423,8 @@ class LearningLedger:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             records = [
-                record for record in self.list(project=project, active=True)
+                record
+                for record in self.list(project=project, active=True)
                 if record.kind != "skill_archive"
             ]
             text = "# Approved generated knowledge\n\n" + "\n\n".join(

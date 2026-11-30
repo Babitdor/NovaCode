@@ -4599,6 +4599,7 @@ class LearningScreen(ModalScreen[None]):
         ("a", "approve", "Approve"),
         ("r", "reject", "Reject"),
         ("b", "rollback", "Rollback"),
+        ("e", "evaluate", "Evaluate"),
     ]
 
     def __init__(self, agent_dir: Path, project: str) -> None:
@@ -4606,6 +4607,7 @@ class LearningScreen(ModalScreen[None]):
         self._agent_dir = agent_dir
         self._project = project
         self._records: list[Any] = []
+        self._evaluations: dict[str, dict | None] = {}
         self._busy = False
 
     def compose(self) -> ComposeResult:
@@ -4623,6 +4625,7 @@ class LearningScreen(ModalScreen[None]):
                 yield Button("Approve (a)", id="learning-approve", variant="success")
                 yield Button("Reject (r)", id="learning-reject", variant="error")
                 yield Button("Rollback (b)", id="learning-rollback")
+                yield Button("Evaluate (e)", id="learning-evaluate")
                 yield Button("Refresh", id="learning-refresh")
                 yield Button("Close", id="learning-close")
 
@@ -4645,6 +4648,9 @@ class LearningScreen(ModalScreen[None]):
             )
             ledger = LearningLedger(self._agent_dir / "learning.sqlite3")
             self._records = await asyncio.to_thread(ledger.list, project=self._project)
+            self._evaluations = await asyncio.to_thread(
+                lambda: {r.reference: ledger.evaluation(r.reference) for r in self._records}
+            )
         except (OSError, ValueError) as error:
             self._records = []
             self.query_one("#learning-message", Static).update(Text(str(error), style="red"))
@@ -4688,6 +4694,15 @@ class LearningScreen(ModalScreen[None]):
                 body.append(f"Source hash: {record.source_hash}\n", style="dim")
             body.append("\nEvidence\n", style="bold")
             body.append("\n".join(record.evidence) or "No evidence supplied", style="dim")
+            from novacode_cli.commands.learning_handler import evaluation_line
+
+            result = self._evaluations.get(record.reference)
+            verdict = (result or {}).get("verdict") or ""
+            body.append("\n\nEvaluation\n", style="bold")
+            body.append(
+                evaluation_line(result),
+                style={"pass": "green", "fail": "yellow"}.get(verdict, "dim"),
+            )
             body.append("\n\nProposed change\n", style="bold")
             body.append(record.content)
             detail.update(body)
@@ -4697,6 +4712,46 @@ class LearningScreen(ModalScreen[None]):
         self.query_one("#learning-rollback", Button).disabled = (
             status not in {"approved", "applied"} or self._busy
         )
+        self.query_one("#learning-evaluate", Button).disabled = (
+            record is None or not self._evaluable(record) or self._busy
+        )
+
+    @staticmethod
+    def _evaluable(record: Any) -> bool:  # noqa: ANN401
+        from novacode_cli.hermes.candidate_eval import EVALUATED_KINDS
+
+        return record.status == "candidate" and record.kind in EVALUATED_KINDS
+
+    def action_evaluate(self) -> None:
+        """Judge the selected candidate against the failures it cites (a model call).
+
+        Runs as a worker: the judge can take a minute, and the screen must keep
+        scrolling, selecting and closing meanwhile.
+        """
+        record = self._selected()
+        if record is None or self._busy or not self._evaluable(record):
+            return
+        self._busy = True
+        self._show_selected()
+        self.query_one("#learning-message", Static).update(
+            Text(f"Evaluating {record.reference}…", style="dim")
+        )
+        self.run_worker(self._evaluate(record), group="learning-evaluate", exclusive=True)
+
+    async def _evaluate(self, record: Any) -> None:  # noqa: ANN401
+        from novacode_cli.hermes.candidate_eval import evaluate_now
+
+        message = self.query_one("#learning-message", Static)
+        try:
+            result = await evaluate_now(
+                record.reference, agent_dir=self._agent_dir, project=self._project
+            )
+            message.update(Text(result, style="green"))
+        except (OSError, ValueError) as error:
+            message.update(Text(str(error), style="red"))
+        finally:
+            self._busy = False
+            await self._reload(keep_reference=record.reference)
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         if event.option_list.id == "learning-list":
@@ -4732,6 +4787,8 @@ class LearningScreen(ModalScreen[None]):
             await self._reload()
         elif action in {"learning-approve", "learning-reject", "learning-rollback"}:
             await self._decide(action.removeprefix("learning-"))
+        elif action == "learning-evaluate":
+            self.action_evaluate()
 
     async def action_approve(self) -> None:
         await self._decide("approve")

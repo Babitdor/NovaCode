@@ -341,11 +341,23 @@ class ReviewRunner:
                 f"{e.get('evidence_source', 'fallback')}"
                 for e in recent
             )
+            # Cross-session weaknesses involving the tools in this window: shown to the
+            # reviewer, and cited as evidence so the candidate is judged against them.
+            from novacode_cli.hermes import failure_signatures
+
+            window_tools = {e.get("tool") for e in recent}
+            recurring = [
+                s
+                for s in await failure_signatures.recurring(self._store)
+                if s["tool"] in window_tools
+            ][:5]
+            evidence += tuple(f"signature:{s['id']}" for s in recurring)
             clean_win = self._pending_clean_win
             self._pending_clean_win = False
             self._outcome = session_outcome(request.messages)
             review_content = render_template(
                 "nova_review.jinja",
+                recurring_failures=failure_signatures.describe(recurring),
                 tool_call_count=self._review_threshold,
                 prior_lessons=prior_lessons,
                 recovered_from_error=recovered_from_error,
@@ -564,10 +576,10 @@ class ReviewRunner:
 
     # -- Content persistence -------------------------------------------------
 
-    def _persist_review(self, parsed: dict, response_content: str) -> None:
+    def _persist_review(self, parsed: dict, response_content: str) -> tuple[Any, list, bool]:
         """Prepare proposals only. No review may mutate instructions or skills."""
         if not self._agent_dir:
-            return
+            return None, [], False
         from novacode_cli.hermes.ledger import LearningLedger
 
         ledger = LearningLedger(self._agent_dir / "learning.sqlite3")
@@ -576,7 +588,8 @@ class ReviewRunner:
         evidence = tuple(parsed.get("_evidence") or ())
         from novacode_cli.hermes.ledger import auto_approve_enabled
 
-        auto = auto_approve_enabled()  # existing skill behavior; wiki lessons always need approval
+        auto = auto_approve_enabled()  # skills only, and only after a passing evaluation
+        staged: list = []  # evaluated by candidate_eval once back on the event loop
         for lesson in parsed.get("lessons", []):
             bullets = lesson.get("bullets") or []
             content = "\n".join(bullets) if isinstance(bullets, list) else str(bullets)
@@ -590,18 +603,20 @@ class ReviewRunner:
                     str(lesson.get("topic") or "lessons"),
                     project=project or None,
                 )
-                ledger.propose(
-                    content=content,
-                    scope=scope,
-                    project=project,
-                    session=session,
-                    task=task_id or self._tracker.task,
-                    target=topic,
-                    source_hash=source_hash,
-                    applicability=topic,
-                    evidence=evidence
-                    or (f"review:{session}:outcome:{self._outcome[0]}:heuristic",),
-                    auto_approve=False,
+                staged.append(
+                    ledger.propose(
+                        content=content,
+                        scope=scope,
+                        project=project,
+                        session=session,
+                        task=task_id or self._tracker.task,
+                        target=topic,
+                        source_hash=source_hash,
+                        applicability=topic,
+                        evidence=evidence
+                        or (f"review:{session}:outcome:{self._outcome[0]}:heuristic",),
+                        auto_approve=False,
+                    )
                 )
         for kind, value in (
             ("user_model", parsed.get("user_model")),
@@ -627,16 +642,18 @@ class ReviewRunner:
                 source = (
                     Settings.from_environment().ensure_user_skills_dir() / spec["name"] / "SKILL.md"
                 )
-                ledger.propose(
-                    content=content,
-                    project=self._project or "",
-                    kind="skill",
-                    session=session,
-                    target=spec["name"],
-                    evidence=evidence,
-                    auto_approve=auto,
-                    source_hash=content_hash(source.read_bytes()) if source.is_file() else "",
-                    source_path=str(source.resolve()) if source.is_file() else "",
+                staged.append(
+                    ledger.propose(
+                        content=content,
+                        project=self._project or "",
+                        kind="skill",
+                        session=session,
+                        target=spec["name"],
+                        evidence=evidence,
+                        auto_approve=False,  # the evaluation gate approves, if auto is on
+                        source_hash=content_hash(source.read_bytes()) if source.is_file() else "",
+                        source_path=str(source.resolve()) if source.is_file() else "",
+                    )
                 )
         for block in re.findall(
             r"<prompt_improvement>(.*?)</prompt_improvement>", response_content, re.DOTALL
@@ -648,6 +665,7 @@ class ReviewRunner:
                 session=session,
                 applicability="prompt improvement suggestion; requires a template proposal",
             )
+        return ledger, staged, auto
 
     async def _apply_review_content(
         self, response_content: str, *, task_id: str = "", evidence: tuple[str, ...] = ()
@@ -662,7 +680,20 @@ class ReviewRunner:
         parsed = parse_review_response(response_content or "")
         parsed["_task_id"] = task_id
         parsed["_evidence"] = evidence
-        await asyncio.to_thread(self._persist_review, parsed, response_content)
+        ledger, staged, auto = await asyncio.to_thread(
+            self._persist_review, parsed, response_content
+        )
+        from novacode_cli.hermes import candidate_eval
+
+        for record in staged:
+            # Lessons are judged for review but always wait for the user; a skill
+            # is auto-approved only on a pass, and only when /learning auto is on.
+            candidate_eval.schedule(
+                record,
+                ledger=ledger,
+                store=self._store,
+                auto_approve=auto and record.kind == "skill",
+            )
         review_id = uuid.uuid4().hex
         await self._store.aput(
             self._namespace("reviews"),
