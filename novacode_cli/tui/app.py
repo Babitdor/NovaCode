@@ -201,6 +201,8 @@ from novacode_cli.tui.screens import (
 # are scrolled far out of view. 200 halves that to ~7 ms while still holding
 # well over a screenful of scrollback (a full-height terminal shows ~40 rows).
 _MAX_TRANSCRIPT_WIDGETS = 200
+#: A teammate's message or report longer than this many lines starts folded.
+_TEAM_NOTE_FOLD_LINES = 8
 _TRANSCRIPT_LOW_WATER = 150
 _MAX_TRANSCRIPT_CHARS = 2_000_000
 _TRANSCRIPT_CHARS_LOW_WATER = 1_500_000
@@ -7950,6 +7952,30 @@ class NovaApp(App):
             text.append(f" — {error[:180]}", style="yellow")
         return text
 
+    async def _show_team_note(self, note: ev.TeamNote) -> None:
+        """Show a teammate's message or report as its own labelled row.
+
+        Messages between agents read quietly (dim, no border); a report to the
+        lead looks like an ordinary reply. Long ones start folded to their header.
+        """
+        from novacode_cli.agents.profiles import AGENT_COLORS
+
+        def name(agent: str) -> Text:
+            colour = AGENT_COLORS.get(agent.lower()) or self._palette.accent
+            return Text(agent.title(), style=f"bold {colour}")
+
+        label = Text.assemble(name(note.sender), ("  →  ", "dim"), name(note.to))
+        if note.kind == "report":
+            label.append("  report", style="dim")
+        body = note.text.strip()
+        long = body.count("\n") >= _TEAM_NOTE_FOLD_LINES
+        row = ChatMessage(label, "nova" if note.kind == "report" else "team", collapsible=long)
+        await self._mount(row)
+        row.update_body(Markdown(body))
+        if long:
+            row.set_collapsed(collapsed=True)
+        self._scroll_end()
+
     async def _show_inline_subagent(self, task: ev.SubagentTask) -> None:
         widget = self._inline_subagents.get(task.task_id)
         if widget is None:
@@ -10939,13 +10965,7 @@ class NovaApp(App):
             await self._run_slash(text)
             return
 
-        from novacode_cli.agents.profiles import profile_readiness
-
         profile = getattr(self.session_state, "agent_profile", None)
-        if reason := profile_readiness(profile):
-            self.notify(reason, severity="warning")
-            self._w("#prompt", PromptInput).text = text
-            return
         if profile == "ralph" and not self.session_state.plan_mode_enabled:
             await self._add_message(self._user_label(), "user", _user_message_body(text))
             await self._run_ralph("/ralph", composer_task=text)
@@ -13243,7 +13263,7 @@ class NovaApp(App):
 
     @work(exclusive=True, group="agent-picker")
     async def _choose_agent_profile(self) -> None:
-        from novacode_cli.agents.profiles import AGENT_COLORS, profile_readiness
+        from novacode_cli.agents.profiles import AGENT_COLORS, AGENT_SUMMARIES
         from novacode_cli.tui.screens import PickScreen
 
         pane = getattr(self, "_active_pane", None)
@@ -13255,24 +13275,17 @@ class NovaApp(App):
             self.notify("Wait for the active agent to finish before switching.")
             return
         profiles = tuple(AGENT_COLORS)
-        locked = await asyncio.to_thread(lambda: [profile_readiness(p) for p in profiles])
-        descriptions = (
-            "Nova tools",
-            "Serena MCP only",
-            "Autonomous work loop",
-            "Web and browser research",
-        )
         selected = await self.push_screen_wait(
             PickScreen(
                 "Choose agent",
                 [
                     Text(
-                        f"{p.title()} · {description}" + (" · locked" if reason else ""),
+                        f"{p.title()} · {AGENT_SUMMARIES[p].split(' · ', 1)[1]}",
                         style=AGENT_COLORS[p] or self._palette.accent,
                     )
-                    for p, description, reason in zip(profiles, descriptions, locked, strict=True)
+                    for p in profiles
                 ],
-                "Select a locked agent to see its MCP setup.",
+                "Every agent has the same tools; each works in its own way.",
             )
         )
         if selected is None or selected < 0 or self.session_state is not session:
@@ -13281,9 +13294,6 @@ class NovaApp(App):
             self.notify("Wait for the active agent to finish before switching.")
             return
         profile = profiles[selected]
-        if reason := profile_readiness(profile):
-            self.notify(reason, severity="warning")
-            return
         session.browser_mode_enabled = False
         session.serena_mode_enabled = False
         session.agent_profile = profile
@@ -20182,6 +20192,8 @@ class NovaApp(App):
             if row is not None:
                 row.compacting = e.compacting
                 self._schedule_subagents_paint()
+        elif isinstance(e, ev.TeamNote):
+            await self._show_team_note(e)
         elif isinstance(e, ev.SubagentPreview):
             # Collected unseen; the preview screen reads it when a row is opened.
             row = self._subagent_rows.get(e.task_id)

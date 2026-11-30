@@ -140,7 +140,7 @@ def render_template(name: str, **kwargs: Any) -> str:
     # Main-agent identity and execution rules are release-controlled. Global
     # prompt history and activated experiments may customize other templates,
     # but must never replace the base instructions shipped with Nova.
-    if name in {
+    if name.startswith("agent_profile_") or name in {
         "core_agent_system.jinja", "System_Prompt_Nova.jinja", "nova_standing_instructions.jinja",
         "coding_workflow.jinja", "file_paths.jinja", "computer_use.jinja",
     }:

@@ -287,13 +287,10 @@ async def iterate_agent_events(
 ) -> AsyncGenerator[Any, None]:
     """Drive one turn with usage attribution shared by every frontend."""
     from novacode_cli.prime_factory.runtime import is_factory_request, iterate_factory_events
-    from novacode_cli.agents.profiles import profile_readiness, selected_profile
+    from novacode_cli.agents.profiles import selected_profile
     from novacode_cli.core.profile_workers import current_workers
 
     profile = "ralph" if assistant_id == "ralph" else selected_profile(session_state)
-    if reason := profile_readiness(profile):
-        yield ev.Error(reason)
-        return
     specialist = profile in {"serena", "nora", "ralph"} or current_workers.get() is not None
     if (
         not specialist
@@ -828,7 +825,9 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
                 for _ctx in _drain_nova_events():
                     yield _ctx
 
-                if isinstance(chunk, (ev.SubagentTask, ev.SubagentPreview, ev.InterruptRequest)):
+                if isinstance(
+                    chunk, (ev.SubagentTask, ev.SubagentPreview, ev.TeamNote, ev.InterruptRequest)
+                ):
                     if not isinstance(chunk, ev.InterruptRequest) or not chunk.future.done():
                         yield chunk
                     continue

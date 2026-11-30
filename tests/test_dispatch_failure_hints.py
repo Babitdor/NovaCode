@@ -166,3 +166,85 @@ async def test_defined_arguments_still_dispatch():
     assert error is None
     assert dispatched
     assert dispatched[0]["arguments"]["file_path"] == "/x.md"
+
+
+@pytest.mark.parametrize("tool", ["execute", "bash", "shell", "MCPTool"])
+def test_a_shell_failure_mentioning_appears_keeps_the_side_effect_hint(tool: str):
+    """Words that mark a refused edit prove nothing in a command's own output.
+
+    ``git push`` can fail with "remote appears to be unreachable" after it has
+    already done part of its work; telling the model "no state changed, retry"
+    invites a replay of a command that may have run.
+    """
+    outcomes = [
+        {
+            "step": 1,
+            "status": "failed",
+            "dispatched": True,
+            "tool_name": tool,
+            "error": {"kind": "tool_error", "message": "remote appears to be unreachable"},
+        }
+    ]
+    hint = _recovery_hint(ValueError("remote appears to be unreachable"), outcomes, omitted=False)
+    assert "Completed side effects remain in place" in hint
+    assert "no state changed" not in hint
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Error: String 'x' appears multiple times. Use replace_all=True to replace all occurrences.",
+        "Error: String 'x' appears 3 times in file. Use replace_all=True to replace all occurrences.",
+    ],
+)
+def test_an_ambiguous_edit_is_still_known_to_have_changed_nothing(message: str):
+    outcomes = [
+        {
+            "step": 1,
+            "status": "failed",
+            "dispatched": True,
+            "tool_name": "edit_file",
+            "error": {"kind": "tool_error", "message": message},
+        }
+    ]
+    hint = _recovery_hint(ValueError(message), outcomes, omitted=False)
+    assert "refused before changing anything" in hint
+
+
+async def _dispatch_counts(code: str) -> tuple[int, str | None]:
+    """Run ``code`` as an eval snippet; return how many host calls it made, and its error."""
+    calls: list[str] = []
+
+    async def dispatch(raw: str) -> str:
+        calls.append(raw)
+        return json.dumps("ok")
+
+    _result, error = await run_script(
+        code,
+        dispatch,
+        cpu_timeout=2,
+        wall_timeout=20,
+        memory_limit=64 * 1024 * 1024,
+        thread="retry-guard",
+        expression=True,
+    )
+    return len(calls), error
+
+
+async def test_a_syntax_error_after_a_host_call_is_not_replayed():
+    """A runtime SyntaxError can read exactly like a parse error ("Unexpected token").
+
+    The wrapped retry assumes the snippet never ran. After a host call has gone
+    out that is false, and re-running it repeats the write.
+    """
+    code = "await tools.call('write_file', {file_path:'/a', content:'x'}); new Function('}')()"
+    count, error = await _dispatch_counts(code)
+    assert error is not None and "SyntaxError" in error
+    assert count == 1, f"the snippet's host call was replayed ({count} calls)"
+
+
+async def test_a_real_parse_error_with_no_host_calls_is_still_retried():
+    """A top-level `return` never runs, so the wrapped retry is safe and succeeds."""
+    count, error = await _dispatch_counts("await tools.call('read_file', {file_path:'/a'}); return 5")
+    assert error is None
+    assert count == 1

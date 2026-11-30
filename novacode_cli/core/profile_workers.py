@@ -10,17 +10,22 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from langchain.agents.middleware.types import AgentMiddleware
 from langchain.tools import tool
+from langchain_core.messages import HumanMessage
 from pydantic import Field
 from typing_extensions import Annotated
 
 from novacode_cli import ui_events as ev
-from novacode_cli.agents.profiles import AgentProfile, active_profile, profile_readiness
+from novacode_cli.agents.profiles import WorkerProfile, active_profile
 from novacode_cli.config.plan_mode import active_plan_session
 from novacode_cli.core.subagent_tasks import PROFILE_PHASE
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
+
+    from langchain.agents.middleware.types import AgentState
+    from langgraph.runtime import Runtime
     from typing import Any
 
 current_workers: ContextVar[ProfileWorkers | None] = ContextVar(
@@ -28,11 +33,12 @@ current_workers: ContextVar[ProfileWorkers | None] = ContextVar(
 )
 _RESULT_PAGE_CHARS = 16000
 _MAX_RESULT_CHARS = 8 * _RESULT_PAGE_CHARS
+_MAX_NOTE_CHARS = 8000  # The transcript row; the lead still collects the whole result.
 
 
 @tool
 async def summon_agent(
-    agent: AgentProfile | None = None,
+    agent: WorkerProfile | None = None,
     task: Annotated[str, Field(max_length=16000)] = "",
     worker_id: str = "",
     result_offset: Annotated[int, Field(ge=0)] = 0,
@@ -45,18 +51,16 @@ async def summon_agent(
     deliverable or acceptance check. Specify whether edits are allowed. For Ralph,
     include the success measure and when to stop. For Nora, request sources and
     evidence. For Serena, give the relevant paths or symbols and the verification
-    needed. Continue independent work while the agent runs. Call again with
-    worker_id to await the result before ending the turn. If it includes
+    needed. Each agent runs at most one worker at a time; to start it again,
+    collect or wait for its running worker first. Continue independent work while
+    the agent runs. Call again with worker_id to await the result before ending
+    the turn. If it includes
     next_offset, call with the same worker_id and result_offset=next_offset to
     read the next page.
     """
     workers = current_workers.get()
     session = active_plan_session.get()
-    if (
-        workers is None
-        or active_profile() == "ralph"
-        or getattr(session, "plan_mode_enabled", False)
-    ):
+    if workers is None or getattr(session, "plan_mode_enabled", False):
         return {"error": "Agent workers are unavailable in this mode."}
     if worker_id:
         if agent or task:
@@ -75,10 +79,17 @@ async def summon_agent(
         return {"error": "Provide worker_id to read a result page."}
     if agent is None or not task.strip():
         return {"error": "Choose an agent and provide a task."}
-    if agent == (active_profile() or "nova"):
+    if agent == _team_name(active_profile()):
         return {"error": f"{agent.title()} cannot summon itself. Choose another agent."}
-    if reason := profile_readiness(agent):
-        return {"error": reason}
+    running = workers.running.get(agent)
+    if running is not None and not running.done():
+        mine = next((wid for wid, task in workers.tasks.items() if task is running), None)
+        hint = (
+            f"Collect it with worker_id {mine}, then summon again."
+            if mine
+            else "Another agent started it; continue without it or wait for it to finish."
+        )
+        return {"error": f"{agent.title()} already has a worker running; only one at a time. {hint}"}
     if workers.budget[0] <= 0 or workers.depth >= 2:
         return {"error": "The delegation limit for this turn has been reached."}
     workers.budget[0] -= 1
@@ -92,10 +103,63 @@ async def summon_agent(
         started_at=time.time(),
     )
     workers.events.put_nowait(row)
-    workers.tasks[worker_id] = asyncio.create_task(
+    workers.tasks[worker_id] = workers.running[agent] = asyncio.create_task(
         workers.run(agent, task, row), name=f"nova-{agent}-{worker_id}"
     )
     return {"worker_id": worker_id, "agent": agent.title(), "status": "running"}
+
+
+def _team_name(profile: str | None) -> str:
+    """The agent a profile acts as: the Team entry is led by Nova."""
+    return "nova" if profile in (None, "team") else profile
+
+
+@tool
+async def team_message(
+    to: WorkerProfile,
+    message: Annotated[str, Field(min_length=1, max_length=4000)],
+) -> dict:
+    """Message a teammate in Team mode: a finding, a hand-off, an answer or a question.
+
+    Use to="nova" to reach the lead. The message reaches the teammate at its next
+    step. Keep it short and specific, and send only what changes their work.
+    """
+    workers = current_workers.get()
+    if workers is None or not workers.team:
+        return {"error": "Team messaging is only available in Team mode."}
+    sender = _team_name(active_profile())
+    if to == sender:
+        return {"error": "You cannot message yourself."}
+    running = workers.running.get(to)
+    if to != "nova" and (running is None or running.done()):
+        return {"error": f"{to.title()} is not running. Message Nova, who can start them."}
+    workers.mailbox.setdefault(to, []).append((sender, message))
+    workers.events.put_nowait(ev.TeamNote(sender, to, message))
+    return {"delivered": True, "to": to.title()}
+
+
+class TeamInboxMiddleware(AgentMiddleware):
+    """Deliver teammates' messages into the conversation before each model step."""
+
+    async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict | None:
+        workers = current_workers.get()
+        if workers is None or not workers.team:
+            return None
+        pending = workers.mailbox.pop(_team_name(active_profile()), [])
+        if not pending:
+            return None
+        lines = "\n".join(f"From {sender.title()}: {text}" for sender, text in pending)
+        return {
+            "messages": [
+                HumanMessage(
+                    content=f"[Team messages]\n{lines}",
+                    additional_kwargs={"lc_source": "team_message"},
+                )
+            ]
+        }
+
+    def before_model(self, state: AgentState, runtime: Runtime) -> dict | None:
+        return None  # Team mode runs on the asynchronous agent loop only.
 
 
 class ProfileWorkers:
@@ -108,6 +172,18 @@ class ProfileWorkers:
         self.events: asyncio.Queue[Any] = asyncio.Queue()
         self.depth = parent.depth + 1 if parent is not None else 0
         self.budget = parent.budget if parent is not None else [4]
+        # The one running worker per agent, shared with nested workers like the budget.
+        self.running: dict[str, asyncio.Task[dict]] = parent.running if parent is not None else {}
+        # Team mode (the composer's Team entry): the lead and its workers share one
+        # mailbox, so teammates can message each other while they run.
+        self.team: bool = (
+            parent.team
+            if parent is not None
+            else getattr(session, "agent_profile", None) == "team"
+        )
+        self.mailbox: dict[str, list[tuple[str, str]]] = (
+            parent.mailbox if parent is not None else {}
+        )
 
     async def close(self) -> None:
         for task in self.tasks.values():
@@ -149,7 +225,7 @@ class ProfileWorkers:
 
     async def run(
         self,
-        profile: AgentProfile,
+        profile: WorkerProfile,
         prompt: str,
         row: ev.SubagentTask,
     ) -> dict:
@@ -164,6 +240,7 @@ class ProfileWorkers:
         result_truncated = False
         child = SessionState(auto_approve=self.session.auto_approve, no_splash=True)
         child.agent_profile = profile
+        child.team_member = self.team
         child.workspace_root = getattr(self.session, "workspace_root", None)
         child.handoff_enabled = getattr(self.session, "handoff_enabled", False)
         child.prime_enabled = getattr(self.session, "prime_enabled", False)
@@ -189,7 +266,7 @@ class ProfileWorkers:
                     if isinstance(event, ev.InterruptRequest):
                         emit(ev.SubagentPreview(row.task_id, "status", "Waiting for your input."))
                         emit(event)
-                    elif isinstance(event, (ev.SubagentTask, ev.SubagentPreview)):
+                    elif isinstance(event, (ev.SubagentTask, ev.SubagentPreview, ev.TeamNote)):
                         emit(event)
                     elif isinstance(event, ev.ToolCall) and event.is_main_agent:
                         emit(
@@ -284,6 +361,8 @@ class ProfileWorkers:
             "status": status,
             "result": "".join(replies),
         }
+        if self.team and result["result"]:
+            emit(ev.TeamNote(profile, "nova", result["result"][:_MAX_NOTE_CHARS], "report"))
         if result_truncated:
             result["truncated"] = True
         if error:

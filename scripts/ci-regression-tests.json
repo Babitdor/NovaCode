@@ -229,5 +229,7 @@
   "tests/test_tui_output_guard.py": 1.5,
   "tests/test_tui_no_layout_storm.py": 15,
   "tests/test_tui_long_run.py": 6,
-  "tests/test_image_preview.py": 5
+  "tests/test_image_preview.py": 5,
+  "tests/test_agent_profiles.py": 8,
+  "tests/test_dispatch_failure_hints.py": 3
 }

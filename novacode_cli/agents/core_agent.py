@@ -2666,12 +2666,15 @@ This file stores your preferences and context that persist across sessions.
     agent_middleware.append(SerenaModeMiddleware())
     from novacode_cli.agents.profiles import AgentProfileMiddleware, autoresearch_playbook
 
-    agent_middleware.append(AgentProfileMiddleware())
+    agent_middleware.append(
+        AgentProfileMiddleware(default="nova" if assistant_id in {"nova-agent", "nova"} else None)
+    )
     tools = [*(tools or []), autoresearch_playbook]
     if sandbox is None and not extra_middleware and team_binding is None:
-        from novacode_cli.core.profile_workers import summon_agent
+        from novacode_cli.core.profile_workers import TeamInboxMiddleware, summon_agent, team_message
 
-        tools = [*(tools or []), summon_agent]
+        tools = [*(tools or []), summon_agent, team_message]
+        agent_middleware.append(TeamInboxMiddleware())
     agent_middleware.append(
         ToolSearchMiddleware(
             skills=skills_middleware,

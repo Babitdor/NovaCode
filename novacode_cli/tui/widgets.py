@@ -1335,6 +1335,7 @@ class ChatMessage(Vertical):
     ChatMessage > .body { height: auto; }
     ChatMessage.user { border-left: none; }
     ChatMessage.reason { border-left: none; color: $text-muted; }
+    ChatMessage.team { border-left: none; color: $text-muted; }
     /* Collapsed reasoning: only the header row remains, so a long thinking
        trace stays in the transcript as a one-line affordance. */
     ChatMessage.collapsed > .body { display: none; }

@@ -192,6 +192,15 @@ class PipeSession(SessionWorker):
                 if event.duration_ms is not None:
                     sub_fields["duration_ms"] = event.duration_ms
                 self.publish("subagent_task", **sub_fields)
+            elif isinstance(event, ev.TeamNote):
+                self.publish(
+                    "team_note",
+                    sender=event.sender,
+                    to=event.to,
+                    kind=event.kind,
+                    text=event.text,
+                    **fields,
+                )
             elif isinstance(event, ev.SubagentPreview):
                 preview_fields = {**fields}
                 if event.call_id:

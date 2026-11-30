@@ -6687,6 +6687,20 @@ class ImagePreviewScreen(Screen[None]):
         super().__init__()
         self._path = path
 
+    def refresh(self, *regions, repaint=True, layout=False, recompose=False):  # noqa: ANN001, ANN201
+        """Ignore the repaints the session beneath forwards to this screen.
+
+        Textual always lists the screen below as a background screen and passes
+        its dirty regions up, even when the top screen is opaque. A running turn
+        dirties the chat about 30 times a second, and each forwarded repaint
+        re-sent the whole sixel image: the flicker. Nothing underneath can show
+        through here, and this screen's own widgets repaint through their own
+        dirty tracking, so only region-less refreshes (resize, theme) are kept.
+        """
+        if regions and not layout and not recompose:
+            return self
+        return super().refresh(*regions, repaint=repaint, layout=layout, recompose=recompose)
+
     def compose(self) -> ComposeResult:
         with Vertical(id="image-stage"):
             yield Static(Text("  Loading image…", style="dim"), id="image-body")

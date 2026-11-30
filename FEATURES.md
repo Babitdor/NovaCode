@@ -134,6 +134,26 @@ Teams, swarm scheduling and the configured container adapter are experimental.
 Do not describe them as independently certified production orchestration or
 promise durable reconnect/resume for every worker path.
 
+### Team mode (composer agent toggle)
+
+**Benefit:** Nova, Serena, Nora and Ralph work on one task together and only come
+to you for approvals and doubts.
+
+- Pick **Team** in the composer's agent toggle. It needs no setting or flag and is
+  separate from the experimental teams above.
+- Nova leads. The lead splits the request, starts Serena, Nora and Ralph with
+  `summon_agent` (one worker per agent at a time) and decides disagreements itself.
+- Teammates talk to each other and to the lead with `team_message`. Messages are
+  delivered at the recipient's next step.
+- Each message and each teammate's final report appears in the transcript as a
+  labelled row (for example *Serena → Nora*); rows over eight lines start folded.
+  Headless output carries them as `team_note` events.
+- Teammates route doubts to Nova, who batches them into one question for you.
+  Tool approvals reach you through the normal approval flow.
+- Team mode is in-process and per turn: the team ends when the turn does. While the
+  lead waits for a teammate's result it reads its own messages only at its next step.
+  These rows are not restored when a session is resumed.
+
 ## 4. Web Council: decisions through discussion
 
 **Benefit:** Compare ideas before committing to a direction.

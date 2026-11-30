@@ -45,8 +45,6 @@ def resolve_mcp_route(middleware, params: MCPInput):
     """
 
     def match(alias: str):
-        from novacode_cli.agents.profiles import active_profile, profile_tool_allowed
-
         for entry in middleware._tools_cache:
             if entry["server"] == params.server_name and entry["skill_alias"] == alias:
                 return next(
@@ -55,7 +53,6 @@ def resolve_mcp_route(middleware, params: MCPInput):
                         for t in middleware.tools
                         if t.name == entry["name"]
                         and (t.metadata or {}).get("nova_mcp_server") == params.server_name
-                        and profile_tool_allowed(active_profile(), t.name, t.metadata)
                     ),
                     None,
                 )
@@ -98,16 +95,8 @@ def build_mcp_tool(middleware) -> StructuredTool:
     """Expose metadata; execution must pass through MCPMiddleware's routing hook."""
 
     def inspect_tools(**kwargs):
-        from novacode_cli.agents.profiles import active_profile, profile_tool_allowed
-
         params = MCPInput.model_validate(kwargs)
         if params.action == "list":
-            profile = active_profile()
-            visible = {
-                ((tool.metadata or {}).get("nova_mcp_server"), tool.name)
-                for tool in middleware.tools
-                if profile_tool_allowed(profile, tool.name, tool.metadata)
-            } if profile in {"serena", "nora"} else None
             entries = [
                 {
                     "server_name": e["server"],
@@ -116,8 +105,7 @@ def build_mcp_tool(middleware) -> StructuredTool:
                     "description": e["description"][:300],
                 }
                 for e in middleware._tools_cache
-                if (not params.server_name or e["server"] == params.server_name)
-                and (visible is None or (e["server"], e["name"]) in visible)
+                if not params.server_name or e["server"] == params.server_name
             ]
             return {
                 "tools": entries[params.offset : params.offset + params.limit],

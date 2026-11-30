@@ -352,18 +352,11 @@ class ToolSearchMiddleware(AgentMiddleware):
 
     @staticmethod
     def _discovery_tools(tools, *, browsing: bool) -> list[Any]:
-        from novacode_cli.agents.profiles import active_profile, profile_tool_allowed
-
-        profile = active_profile()
         trusted = trusted_browser_servers() if browsing else frozenset()
         return [
             tool
             for tool in tools
             if _name(tool)
-            and profile_tool_allowed(
-                profile, _name(tool),
-                tool.get("metadata") if isinstance(tool, dict) else getattr(tool, "metadata", None),
-            )
             and (
                 not browsing
                 or browser_tool_allowed(
@@ -710,9 +703,19 @@ class ToolSearchMiddleware(AgentMiddleware):
         # search step.
         from novacode_cli.agents.profiles import active_profile
 
-        serena = serena_mode_enabled() or active_profile() == "serena"
+        serena = serena_mode_enabled()
         if serena:
             keep.update(_name(tool) for tool in request.tools)
+        elif active_profile() == "serena":
+            # The agent Serena keeps every tool, but her symbol tools are her main
+            # instruments: bind those directly and leave the rest on demand.
+            keep.update(
+                _name(tool)
+                for tool in request.tools
+                if str((getattr(tool, "metadata", None) or {}).get("nova_mcp_server", ""))
+                .lower()
+                .startswith("serena")
+            )
         bound: list[Any] = []
         deferred: list[Any] = []
         for tool in sorted(request.tools, key=_name):

@@ -226,25 +226,21 @@ async def test_queued_prompt_runs_after_the_running_turn(
         await _drain(host)
 
 
-async def test_agent_picker_rejects_locked_role_and_publishes_the_selected_role(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "novacode_cli.agents.profiles.profile_readiness",
-        lambda profile: "Enable Serena in /mcp." if profile == "serena" else None,
-    )
+async def test_agent_picker_publishes_the_selected_role() -> None:
     host, sent = await _host()
     try:
-        for count, profile, expected in [(1, "serena", "Nova"), (2, "nora", "Nora")]:
+        for count, profile, expected in [(1, "serena", "Serena"), (2, "nora", "Nora")]:
             pending = asyncio.create_task(host.command(f"agent-{count}", "ui-composer", "agent"))
             screen = await _wait_for(sent, "screen", count=count)
             assert [item["id"] for item in screen["payload"]["items"]] == [
-                "nova", "serena", "ralph", "nora",
+                "nova", "serena", "ralph", "nora", "team",
             ]
             await host.resolve_screen(screen["id"], {"id": profile})
             await pending
             update = await _wait_for(sent, "composer", count=count)
             assert update["agent"] == expected
             result = await _wait_for(sent, "command_result", count=count)
-            assert result["ok"] is (profile == "nora")
+            assert result["ok"] is True
             assert result["action"] == "toast"
             assert not result["blocks"]
     finally:

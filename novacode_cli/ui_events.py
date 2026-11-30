@@ -210,6 +210,21 @@ class SubagentPreview:
 
 
 @dataclass
+class TeamNote:
+    """A message between teammates, or a teammate's finished report (Team mode).
+
+    ``sender`` and ``to`` are agent names (nova, serena, nora, ralph). ``kind`` is
+    ``"message"`` for ``team_message`` traffic or ``"report"`` for a teammate's
+    final answer to the lead. Shown in the transcript; consumers may ignore it.
+    """
+
+    sender: str
+    to: str
+    text: str
+    kind: str = "message"  # "message" | "report"
+
+
+@dataclass
 class UsageUpdate:
     """Latest main-model context plus cumulative usage across its calls."""
 

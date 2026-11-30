@@ -364,10 +364,13 @@ async def run_script(
     active = True
     pending: set[asyncio.Task[str]] = set()
     parent = contextvars.copy_context()
+    dispatched = 0
 
     async def guarded(raw: str) -> str:
+        nonlocal dispatched
         if not active:
             raise ValueError("Code Mode invocation has ended.")
+        dispatched += 1
 
         async def invoke() -> str:
             return await dispatch(raw)
@@ -402,7 +405,13 @@ async def run_script(
             )
             outcome, error = await _run_worker(registry, thread, repl, source, runtime, proxy)
             error = _translate(outcome, error)
-            retry = _eval_retry_source(code, error) if expression and error else None
+            # The wrapped retry re-runs the whole snippet, which is only safe if
+            # the failure came before it did anything. A runtime SyntaxError
+            # (a `new Function`/`eval` of bad source) can read like a parse error,
+            # so a snippet that already made host calls is never replayed.
+            retry = (
+                _eval_retry_source(code, error) if expression and error and not dispatched else None
+            )
             if retry is not None:
                 outcome, retry_error = await _run_worker(
                     registry, thread, repl, retry, runtime, proxy

@@ -1010,7 +1010,7 @@ class ServerPort:
 
     async def _composer_command(self, args: str | None) -> CommandResult:
         """Act on a composer control without submitting its draft."""
-        from novacode_cli.agents.profiles import AGENT_COLORS, profile_readiness
+        from novacode_cli.agents.profiles import AGENT_COLORS, AGENT_SUMMARIES
         from novacode_cli.commands.handoff_handler import handle_passing_command
         from novacode_cli.commands.lite_mode_handler import handle_lite_mode_command
         from novacode_cli.commands.prime_handler import handle_prime_command
@@ -1022,22 +1022,21 @@ class ServerPort:
             return CommandResult(False, "Wait for the active request to finish.")
         if control == "agent":
             profiles = tuple(AGENT_COLORS)
-            locked = await asyncio.to_thread(lambda: [profile_readiness(p) for p in profiles])
-            descriptions = (
-                "Nova tools", "Serena MCP only", "Autonomous work loop", "Web and browser research",
-            )
             selected = _picked_id(await self.ask(ScreenSpec("list", {
                 "items": [
-                    {"id": p, "label": p.title(), "detail": reason or description, "color": AGENT_COLORS[p]}
-                    for p, description, reason in zip(profiles, descriptions, locked, strict=True)
+                    {
+                        "id": p,
+                        "label": p.title(),
+                        "detail": AGENT_SUMMARIES[p].split(" · ", 1)[1],
+                        "color": AGENT_COLORS[p],
+                    }
+                    for p in profiles
                 ],
             }, "Choose agent")))
             if selected not in profiles:
                 return CommandResult(True)
             if self._busy():
                 return CommandResult(False, "Wait for the active request to finish.")
-            if reason := profile_readiness(selected):
-                return CommandResult(False, reason)
             state.browser_mode_enabled = False
             state.serena_mode_enabled = False
             state.agent_profile = selected

@@ -72,12 +72,8 @@ def test_startup_provisioning_preserves_overrides_and_invalid_files(tmp_path, mo
     assert path.read_text(encoding="utf-8") == "{invalid"
 
 
-async def test_default_servers_reconnect_from_warm_cache_and_unlock_agents(
-    tmp_path, monkeypatch
-):
+async def test_default_servers_reconnect_from_warm_cache(tmp_path, monkeypatch):
     from types import SimpleNamespace
-
-    from novacode_cli.agents.profiles import profile_readiness, profile_tool_allowed
 
     monkeypatch.setattr("novacode_cli.mcp.config.shutil.which", lambda name: name)
     monkeypatch.setattr(
@@ -114,20 +110,12 @@ async def test_default_servers_reconnect_from_warm_cache_and_unlock_agents(
     )
 
     middleware.prepare_cached_tools()
-    assert profile_readiness("nora")
-    assert profile_readiness("serena")
     await middleware.start_background_discovery()
     assert connect.await_count == 2
-    assert profile_readiness("nora") is None
-    assert profile_readiness("serena") is None
     assert {tool.name for tool in middleware.tools} == {
         "serena_find_symbol",
         "browser-use_browser_screenshot",
     }
-    screenshot = next(tool for tool in middleware.tools if tool.name.startswith("browser-use"))
-    assert not profile_tool_allowed(
-        "nora", screenshot.name, {**screenshot.metadata, "nova_builtin_browser_use": False}
-    )
 
 
 async def test_retry_bypasses_cache_and_preserves_other_tools(middleware, monkeypatch):

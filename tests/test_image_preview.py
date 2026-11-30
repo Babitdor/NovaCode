@@ -84,3 +84,42 @@ async def _drive(tmp_path: Path):
         for _ in range(5):
             await pilot.pause()
         assert app.screen is not screen
+
+
+async def test_the_sixel_preview_is_not_repainted_by_the_session_beneath(monkeypatch, tmp_path):
+    """Every repaint of the preview re-sends the whole sixel image: that is the flicker.
+
+    Textual always counts the screen below as a background screen and forwards its
+    dirty regions to the top one. A running turn dirties the chat screen about 30
+    times a second, so an opaque full-screen preview was repainted at that rate
+    even though nothing under it can show through.
+    """
+    import textual_image.widget as image_widgets
+    from textual_image.widget import sixel
+
+    from novacode_cli.tui import avatar
+    from tests.test_tui_app import _disable_live_update_checks  # noqa: F401
+
+    renders = []
+    real = sixel._ImageSixelImpl.render_lines
+    monkeypatch.setattr(
+        sixel._ImageSixelImpl,
+        "render_lines",
+        lambda self, crop: renders.append(crop) or real(self, crop),
+    )
+    app = _app()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(avatar, "native_image_type", lambda: True)
+        monkeypatch.setattr(image_widgets, "Image", image_widgets.SixelImage)
+        shot = tmp_path / "shot.png"
+        Image.new("RGB", (800, 500), (10, 10, 30)).save(shot)
+        app.push_screen(ImagePreviewScreen(str(shot)))
+        for _ in range(30):
+            await pilot.pause(0.1)
+        assert renders, "the sixel path was not exercised"
+        renders.clear()
+        app._turn_active = True  # status ticks dirty the chat screen under the preview
+        app._schedule_status_tick()
+        await asyncio.sleep(1.5)
+        assert len(renders) <= 3, f"the preview was repainted {len(renders)} times in 1.5s"

@@ -250,6 +250,14 @@ class HeadlessOutput:
             if event.duration_ms is not None:
                 line["duration_ms"] = event.duration_ms
             return line
+        if isinstance(event, ev.TeamNote):
+            return {
+                "type": "team_note",
+                "from": event.sender,
+                "to": event.to,
+                "kind": event.kind,
+                "text": event.text,
+            }
         if isinstance(event, ev.SubagentPreview):
             line = {
                 "type": "subagent_preview",

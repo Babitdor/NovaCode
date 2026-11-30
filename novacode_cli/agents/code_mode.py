@@ -141,14 +141,21 @@ _NO_WRITE_FAILURES = (
     "string not found",
     "not found in file",
     "did not match",
-    "old_string",
-    "appears",
+    "appears multiple times",
+    "times in file",
     "no changes to make",
 )
+
+#: Only these tools refuse with the messages above. The same words in a shell
+#: command's or an MCP tool's output prove nothing: "remote appears to be
+#: unreachable" can follow a push that already did part of its work.
+_REFUSING_WRITE_TOOLS = frozenset({"edit_file", "write_file"})
 
 
 def _wrote_nothing(step: dict) -> bool:
     """Whether a writing tool's failure is known to have changed nothing."""
+    if step.get("tool_name") not in _REFUSING_WRITE_TOOLS:
+        return False
     message = str((step.get("error") or {}).get("message") or "").lower()
     return bool(message) and any(marker in message for marker in _NO_WRITE_FAILURES)
 
@@ -508,13 +515,9 @@ def _native_tools(request: ToolCallRequest) -> dict[str, BaseTool]:
     """Read capabilities from this invocation; never retain another graph's tools."""
     if request.runtime is None:
         raise ValueError("Code Mode requires its owning agent runtime.")
-    from novacode_cli.agents.profiles import active_profile, profile_tool_allowed
-
     available = {}
     for target in request.runtime.tools:
         if target.name in DIRECT_ONLY_TOOLS or (target.metadata or {}).get("nova_mcp_server"):
-            continue
-        if not profile_tool_allowed(active_profile(), target.name, target.metadata):
             continue
         # Most control tools declare Command returns. read_file also declares it
         # for media; ordinary text reads are supported, media falls back to direct.
@@ -1300,11 +1303,6 @@ class CodeModeMiddleware(CodeInterpreterMiddleware):
         updates: dict | None = None,
         call_id: str | None = None,
     ) -> Any:
-        from novacode_cli.agents.profiles import active_profile, profile_tool_allowed
-
-        profile = active_profile()
-        if not profile_tool_allowed(profile, target.name, target.metadata):
-            raise ValueError(f"The selected agent cannot call {target.name}.")
         schema = convert_to_openai_tool(target)["function"]["parameters"]
         arguments = self._repair_dispatch_args(target, arguments, schema, step)
         edited = await self._authorize(request, target.name, arguments)

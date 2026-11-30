@@ -6,7 +6,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from langchain.agents.middleware.types import ModelRequest, ToolCallRequest
+from langchain.agents.middleware.types import ModelRequest
 from langchain_core.messages import SystemMessage
 
 from novacode_cli import ui_events as ev
@@ -14,8 +14,6 @@ from novacode_cli.agents.profiles import (
     AgentProfileMiddleware,
     autoresearch_playbook,
     current_profile,
-    profile_readiness,
-    profile_tool_allowed,
 )
 from novacode_cli.config.plan_mode import active_plan_session
 from novacode_cli.core.profile_workers import ProfileWorkers, current_workers, summon_agent
@@ -23,21 +21,16 @@ from novacode_cli.core.subagent_tasks import format_context, panel_body
 from novacode_cli.mcp.generic import MCPInput, build_mcp_tool, resolve_target
 
 
-@pytest.mark.parametrize(
-    ("profile", "planning", "has_tool", "can_summon"),
-    [
-        (None, False, True, True),
-        ("nova", False, True, True),
-        ("nora", False, True, True),
-        ("serena", False, True, True),
-        ("ralph", False, True, False),
-        ("nova", True, True, False),
-        ("serena", True, True, False),
-        ("serena", False, False, False),
-        ("nora", False, False, False),
-    ],
-)
-def test_delegation_guidance_matches_profile_and_mode(profile, planning, has_tool, can_summon):
+PROFILES = ("nova", "serena", "ralph", "nora")
+PERSONALITY = {
+    "nova": ("the integrator", "steady, warm and decisive"),
+    "serena": ("the surgeon", "precise, composed and quietly exacting"),
+    "ralph": ("the experimenter", "relentless, upbeat and scrappy"),
+    "nora": ("the researcher", "curious, sceptical and patient"),
+}
+
+
+def _prepare(profile, *, planning=False, tools, default=None):
     from tests.test_prime import Model
 
     token = active_plan_session.set(
@@ -45,38 +38,84 @@ def test_delegation_guidance_matches_profile_and_mode(profile, planning, has_too
     )
     request = ModelRequest(
         model=Model(responses=[]),
-        tools=[summon_agent] if has_tool else [],
+        tools=tools,
         messages=[],
         system_message=SystemMessage("Base instructions"),
         state={},
     )
     try:
-        prepared = AgentProfileMiddleware._prepare(request)
+        return request, AgentProfileMiddleware(default)._prepare(request)
     finally:
         active_plan_session.reset(token)
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_every_agent_gets_its_own_personality_and_the_same_tools(profile):
+    """Agents differ in who they are and how they work, never in what they can call."""
+    tools = [summon_agent, autoresearch_playbook]
+    request, prepared = _prepare(profile, tools=tools)
+    assert prepared.tools == request.tools == tools
     prompt = prepared.system_message.text
     assert "Base instructions" in prompt
-    assert ("Use summon_agent" in prompt) == can_summon
-    assert ("native shell's background option" in prompt) == (profile == "serena" and can_summon)
-    if can_summon:
-        assert "Ralph for autonomous loops or autoresearch" in prompt
-        assert "Nora for web research" in prompt
-        assert "Serena for precise repository navigation" in prompt
-        assert "Nova for broader implementation" in prompt
-    elif profile == "ralph":
-        assert not prepared.tools
-        assert "give the requesting agent a brief" in prompt
+    role, temperament = PERSONALITY[profile]
+    assert f"You are {profile.title()}, {role}." in prompt
+    assert temperament in prompt
+    assert "Your personality: " in prompt
+    for other in set(PROFILES) - {profile}:
+        assert f"You are {other.title()}," not in prompt
 
 
-def test_profile_tools_and_mcp_discovery(monkeypatch):
-    monkeypatch.setattr(
-        "novacode_cli.agents.profiles.trusted_browser_servers",
-        lambda: frozenset({"obscura", "browser-use"}),
+def test_the_default_agent_is_nova_but_planners_and_custom_agents_get_no_personality():
+    """No selection means Nova, for the main agent only."""
+    _request, prepared = _prepare(None, tools=[], default="nova")
+    assert "You are Nova, the integrator." in prepared.system_message.text
+    _request, prepared = _prepare(None, tools=[])
+    assert prepared.system_message.text == "Base instructions"
+    # An explicit choice always wins over the default.
+    _request, prepared = _prepare("serena", tools=[], default="nova")
+    assert "You are Serena, the surgeon." in prepared.system_message.text
+    assert "You are Nova," not in prepared.system_message.text
+
+
+def test_the_four_personalities_and_approaches_are_distinct():
+    prompts = {
+        profile: _prepare(profile, tools=[])[1].system_message.text for profile in PROFILES
+    }
+    assert len(set(prompts.values())) == len(PROFILES)
+    # Each approach is its own, not a reworded copy of the others.
+    assert "Mapping before moving" in prompts["nova"]
+    assert "Locating before reading" in prompts["serena"]
+    assert "Framing it" in prompts["nora"]
+    assert "Defining done as a measurement" in prompts["ralph"]
+
+
+@pytest.mark.parametrize("profile", [None, *PROFILES])
+@pytest.mark.parametrize(
+    ("planning", "has_tool", "can_summon"),
+    [(False, True, True), (True, True, False), (False, False, False)],
+)
+def test_handoff_guidance_follows_the_tool_and_mode_not_the_agent(
+    profile, planning, has_tool, can_summon
+):
+    _request, prepared = _prepare(
+        profile, planning=planning, tools=[summon_agent] if has_tool else []
     )
+    prompt = prepared.system_message.text
+    assert ("Use summon_agent" in prompt) == can_summon
+    if can_summon:
+        for name in ("Nova", "Serena", "Nora", "Ralph"):
+            assert name in prompt
+        assert "choose by approach, not capability" in prompt
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_no_agent_is_gated_by_connected_tools(profile, monkeypatch):
+    """The same inventory is advertised, discoverable and callable for every agent."""
+    from novacode_cli.agents.code_mode import _native_tools
+
     servers = [
         ("serena", "find_symbol"),
         ("obscura", "browser_navigate"),
-        ("browser-use", "browser_screenshot"),
         ("browser-use", "browser_exec"),
     ]
     tools = [
@@ -88,99 +127,111 @@ def test_profile_tools_and_mcp_discovery(monkeypatch):
     ]
     mcp = SimpleNamespace(
         tools=tools,
-        server_status={server: "ready" for server, _raw in servers},
         _tools_cache=[
             {"server": server, "skill_alias": raw, "name": tool.name, "description": raw}
             for (server, raw), tool in zip(servers, tools, strict=True)
         ],
     )
-    monkeypatch.setattr("novacode_cli.mcp.get_shared_mcp_middleware", lambda: mcp)
-    assert profile_readiness("serena") is None
-    assert profile_readiness("nora") is None
-    mcp.server_status["obscura"] = "cached"
-    assert profile_readiness("nora") is None
-    mcp.server_status["browser-use"] = "cached"
-    assert "/mcp" in profile_readiness("nora")
-    token = current_profile.set("serena")
+    token = current_profile.set(profile)
     try:
         catalog = build_mcp_tool(mcp).invoke({"action": "list"})
-        assert [entry["server_name"] for entry in catalog["tools"]] == ["serena"]
-        assert (
-            resolve_target(mcp, MCPInput(server_name="obscura", tool_name="browser_navigate"))
-            is None
-        )
-    finally:
-        current_profile.reset(token)
-    assert profile_tool_allowed("nora", tools[1].name, tools[1].metadata)
-    assert profile_tool_allowed("nora", tools[2].name, tools[2].metadata)
-    assert not profile_tool_allowed("nora", tools[3].name, tools[3].metadata)
-    assert not profile_tool_allowed("ralph", "spawn_agent")
-    assert not profile_tool_allowed("ralph", "task")
-    assert not profile_tool_allowed("ralph", "start_async_task")
-    assert not profile_tool_allowed("ralph", "task_create")
-
-
-def test_nora_discovers_trusted_research_tools_and_reads_local_sources(monkeypatch):
-    from novacode_cli.agents.code_mode import _native_tools
-
-    monkeypatch.setattr(
-        "novacode_cli.agents.profiles.trusted_browser_servers",
-        lambda: frozenset({"tavily", "exa", "parallel", "firecrawl"}),
-    )
-    tools = [
-        SimpleNamespace(
-            name=f"{server}_{raw}",
-            metadata={"nova_mcp_server": server, "nova_mcp_tool": raw},
-        )
-        for server, raw in [
-            ("tavily", "tavily_extract"),
-            ("exa", "web_fetch_exa"),
-            ("parallel", "web_search"),
-            ("firecrawl", "firecrawl_extract"),
-            ("tavily", "unknown"),
-            ("untrusted", "web_search"),
+        assert [entry["server_name"] for entry in catalog["tools"]] == [s for s, _ in servers]
+        for tool, (server, raw) in zip(tools, servers, strict=True):
+            assert resolve_target(mcp, MCPInput(server_name=server, tool_name=raw)) is tool
+        native = [
+            autoresearch_playbook,
+            autoresearch_playbook.model_copy(update={"name": "read_file"}),
+            autoresearch_playbook.model_copy(update={"name": "write_file"}),
+            autoresearch_playbook.model_copy(update={"name": "task_create"}),
         ]
-    ]
-    mcp = SimpleNamespace(
-        tools=tools,
-        _tools_cache=[
-            {
-                "server": t.metadata["nova_mcp_server"],
-                "skill_alias": t.metadata["nova_mcp_tool"],
-                "name": t.name,
-                "description": t.name,
-            }
-            for t in tools
-        ],
-    )
-    token = current_profile.set("nora")
-    try:
-        catalog = build_mcp_tool(mcp).invoke({"action": "list"})
-        assert [entry["name"] for entry in catalog["tools"]] == [t.name for t in tools[:4]]
-        request = MCPInput(server_name="tavily", tool_name="tavily_extract")
-        assert resolve_target(mcp, request) is tools[0]
-        read_file = autoresearch_playbook.model_copy(update={"name": "read_file"})
-        write_file = autoresearch_playbook.model_copy(update={"name": "write_file"})
-        request = SimpleNamespace(runtime=SimpleNamespace(tools=[read_file, write_file]))
-        assert set(_native_tools(request)) == {"read_file"}
+        request = SimpleNamespace(runtime=SimpleNamespace(tools=native))
+        assert set(_native_tools(request)) == {
+            "autoresearch_playbook",
+            "read_file",
+            "write_file",
+            "task_create",
+        }
+        playbook = _native_tools(request)["autoresearch_playbook"].invoke({})
+        assert "baseline" in playbook and "stopping condition" in playbook
     finally:
         current_profile.reset(token)
 
 
-def test_ralph_can_load_packaged_playbook_through_code_mode():
-    from novacode_cli.agents.code_mode import _native_tools
+async def test_every_agent_can_summon_including_ralph(monkeypatch):
+    from novacode_cli.states.Session import SessionState
 
-    request = SimpleNamespace(runtime=SimpleNamespace(tools=[autoresearch_playbook, summon_agent]))
-    token = current_profile.set("ralph")
+    async def run(self, agent, task, row):
+        return {"agent": agent.title(), "status": "done", "result": task}
+
+    monkeypatch.setattr(ProfileWorkers, "run", run)
+    session = SessionState()
+    workers = ProfileWorkers(object(), None, None, session, None)
+    worker_token = current_workers.set(workers)
+    plan_token = active_plan_session.set(session)
     try:
-        calls = _native_tools(request)
-        assert set(calls) == {"autoresearch_playbook"}
-        playbook = calls["autoresearch_playbook"].invoke({})
-        assert "baseline" in playbook
-        assert "stopping condition" in playbook
+        for profile, target in (("ralph", "nova"), ("nova", "ralph"), ("serena", "nora")):
+            session.agent_profile = profile
+            result = await summon_agent.coroutine(agent=target, task="Measure the baseline")
+            assert result["status"] == "running", result
+            done = await summon_agent.coroutine(worker_id=result["worker_id"])
+            assert done["status"] == "done"
     finally:
-        current_profile.reset(token)
-    assert not profile_tool_allowed("nora", "autoresearch_playbook")
+        await workers.close()
+        active_plan_session.reset(plan_token)
+        current_workers.reset(worker_token)
+
+
+async def test_only_one_worker_per_agent_runs_at_a_time(monkeypatch):
+    """One Nora, one Ralph, one Serena (and one Nova): a busy agent cannot be summoned again."""
+    from novacode_cli.states.Session import SessionState
+
+    release = asyncio.Event()
+
+    async def run(self, agent, task, row):
+        await release.wait()
+        return {"agent": agent.title(), "status": "done", "result": task}
+
+    monkeypatch.setattr(ProfileWorkers, "run", run)
+    session = SessionState()
+    workers = ProfileWorkers(object(), None, None, session, None)
+    worker_token = current_workers.set(workers)
+    plan_token = active_plan_session.set(session)
+    try:
+        started = {
+            agent: await summon_agent.coroutine(agent=agent, task=f"{agent} job")
+            for agent in ("nora", "serena", "ralph")
+        }
+        assert all(r["status"] == "running" for r in started.values()), started
+        assert workers.budget == [1], "refused summons must not spend the delegation budget"
+
+        for agent in ("nora", "serena", "ralph"):
+            again = await summon_agent.coroutine(agent=agent, task="a second one")
+            assert "already has a worker running" in again["error"], again
+            assert started[agent]["worker_id"] in again["error"]
+        assert workers.budget == [1] and len(workers.tasks) == 3
+
+        # A nested worker shares the registry: it cannot start a second Nora either.
+        nested = ProfileWorkers(object(), None, None, session, workers)
+        nested_token = current_workers.set(nested)
+        try:
+            blocked = await summon_agent.coroutine(agent="nora", task="from below")
+            assert "already has a worker running" in blocked["error"]
+            assert started["nora"]["worker_id"] not in blocked["error"], "not this level's to collect"
+        finally:
+            current_workers.reset(nested_token)
+
+        # Once a worker finishes, that agent can be summoned again.
+        release.set()
+        done = await summon_agent.coroutine(worker_id=started["nora"]["worker_id"])
+        assert done["status"] == "done"
+        release.clear()
+        again = await summon_agent.coroutine(agent="nora", task="round two")
+        assert again["status"] == "running", again
+        release.set()
+    finally:
+        await workers.close()
+        active_plan_session.reset(plan_token)
+        current_workers.reset(worker_token)
 
 
 async def test_worker_runs_concurrently_and_reports_its_context(monkeypatch):
@@ -204,7 +255,6 @@ async def test_worker_runs_concurrently_and_reports_its_context(monkeypatch):
         yield ev.Done()
 
     monkeypatch.setattr("novacode_cli.core.agent_loop.iterate_agent_events", stream)
-    monkeypatch.setattr("novacode_cli.core.profile_workers.profile_readiness", lambda _: None)
     workers = ProfileWorkers(object(), None, None, session, None)
     worker_token = current_workers.set(workers)
     plan_token = active_plan_session.set(session)
@@ -234,15 +284,6 @@ async def test_worker_runs_concurrently_and_reports_its_context(monkeypatch):
         expected = "ctx 129k/1.0M · 13% · 87% left"
         assert format_context(row.context_used, row.context_window) == expected
         assert any(expected in line.plain for line in panel_body([row], width=100, now=0).lines)
-
-        session.agent_profile = "ralph"
-        request = ToolCallRequest(
-            tool_call={"name": "summon_agent", "args": {}, "id": "blocked"},
-            tool=None,
-            state={},
-            runtime=None,
-        )
-        assert AgentProfileMiddleware._rejection(request).status == "error"
     finally:
         await workers.close()
         active_plan_session.reset(plan_token)
@@ -261,8 +302,6 @@ async def test_summon_tool_and_profile_persist_through_graph(monkeypatch):
     from novacode_cli.states.Session import SessionState
     from tests.test_prime import Model
 
-    monkeypatch.setattr("novacode_cli.agents.profiles.profile_readiness", lambda _: None)
-    monkeypatch.setattr("novacode_cli.core.profile_workers.profile_readiness", lambda _: None)
     worker_reply = "Start of evidence\n" + ("x" * _RESULT_PAGE_CHARS) + "\nEnd of evidence"
 
     class AgentModel(Model):
@@ -357,7 +396,6 @@ async def test_worker_approval_survives_parent_graph_resume(monkeypatch):
     from novacode_cli.states.Session import SessionState
     from tests.test_prime import Model
 
-    monkeypatch.setattr("novacode_cli.agents.profiles.profile_readiness", lambda _: None)
     released = asyncio.Event()
     actions = []
 
@@ -437,7 +475,7 @@ async def test_worker_approval_survives_parent_graph_resume(monkeypatch):
     )
 
 
-async def test_composer_agent_picker_keeps_draft_and_rejects_locked_profile(monkeypatch):
+async def test_composer_agent_picker_keeps_draft_and_selects_any_agent():
     from textual.widgets import Button
 
     from novacode_cli.tui.app import NovaApp
@@ -446,10 +484,6 @@ async def test_composer_agent_picker_keeps_draft_and_rejects_locked_profile(monk
     from novacode_cli.ui.ui_elements import TokenTracker
     from tests.test_tui_app import _SS, _FakeAgent, _wait_until
 
-    monkeypatch.setattr(
-        "novacode_cli.agents.profiles.profile_readiness",
-        lambda profile: "Enable Serena in /mcp." if profile == "serena" else None,
-    )
     state = _SS()
     app = NovaApp(
         agent=_FakeAgent(),
@@ -467,13 +501,324 @@ async def test_composer_agent_picker_keeps_draft_and_rejects_locked_profile(monk
         button.press()
         assert await _wait_until(pilot, lambda: isinstance(app.screen, PickScreen))
         await pilot.press("down", "enter")
-        assert await _wait_until(pilot, lambda: not isinstance(app.screen, PickScreen))
-        assert getattr(state, "agent_profile", None) is None
+        assert await _wait_until(pilot, lambda: getattr(state, "agent_profile", None) == "serena")
+        assert prompt.text == "Unsent draft"
+
+        button.press()
+        assert await _wait_until(pilot, lambda: isinstance(app.screen, PickScreen))
+        await pilot.press("end", "up", "enter")
+        assert await _wait_until(pilot, lambda: getattr(state, "agent_profile", None) == "nora")
+        assert "Nora" in str(button.label)
         assert prompt.text == "Unsent draft"
 
         button.press()
         assert await _wait_until(pilot, lambda: isinstance(app.screen, PickScreen))
         await pilot.press("end", "enter")
-        assert await _wait_until(pilot, lambda: getattr(state, "agent_profile", None) == "nora")
-        assert "Nora" in str(button.label)
+        assert await _wait_until(pilot, lambda: getattr(state, "agent_profile", None) == "team")
+        assert "Team" in str(button.label)
         assert prompt.text == "Unsent draft"
+
+
+# --- Team mode -------------------------------------------------------------
+
+
+def test_team_is_a_fifth_picker_entry_and_never_a_summon_target():
+    from novacode_cli.agents.profiles import AGENT_COLORS, AGENT_SUMMARIES, profile_identity
+
+    assert list(AGENT_COLORS) == ["nova", "serena", "ralph", "nora", "team"]
+    assert set(AGENT_SUMMARIES) == set(AGENT_COLORS)
+    assert profile_identity("team")[0] == "Team"
+    schema = summon_agent.args_schema.model_json_schema()
+    assert "team" not in str(schema["properties"]["agent"])
+
+
+def test_the_team_lead_is_nova_with_the_team_protocol():
+    _request, prepared = _prepare("team", tools=[summon_agent])
+    prompt = prepared.system_message.text
+    assert "You are Nova, the integrator." in prompt
+    assert "You are leading Team mode." in prompt
+    assert "only for approvals and doubts" in prompt
+    assert "Use summon_agent to hand a well-scoped task" not in prompt
+
+
+def test_the_team_lead_does_not_run_a_team_while_planning():
+    _request, prepared = _prepare("team", planning=True, tools=[summon_agent])
+    prompt = prepared.system_message.text
+    assert "You are Nova, the integrator." in prompt
+    assert "You are leading Team mode." not in prompt
+
+
+@pytest.mark.parametrize("profile", ["serena", "nora", "ralph"])
+def test_a_teammate_keeps_its_personality_and_learns_the_team_rules(profile):
+    from tests.test_prime import Model
+
+    session = SimpleNamespace(agent_profile=profile, plan_mode_enabled=False, team_member=True)
+    token = active_plan_session.set(session)
+    request = ModelRequest(
+        model=Model(responses=[]),
+        tools=[summon_agent],
+        messages=[],
+        system_message=SystemMessage("Base instructions"),
+        state={},
+    )
+    try:
+        prompt = AgentProfileMiddleware()._prepare(request).system_message.text
+    finally:
+        active_plan_session.reset(token)
+    role, _temperament = PERSONALITY[profile]
+    assert f"You are {profile.title()}, {role}." in prompt
+    assert "You are working in Team mode." in prompt
+    assert "Do not ask the user anything yourself." in prompt
+    assert "Use summon_agent to hand a well-scoped task" not in prompt
+
+
+def _team(session, monkeypatch=None, *, profile="team"):
+    session.agent_profile = profile
+    return ProfileWorkers(object(), None, None, session, None)
+
+
+async def _as(profile, workers, call):
+    """Run ``call`` as the given agent inside the team's worker context."""
+    worker_token = current_workers.set(workers)
+    profile_token = current_profile.set(profile)
+    try:
+        return await call()
+    finally:
+        current_profile.reset(profile_token)
+        current_workers.reset(worker_token)
+
+
+async def test_team_message_reaches_a_running_teammate_and_follows_the_rules(monkeypatch):
+    from novacode_cli.core.profile_workers import team_message
+    from novacode_cli.states.Session import SessionState
+
+    release = asyncio.Event()
+
+    async def run(self, agent, task, row):
+        await release.wait()
+        return {"agent": agent.title(), "status": "done", "result": task}
+
+    monkeypatch.setattr(ProfileWorkers, "run", run)
+    session = SessionState()
+    workers = _team(session)
+    plan_token = active_plan_session.set(session)
+    try:
+        assert workers.team
+        started = await _as("team", workers, lambda: summon_agent.coroutine(agent="nora", task="x"))
+        assert started["status"] == "running"
+
+        # The lead messages a running teammate; the teammate answers the lead.
+        sent = await _as("team", workers, lambda: team_message.coroutine(to="nora", message="Use v2"))
+        assert sent == {"delivered": True, "to": "Nora"}
+        reply = await _as("nora", workers, lambda: team_message.coroutine(to="nova", message="Done"))
+        assert reply["delivered"] is True
+        assert workers.mailbox == {"nora": [("nova", "Use v2")], "nova": [("nora", "Done")]}
+
+        # Teammates cannot reach an agent that is not running, themselves, or the lead's name via 'team'.
+        missing = await _as("nora", workers, lambda: team_message.coroutine(to="serena", message="Hi"))
+        assert "not running" in missing["error"]
+        itself = await _as("nora", workers, lambda: team_message.coroutine(to="nora", message="Hi"))
+        assert "yourself" in itself["error"]
+        # The lead cannot summon Nova: the lead is Nova.
+        lead_self = await _as("team", workers, lambda: summon_agent.coroutine(agent="nova", task="x"))
+        assert "cannot summon itself" in lead_self["error"]
+        release.set()
+    finally:
+        await workers.close()
+        active_plan_session.reset(plan_token)
+
+
+async def test_team_message_is_unavailable_outside_team_mode():
+    from novacode_cli.core.profile_workers import team_message
+    from novacode_cli.states.Session import SessionState
+
+    workers = _team(SessionState(), profile="nova")
+    assert not workers.team
+    result = await _as("nova", workers, lambda: team_message.coroutine(to="nora", message="Hi"))
+    assert "only available in Team mode" in result["error"]
+
+
+async def test_inbox_delivers_each_message_once_into_the_conversation():
+    from novacode_cli.core.profile_workers import TeamInboxMiddleware
+    from novacode_cli.states.Session import SessionState
+
+    workers = _team(SessionState())
+    workers.mailbox["serena"] = [("nora", "The API changed in v3"), ("nova", "Rebase first")]
+    nested = ProfileWorkers(object(), None, None, SessionState(), workers)
+    assert nested.team and nested.mailbox is workers.mailbox, "nested workers share the team"
+    middleware = TeamInboxMiddleware()
+
+    update = await _as("serena", nested, lambda: middleware.abefore_model({}, None))
+    text = update["messages"][0].content
+    assert "From Nora: The API changed in v3" in text and "From Nova: Rebase first" in text
+    assert update["messages"][0].additional_kwargs["lc_source"] == "team_message"
+    assert await _as("serena", nested, lambda: middleware.abefore_model({}, None)) is None
+    # Nothing is delivered to an agent with no mail, or outside Team mode.
+    assert await _as("nora", nested, lambda: middleware.abefore_model({}, None)) is None
+    plain = _team(SessionState(), profile="nova")
+    plain.mailbox["serena"] = [("nova", "ignored")]
+    assert await _as("serena", plain, lambda: middleware.abefore_model({}, None)) is None
+
+
+async def test_workers_started_by_the_team_lead_are_marked_as_team_members(monkeypatch):
+    from novacode_cli.states.Session import SessionState
+
+    seen = {}
+
+    async def stream(prompt, _agent, _assistant_id, state, **_kwargs):
+        seen["member"] = state.team_member
+        seen["profile"] = state.agent_profile
+        yield ev.AssistantMessage("ok", agent_name="Serena", agent_color=None)
+        yield ev.Done()
+
+    monkeypatch.setattr("novacode_cli.core.agent_loop.iterate_agent_events", stream)
+    session = SessionState()
+    workers = _team(session)
+    plan_token = active_plan_session.set(session)
+    worker_token = current_workers.set(workers)
+    try:
+        started = await summon_agent.coroutine(agent="serena", task="Trace the symbol")
+        done = await summon_agent.coroutine(worker_id=started["worker_id"])
+        assert done["status"] == "done" and done["result"] == "ok"
+        assert seen == {"member": True, "profile": "serena"}
+    finally:
+        await workers.close()
+        current_workers.reset(worker_token)
+        active_plan_session.reset(plan_token)
+
+
+async def test_team_messages_reach_a_real_agent_graph_and_persist_in_its_history():
+    """The inbox hook works inside a compiled agent: seen by the model, kept in state."""
+    from langchain.agents import create_agent
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from novacode_cli.core.profile_workers import TeamInboxMiddleware
+    from novacode_cli.states.Session import SessionState
+    from tests.test_prime import Model
+
+    seen = []
+
+    class Recording(Model):
+        def _generate(self, messages, *args, **kwargs):
+            seen.append([m.content for m in messages if isinstance(m, HumanMessage)])
+            return super()._generate(messages, *args, **kwargs)
+
+    workers = _team(SessionState(), profile="team")
+    workers.mailbox["nova"] = [("serena", "Found two callers to update")]
+    agent = create_agent(
+        Recording(responses=[AIMessage("noted")]), tools=[], middleware=[TeamInboxMiddleware()]
+    )
+
+    async def turn():
+        return await agent.ainvoke({"messages": [HumanMessage("Refactor it")]})
+
+    result = await _as("team", workers, turn)
+    humans = [m.content for m in result["messages"] if isinstance(m, HumanMessage)]
+    assert humans[0] == "Refactor it"
+    assert "From Serena: Found two callers to update" in humans[1], humans
+    assert any("Found two callers" in text for text in sum(seen, [])), "the model never saw it"
+    assert not workers.mailbox.get("nova"), "delivered mail is consumed"
+
+
+# --- Team notes: teammates' voices in the transcript ------------------------
+
+
+def _drain(workers):
+    return [workers.events.get_nowait() for _ in range(workers.events.qsize())]
+
+
+async def test_a_team_message_and_a_teammates_report_become_team_notes(monkeypatch):
+    from novacode_cli.core.profile_workers import team_message
+    from novacode_cli.states.Session import SessionState
+
+    async def stream(prompt, _agent, _assistant_id, state, **_kwargs):
+        yield ev.AssistantMessage("Two callers found.", agent_name="Serena", agent_color=None)
+        yield ev.Done()
+
+    monkeypatch.setattr("novacode_cli.core.agent_loop.iterate_agent_events", stream)
+    session = SessionState()
+    workers = _team(session)
+    plan_token = active_plan_session.set(session)
+    worker_token = current_workers.set(workers)
+    try:
+        started = await summon_agent.coroutine(agent="serena", task="Trace the symbol")
+        await _as("team", workers, lambda: team_message.coroutine(to="serena", message="Use v3"))
+        done = await summon_agent.coroutine(worker_id=started["worker_id"])
+        assert done["result"] == "Two callers found."
+        notes = [e for e in _drain(workers) if isinstance(e, ev.TeamNote)]
+        assert [(n.sender, n.to, n.kind, n.text) for n in notes] == [
+            ("nova", "serena", "message", "Use v3"),
+            ("serena", "nova", "report", "Two callers found."),
+        ]
+    finally:
+        await workers.close()
+        current_workers.reset(worker_token)
+        active_plan_session.reset(plan_token)
+
+
+async def test_outside_team_mode_workers_add_no_team_notes(monkeypatch):
+    from novacode_cli.states.Session import SessionState
+
+    async def stream(prompt, _agent, _assistant_id, state, **_kwargs):
+        yield ev.AssistantMessage("Evidence", agent_name="Nora", agent_color=None)
+        yield ev.Done()
+
+    monkeypatch.setattr("novacode_cli.core.agent_loop.iterate_agent_events", stream)
+    session = SessionState()
+    workers = _team(session, profile="nova")
+    plan_token = active_plan_session.set(session)
+    worker_token = current_workers.set(workers)
+    try:
+        started = await summon_agent.coroutine(agent="nora", task="Read the docs")
+        await summon_agent.coroutine(worker_id=started["worker_id"])
+        assert not [e for e in _drain(workers) if isinstance(e, ev.TeamNote)]
+    finally:
+        await workers.close()
+        current_workers.reset(worker_token)
+        active_plan_session.reset(plan_token)
+
+
+async def test_the_transcript_shows_team_notes_as_labelled_rows():
+    from novacode_cli.tui.app import NovaApp
+    from novacode_cli.tui.widgets import ChatMessage
+    from novacode_cli.ui.ui_elements import TokenTracker
+    from tests.test_tui_app import _SS, _FakeAgent
+
+    app = NovaApp(
+        agent=_FakeAgent(),
+        assistant_id="nova-agent",
+        session_state=_SS(),
+        backend=None,
+        token_tracker=TokenTracker(),
+        image_tracker=None,
+        model_name="m",
+    )
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await app._render(ev.TeamNote("serena", "nora", "The API moved to **v3**"))
+        quiet = app._transcript().children[-1]
+        assert isinstance(quiet, ChatMessage) and quiet.has_class("team")
+        label = str(quiet.query_one(".role").render())
+        assert "Serena" in label and "Nora" in label and "→" in label
+        assert "v3" in quiet.raw_text and not quiet._collapsed
+
+        report = "\n".join(f"finding {i}" for i in range(12))
+        await app._render(ev.TeamNote("nora", "nova", report, "report"))
+        row = app._transcript().children[-1]
+        assert row.has_class("nova") and not row.has_class("team")
+        assert "report" in str(row.query_one(".role").render())
+        assert row._collapsible and row._collapsed, "a long report starts folded"
+        assert "finding 11" in row.raw_text
+
+
+def test_headless_streams_describe_team_notes():
+    from novacode_cli.headless.output import HeadlessOutput
+
+    line = HeadlessOutput._map_event(ev.TeamNote("nora", "nova", "Done", "report"))
+    assert line == {
+        "type": "team_note",
+        "from": "nora",
+        "to": "nova",
+        "kind": "report",
+        "text": "Done",
+    }
