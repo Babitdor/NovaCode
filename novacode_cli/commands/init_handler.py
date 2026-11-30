@@ -119,9 +119,22 @@ class InitOrchestrator:
                 token_tracker=self._token_tracker,
             )
 
+            written = self._nova_md_path.exists()
+            # Every /init leaves the behavioral guidelines at the top of NOVA.md,
+            # whatever the exploration wrote (or failed to write).
+            from novacode_cli.init.guidelines import ensure_guidelines
+
+            message = ""
+            try:
+                ensure_guidelines(self._nova_md_path)
+            except OSError as error:
+                message = f"Could not add the behavioral guidelines to NOVA.md: {error}"
             result = InitResult(
-                ok=self._nova_md_path.exists(),
+                ok=written and not message,
                 nova_md_path=self._nova_md_path,
+                message=message
+                or ("" if written else "The exploration did not write NOVA.md; "
+                    "it now holds only the behavioral guidelines."),
             )
             self._renderer.result(result)
             return result

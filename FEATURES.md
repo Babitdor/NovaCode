@@ -518,6 +518,10 @@ restored merely by resuming a conversation.
   treating a remembered path as permission to write there.
 - Keep the main agent's coding instructions packaged with Nova. User memory
   does not replace the baked-in base system prompt.
+- Run `/init` to explore the project and write `.nova/NOVA.md`. Every run puts
+  Nova's behavioral guidelines (think before coding, simplicity first, surgical
+  changes, goal-driven execution) at the top of the file, exactly once, above the
+  project-specific guide; a later `/init` refreshes them in place.
 - Review learning and proposal history through `/learning`, `/evolution` and
   related controls. Generated proposals still follow their approval lifecycle.
 - Judge skill and lesson candidates against the failures they cite before they
