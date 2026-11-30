@@ -459,6 +459,7 @@ DIRECT_ONLY_TOOLS = frozenset(
         "acp_status",
         "handoff_save",  # Owns foreground context; keep on the direct graph tool path.
         "summon_agent",
+        "team_message",  # Team coordination stays a direct call, like summon_agent.
         "prime_checkpoint",
         "prime_check",
         "schedule_wakeup",  # Session-scoped control stays on its owning graph path.

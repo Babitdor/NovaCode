@@ -136,23 +136,34 @@ promise durable reconnect/resume for every worker path.
 
 ### Team mode (composer agent toggle)
 
-**Benefit:** Nova, Serena, Nora and Ralph work on one task together and only come
-to you for approvals and doubts.
+**Benefit:** Nova, Serena, Nora and Ralph work on one task together in the chat,
+each in its own way, and come to you only for approvals and doubts.
 
 - Pick **Team** in the composer's agent toggle. It needs no setting or flag and is
   separate from the experimental teams above.
-- Nova leads. The lead splits the request, starts Serena, Nora and Ralph with
-  `summon_agent` (one worker per agent at a time) and decides disagreements itself.
-- Teammates talk to each other and to the lead with `team_message`. Messages are
-  delivered at the recipient's next step.
-- Each message and each teammate's final report appears in the transcript as a
-  labelled row (for example *Serena → Nora*); rows over eight lines start folded.
-  Headless output carries them as `team_note` events.
-- Teammates route doubts to Nova, who batches them into one question for you.
-  Tool approvals reach you through the normal approval flow.
-- Team mode is in-process and per turn: the team ends when the turn does. While the
-  lead waits for a teammate's result it reads its own messages only at its next step.
-  These rows are not restored when a session is resumed.
+- **The team works in the chat.** Nova's brief to each teammate shows as *Nova → Serena*;
+  each teammate's replies appear live under its own name and colour; messages
+  between agents show as *Serena → Nora*; short status lines say who is waiting,
+  who needs an approval and who stopped. Replies over 40 lines start folded.
+- **Nova leads and keeps the floor.** She splits the work and starts each teammate
+  with `summon_agent` (one worker per agent at a time; only Nova starts teammates).
+  Her turn does not end while a teammate is working: she waits, then answers each
+  message and report as it arrives. Reports reach her on their own.
+- **Talk to a teammate yourself.** While the team works, type `@serena ...`,
+  `@nora ...` or `@ralph ...` to message that teammate directly; it shows as
+  *You → Serena* and outranks the brief. Anything else steers Nova as usual.
+- **Doubts and approvals.** Teammates send doubts to Nova, who batches them into one
+  question. Tool approvals use the normal flow, preceded by a line saying which
+  teammate is asking. `team_message` itself never needs approval.
+- **Robust by default.** A teammate silent for 10 minutes (not counting time spent
+  waiting for your approval) is no longer waited for; Nova finishes with what the
+  team has and says what is missing. A teammate that fails says so in the chat.
+  The team's chat is restored when a session is resumed, after the turn it belongs to.
+- In a sandboxed or restricted session, which cannot start teammates, Nova says the
+  team is unavailable and works alone. Headless output carries the team's chat as
+  `team_note` events.
+- Team mode is in-process and per turn: the team ends when the turn does. A message
+  reaches an agent at its next step, not mid-step.
 
 ## 4. Web Council: decisions through discussion
 

@@ -434,6 +434,11 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
     if not isinstance(project, str):
         project = str(settings.get_workspace_root())
     runtime_session = RuntimeIdentity.from_config(project, config, "").session
+    # Session-scoped approvals belong to the user's session, not to each thread: a
+    # summoned worker inherits its owner's, so "allow for this session" on a
+    # teammate's prompt covers the lead and every other teammate too.
+    approval_session = getattr(session_state, "_approval_session", None) or runtime_session
+    session_state._approval_session_effective = approval_session
     team_host = getattr(agent, "team_coordinator", None)
     if team_host is None:
         from novacode_cli.teams.host import TeamHost
@@ -456,13 +461,13 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
     )
     if assistant_id in {"nova-agent", "nova"}:
         agent_display_name = "Nova"
-    from novacode_cli.agents.profiles import profile_identity, selected_profile
+    from novacode_cli.agents.profiles import selected_profile, speaker_identity
 
     profile = selected_profile(session_state)
     if assistant_id == "ralph":
         profile = "ralph"
     if profile is not None:
-        agent_display_name, agent_colors = profile_identity(profile)
+        agent_display_name, agent_colors = speaker_identity(profile)
 
     # Pre-flight guardrails: refuse before any model call. ContentFilterMiddleware
     # enforces the same rule inside the graph; this path gives both UIs a clean
@@ -741,6 +746,9 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
     parent_workers = current_workers.get()
     workers = ProfileWorkers(agent, backend, assistant_id, session_state, parent_workers)
     workers_token = current_workers.set(workers)
+    if parent_workers is None and workers.team:
+        # Lets the UI hand a mid-turn "@serena ..." to that teammate (deliver_from_user).
+        session_state._team_workers = workers
     from novacode_cli.security.approval_context import current_user_request
 
     owner_request = (
@@ -872,7 +880,7 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
                                 approval_payload = {
                                     **payload,
                                     "requires_owner_approval": True,
-                                    "approval_session": runtime_session,
+                                    "approval_session": approval_session,
                                 }
                                 notice = session_state.add_notification(
                                     level="approval",
@@ -1047,7 +1055,7 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
                                     (
                                         interrupt_obj.id,
                                         "tool",
-                                        {**validated, "approval_session": runtime_session},
+                                        {**validated, "approval_session": approval_session},
                                     )
                                 )
                                 interrupt_occurred = True
@@ -1751,6 +1759,8 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
         if _current_stream_gen is not None:
             await _current_stream_gen.aclose()
         await workers.close()
+        if getattr(session_state, "_team_workers", None) is workers:
+            session_state._team_workers = None
         current_workers.reset(workers_token)
         current_profile.reset(profile_token)
         current_code_approvals.reset(code_approvals_token)

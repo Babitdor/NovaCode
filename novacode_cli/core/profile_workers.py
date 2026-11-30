@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from contextlib import aclosing
 from contextvars import ContextVar
@@ -10,9 +11,9 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from langchain.agents.middleware.types import AgentMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, hook_config
 from langchain.tools import tool
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import Field
 from typing_extensions import Annotated
 
@@ -34,6 +35,9 @@ current_workers: ContextVar[ProfileWorkers | None] = ContextVar(
 _RESULT_PAGE_CHARS = 16000
 _MAX_RESULT_CHARS = 8 * _RESULT_PAGE_CHARS
 _MAX_NOTE_CHARS = 8000  # The transcript row; the lead still collects the whole result.
+#: How long a teammate may show no activity before the lead stops waiting for it.
+TEAM_IDLE_SECONDS = 600.0
+_TEAMMATES = ("serena", "nora", "ralph")
 
 
 @tool
@@ -69,6 +73,7 @@ async def summon_agent(
         if worker is None:
             return {"error": "Unknown worker for this turn."}
         result = await asyncio.shield(worker)
+        workers.reports.pop(worker_id, None)  # Collected here, so the inbox need not deliver it.
         text = result["result"]
         end = result_offset + _RESULT_PAGE_CHARS
         page = {**result, "result": text[result_offset:end]}
@@ -79,6 +84,8 @@ async def summon_agent(
         return {"error": "Provide worker_id to read a result page."}
     if agent is None or not task.strip():
         return {"error": "Choose an agent and provide a task."}
+    if workers.team and workers.depth > 0:
+        return {"error": "In Team mode only Nova starts teammates. Message Nova with team_message."}
     if agent == _team_name(active_profile()):
         return {"error": f"{agent.title()} cannot summon itself. Choose another agent."}
     running = workers.running.get(agent)
@@ -103,10 +110,41 @@ async def summon_agent(
         started_at=time.time(),
     )
     workers.events.put_nowait(row)
+    if workers.team:
+        # The brief is the first thing the team says to each other: show it in the chat.
+        workers.events.put_nowait(ev.TeamNote(_team_name(active_profile()), agent, task.strip()))
     workers.tasks[worker_id] = workers.running[agent] = asyncio.create_task(
         workers.run(agent, task, row), name=f"nova-{agent}-{worker_id}"
     )
     return {"worker_id": worker_id, "agent": agent.title(), "status": "running"}
+
+
+def _asking(event: ev.InterruptRequest) -> str:
+    """One line saying what a teammate needs from the user before its prompt appears."""
+    if event.kind == "tool" and isinstance(event.payload, dict):
+        names = [
+            str(action.get("name"))
+            for action in event.payload.get("action_requests") or []
+            if isinstance(action, dict) and action.get("name")
+        ]
+        return f"Needs your approval: {', '.join(names)}" if names else "Needs your approval."
+    return "Has a question for you." if event.kind == "question" else "Needs your input."
+
+
+def deliver_from_user(session: object, agent: str, text: str) -> bool:
+    """Hand the user's mid-turn @teammate message to that teammate, if it is working.
+
+    Returns False when there is no Team-mode turn or the teammate is not running,
+    so the caller can send the text to the lead instead.
+    """
+    workers = getattr(session, "_team_workers", None)
+    task = workers.running.get(agent) if workers is not None and workers.team else None
+    if task is None or task.done() or agent not in _TEAMMATES or not text.strip():
+        return False
+    workers.mailbox.setdefault(agent, []).append(("you", text.strip()))
+    workers.activity[agent] = time.monotonic()
+    workers.events.put_nowait(ev.TeamNote("you", agent, text.strip()))
+    return True
 
 
 def _team_name(profile: str | None) -> str:
@@ -138,27 +176,94 @@ async def team_message(
     return {"delivered": True, "to": to.title()}
 
 
+def _team_inbox(workers: ProfileWorkers, me: str) -> HumanMessage | None:
+    """Everything waiting for ``me``: teammates' messages and, for the lead, their reports."""
+    lines = [f"From {sender.title()}: {text}" for sender, text in workers.mailbox.pop(me, [])]
+    if me == "nova" and workers.depth == 0:
+        reports = list(workers.reports.values())
+        workers.reports.clear()  # Shared with nested workers: clear in place.
+        lines += [f"Report from {agent.title()} (finished):\n{text}" for agent, text in reports]
+    if not lines:
+        return None
+    return HumanMessage(
+        content="[Team messages]\n" + "\n\n".join(lines),
+        additional_kwargs={"lc_source": "team_message"},
+    )
+
+
 class TeamInboxMiddleware(AgentMiddleware):
-    """Deliver teammates' messages into the conversation before each model step."""
+    """Deliver team mail before each model step, and keep the lead on the floor.
+
+    The lead does not end its turn while teammates are working: when it stops, it
+    waits for the next message or report and answers it. Teammates' work therefore
+    always reaches the lead and the chat instead of being cancelled at turn end.
+    """
 
     async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict | None:
         workers = current_workers.get()
         if workers is None or not workers.team:
             return None
-        pending = workers.mailbox.pop(_team_name(active_profile()), [])
-        if not pending:
-            return None
-        lines = "\n".join(f"From {sender.title()}: {text}" for sender, text in pending)
-        return {
-            "messages": [
-                HumanMessage(
-                    content=f"[Team messages]\n{lines}",
-                    additional_kwargs={"lc_source": "team_message"},
-                )
-            ]
-        }
+        note = _team_inbox(workers, _team_name(active_profile()))
+        return {"messages": [note]} if note is not None else None
 
     def before_model(self, state: AgentState, runtime: Runtime) -> dict | None:
+        return None  # Team mode runs on the asynchronous agent loop only.
+
+    @hook_config(can_jump_to=["model"])
+    async def aafter_model(self, state: AgentState, runtime: Runtime) -> dict | None:
+        workers = current_workers.get()
+        if workers is None or not workers.team or active_profile() != "team":
+            return None  # Only the lead of a Team-mode turn holds the floor.
+        messages = state.get("messages") or []
+        last = messages[-1] if messages else None
+        if not isinstance(last, AIMessage) or last.tool_calls:
+            return None  # Still acting.
+        announced = False
+        while True:
+            note = _team_inbox(workers, "nova")
+            if note is not None:
+                return {"messages": [note], "jump_to": "model"}
+            busy = sorted(
+                agent
+                for agent, task in workers.running.items()
+                if not task.done() and agent not in workers.stalled
+            )
+            if not busy:
+                return None  # Everyone reported, or the rest stalled: the turn may end.
+            now = time.monotonic()
+            idle = [
+                agent
+                for agent in busy
+                if now - workers.activity.get(agent, now) > TEAM_IDLE_SECONDS
+                and (workers.asking.get(agent) is None or workers.asking[agent].done())
+            ]  # Waiting on the user's approval is not idle.
+            if idle:
+                # Never hang the turn on a teammate that went silent: stop waiting for
+                # it, say so, and let the lead decide with what it has.
+                workers.stalled.update(idle)
+                names = ", ".join(agent.title() for agent in idle)
+                minutes = round(TEAM_IDLE_SECONDS / 60)
+                text = f"No activity from {names} for {minutes} min; no longer waiting."
+                workers.events.put_nowait(ev.TeamNote("nova", "team", text, "status"))
+                return {
+                    "messages": [
+                        HumanMessage(
+                            content=f"[Team messages]\n{text} Finish with what the team has, "
+                            "and tell the user what is missing.",
+                            additional_kwargs={"lc_source": "team_message"},
+                        )
+                    ],
+                    "jump_to": "model",
+                }
+            if not announced:
+                names = ", ".join(agent.title() for agent in busy)
+                workers.events.put_nowait(ev.TeamNote("nova", "team", f"Waiting for {names}.", "status"))
+                announced = True
+            pending = [workers.running[agent] for agent in busy]
+            await asyncio.wait(pending, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)
+
+    @hook_config(can_jump_to=["model"])
+    def after_model(self, state: AgentState, runtime: Runtime) -> dict | None:
         return None  # Team mode runs on the asynchronous agent loop only.
 
 
@@ -184,6 +289,13 @@ class ProfileWorkers:
         self.mailbox: dict[str, list[tuple[str, str]]] = (
             parent.mailbox if parent is not None else {}
         )
+        # Finished teammates' reports the lead has not collected yet, by worker ID.
+        # The lead's inbox delivers them, so nothing depends on it calling back.
+        self.reports: dict[str, tuple[str, str]] = parent.reports if parent is not None else {}
+        # Last time each teammate did anything, and teammates the lead stopped waiting for.
+        self.activity: dict[str, float] = parent.activity if parent is not None else {}
+        self.stalled: set[str] = parent.stalled if parent is not None else set()
+        self.asking: dict[str, asyncio.Future] = parent.asking if parent is not None else {}
 
     async def close(self) -> None:
         for task in self.tasks.values():
@@ -229,7 +341,14 @@ class ProfileWorkers:
         prompt: str,
         row: ev.SubagentTask,
     ) -> dict:
+        from langchain_core.runnables.config import var_child_runnable_config
+
         from novacode_cli.core.agent_loop import iterate_agent_events
+
+        # This task was started inside the owner's tool call and inherited its run
+        # context, so the worker's model output streamed into the owner's messages:
+        # teammates' words showed up as the lead's. A worker is its own run.
+        var_child_runnable_config.set(None)
         from novacode_cli.states.Session import SessionState
 
         emit = self.events.put_nowait
@@ -243,6 +362,7 @@ class ProfileWorkers:
         child.team_member = self.team
         # A headless operator's --allowed-tools grant covers the run, workers included.
         child.headless_allowed_tools = getattr(self.session, "headless_allowed_tools", None)
+        child._approval_session = getattr(self.session, "_approval_session_effective", None)
         child.workspace_root = getattr(self.session, "workspace_root", None)
         child.handoff_enabled = getattr(self.session, "handoff_enabled", False)
         child.prime_enabled = getattr(self.session, "prime_enabled", False)
@@ -265,8 +385,13 @@ class ProfileWorkers:
             )
             async with aclosing(stream):
                 async for event in stream:
+                    self.activity[profile] = time.monotonic()
                     if isinstance(event, ev.InterruptRequest):
                         emit(ev.SubagentPreview(row.task_id, "status", "Waiting for your input."))
+                        if self.team:
+                            # Say who is asking before the approval prompt appears.
+                            emit(ev.TeamNote(profile, "team", _asking(event), "status"))
+                        self.asking[profile] = event.future
                         emit(event)
                     elif isinstance(event, (ev.SubagentTask, ev.SubagentPreview, ev.TeamNote)):
                         emit(event)
@@ -301,6 +426,10 @@ class ProfileWorkers:
                             reply_chars += min(len(part), remaining)
                         result_truncated = result_truncated or len(part) > remaining
                         emit(ev.SubagentPreview(row.task_id, "text", event.text[-2000:]))
+                        # Skip replies that are only stray tool markup ("</parameter>").
+                        if self.team and re.sub(r"</?[\w:-]+>", "", event.text).strip():
+                            # In Team mode a teammate speaks in the chat, live, as itself.
+                            emit(ev.TeamNote(profile, "team", event.text[:_MAX_NOTE_CHARS], "speech"))
                     elif isinstance(event, (ev.Error, ev.ContextOverflow, ev.Cancelled)):
                         error = getattr(event, "message", "Cancelled")
                         return False
@@ -308,6 +437,7 @@ class ProfileWorkers:
                         return True
             return False
 
+        self.activity[profile] = time.monotonic()
         try:
             emit(ev.SubagentPreview(row.task_id, "status", f"{profile.title()} is starting."))
             if profile == "ralph":
@@ -363,8 +493,14 @@ class ProfileWorkers:
             "status": status,
             "result": "".join(replies),
         }
-        if self.team and result["result"]:
-            emit(ev.TeamNote(profile, "nova", result["result"][:_MAX_NOTE_CHARS], "report"))
+        if self.team:
+            # Its words are already in the chat; the lead gets the report through its
+            # inbox. A teammate that failed or said nothing must not just vanish.
+            report = result["result"] or f"(no reply; {status}{': ' + error if error else ''})"
+            self.reports[row.task_id] = (profile, report[:_RESULT_PAGE_CHARS])
+            if status != "done" or not result["result"]:
+                detail = f": {error[:300]}" if error else ""
+                emit(ev.TeamNote(profile, "team", f"Stopped ({status}){detail}", "status"))
         if result_truncated:
             result["truncated"] = True
         if error:

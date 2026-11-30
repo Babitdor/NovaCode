@@ -201,8 +201,8 @@ from novacode_cli.tui.screens import (
 # are scrolled far out of view. 200 halves that to ~7 ms while still holding
 # well over a screenful of scrollback (a full-height terminal shows ~40 rows).
 _MAX_TRANSCRIPT_WIDGETS = 200
-#: A teammate's message or report longer than this many lines starts folded.
-_TEAM_NOTE_FOLD_LINES = 8
+#: A teammate's message longer than this many lines starts folded; shorter ones read inline.
+_TEAM_NOTE_FOLD_LINES = 40
 _TRANSCRIPT_LOW_WATER = 150
 _MAX_TRANSCRIPT_CHARS = 2_000_000
 _TRANSCRIPT_CHARS_LOW_WATER = 1_500_000
@@ -2721,13 +2721,13 @@ class NovaApp(App):
         from novacode_cli.config.config import MAIN_AGENT_ID, get_agent_color
 
         aid = self._current_assistant_id or self.assistant_id
-        from novacode_cli.agents.profiles import profile_identity
+        from novacode_cli.agents.profiles import speaker_identity
 
         profile = getattr(self.session_state, "agent_profile", None)
         if aid == "ralph":
-            return profile_identity("ralph")
+            return speaker_identity("ralph")
         if profile is not None:
-            return profile_identity(profile)
+            return speaker_identity(profile)
         name = get_agent_display_name(aid)
         if not aid or aid == MAIN_AGENT_ID:
             return "Nova", None
@@ -6666,6 +6666,15 @@ class NovaApp(App):
                 out = Text("  └  " if n == 0 else "     ", style="dim")
                 out.append(str(line), style="" if lines else "dim")
                 log_widget.write(out)
+        elif kind == "team":
+            await self._show_team_note(
+                ev.TeamNote(
+                    str(entry.get("from") or "nova"),
+                    str(entry.get("to") or "team"),
+                    str(entry.get("text") or ""),
+                    str(entry.get("kind") or "message"),
+                )
+            )
         elif kind == "bgagent":
             ok = entry.get("status") == "done"
             head = Text()
@@ -7953,10 +7962,11 @@ class NovaApp(App):
         return text
 
     async def _show_team_note(self, note: ev.TeamNote) -> None:
-        """Show a teammate's message or report as its own labelled row.
+        """Put Team mode in the chat: each agent speaks under its own name.
 
-        Messages between agents read quietly (dim, no border); a report to the
-        lead looks like an ordinary reply. Long ones start folded to their header.
+        A teammate's own words read as an ordinary chat message from that agent;
+        a brief or message between agents reads quietly as "A → B"; a status
+        (waiting, stopped) is a single dim line. Very long ones start folded.
         """
         from novacode_cli.agents.profiles import AGENT_COLORS
 
@@ -7964,12 +7974,23 @@ class NovaApp(App):
             colour = AGENT_COLORS.get(agent.lower()) or self._palette.accent
             return Text(agent.title(), style=f"bold {colour}")
 
-        label = Text.assemble(name(note.sender), ("  →  ", "dim"), name(note.to))
-        if note.kind == "report":
-            label.append("  report", style="dim")
         body = note.text.strip()
+        # Kept for resume: the agents' own history does not hold the team's chat.
+        self._journal(
+            {"k": "team", "from": note.sender, "to": note.to, "kind": note.kind, "text": body}
+        )
+        if note.kind == "status":
+            # "Serena · Stopped (failed): ..." / "Nova · Waiting for Nora." — one quiet line.
+            await self._mount(Static(Text.assemble(name(note.sender), (f"  ·  {body}", "dim"))))
+            self._scroll_end()
+            return
+        if note.kind in {"speech", "report"}:
+            # A teammate speaking for itself: a chat message under its own name.
+            label = name(note.sender)
+        else:
+            label = Text.assemble(name(note.sender), ("  →  ", "dim"), name(note.to))
         long = body.count("\n") >= _TEAM_NOTE_FOLD_LINES
-        row = ChatMessage(label, "nova" if note.kind == "report" else "team", collapsible=long)
+        row = ChatMessage(label, "team" if note.kind == "message" else "nova", collapsible=long)
         await self._mount(row)
         row.update_body(Markdown(body))
         if long:
@@ -9717,6 +9738,16 @@ class NovaApp(App):
                 exclusive=False,
             )
             return
+
+        mention = re.match(r"\s*@(serena|nora|ralph)\b[\s:,]*(.*)", text, re.IGNORECASE | re.DOTALL)
+        if mention and getattr(self.session_state, "_team_workers", None) is not None:
+            from novacode_cli.core.profile_workers import deliver_from_user
+
+            agent, body = mention[1].lower(), mention[2].strip()
+            # Team mode: talk to a working teammate directly; it reads it at its next step.
+            if body and deliver_from_user(self.session_state, agent, body):
+                return
+            self.notify(f"{agent.title()} is not working right now; Nova will get your message.")
 
         from novacode_cli.bootstrap.steering import SteeringInstruction
 

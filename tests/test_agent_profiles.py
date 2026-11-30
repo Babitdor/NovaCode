@@ -745,10 +745,13 @@ async def test_a_team_message_and_a_teammates_report_become_team_notes(monkeypat
         done = await summon_agent.coroutine(worker_id=started["worker_id"])
         assert done["result"] == "Two callers found."
         notes = [e for e in _drain(workers) if isinstance(e, ev.TeamNote)]
+        # The brief, the lead's message, then Serena speaking for herself in the chat.
         assert [(n.sender, n.to, n.kind, n.text) for n in notes] == [
+            ("nova", "serena", "message", "Trace the symbol"),
             ("nova", "serena", "message", "Use v3"),
-            ("serena", "nova", "report", "Two callers found."),
+            ("serena", "team", "speech", "Two callers found."),
         ]
+        assert workers.reports == {}, "a report the lead collected is not delivered again"
     finally:
         await workers.close()
         current_workers.reset(worker_token)
@@ -801,13 +804,24 @@ async def test_the_transcript_shows_team_notes_as_labelled_rows():
         assert "Serena" in label and "Nora" in label and "→" in label
         assert "v3" in quiet.raw_text and not quiet._collapsed
 
-        report = "\n".join(f"finding {i}" for i in range(12))
-        await app._render(ev.TeamNote("nora", "nova", report, "report"))
+        reply = "\n".join(f"finding {i}" for i in range(12))
+        await app._render(ev.TeamNote("nora", "team", reply, "speech"))
         row = app._transcript().children[-1]
+        label = str(row.query_one(".role").render())
         assert row.has_class("nova") and not row.has_class("team")
-        assert "report" in str(row.query_one(".role").render())
-        assert row._collapsible and row._collapsed, "a long report starts folded"
+        assert label.strip().startswith("Nora") and "→" not in label, "a teammate speaks as itself"
+        assert not row._collapsed, "an ordinary reply reads inline"
         assert "finding 11" in row.raw_text
+
+        essay = "\n".join(f"line {i}" for i in range(60))
+        await app._render(ev.TeamNote("ralph", "team", essay, "speech"))
+        assert app._transcript().children[-1]._collapsed, "a very long one starts folded"
+
+        from textual.widgets import Static
+
+        await app._render(ev.TeamNote("nova", "team", "Waiting for Nora.", "status"))
+        line = app._transcript().children[-1]
+        assert type(line) is Static and "Waiting for Nora." in str(line.render())
 
 
 def test_headless_streams_describe_team_notes():
@@ -879,4 +893,360 @@ async def test_workers_inherit_the_headless_allowed_tools_grant(monkeypatch):
     finally:
         await workers.close()
         current_workers.reset(worker_token)
+        active_plan_session.reset(plan_token)
+
+
+# --- Team mode as a group chat: the lead keeps the floor ------------------------
+
+
+async def test_the_lead_keeps_the_floor_until_teammates_report_in_a_real_graph():
+    """The lead tries to finish while Nora works; it waits, gets her report and answers it."""
+    from langchain.agents import create_agent
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from novacode_cli.core.profile_workers import TeamInboxMiddleware
+    from novacode_cli.states.Session import SessionState
+    from tests.test_prime import Model
+
+    workers = _team(SessionState(), profile="team")
+
+    async def nora():
+        await asyncio.sleep(0.3)
+        workers.reports["w1"] = ("nora", "Textual forwards dirty regions to the top screen.")
+        return {"agent": "Nora", "status": "done", "result": "ok"}
+
+    agent = create_agent(
+        Model(responses=[AIMessage("Nora is checking; over to her."), AIMessage("Confirmed. Done.")]),
+        tools=[],
+        middleware=[TeamInboxMiddleware()],
+    )
+
+    async def turn():
+        workers.running["nora"] = asyncio.create_task(nora())
+        return await agent.ainvoke({"messages": [HumanMessage("Is the fix safe?")]})
+
+    result = await _as("team", workers, turn)
+    contents = [m.content for m in result["messages"]]
+    assert contents[-1] == "Confirmed. Done.", "the lead answered the report, not just stopped"
+    assert any("Report from Nora" in str(c) and "dirty regions" in str(c) for c in contents)
+    notes = [e for e in _drain(workers) if isinstance(e, ev.TeamNote)]
+    assert [(n.sender, n.kind, n.text) for n in notes] == [("nova", "status", "Waiting for Nora.")]
+    assert workers.reports == {}
+
+
+async def test_only_the_lead_holds_the_floor():
+    from langchain_core.messages import AIMessage
+
+    from novacode_cli.core.profile_workers import TeamInboxMiddleware
+    from novacode_cli.states.Session import SessionState
+
+    workers = _team(SessionState(), profile="team")
+    workers.running["nora"] = asyncio.create_task(asyncio.sleep(5))
+    try:
+        state = {"messages": [AIMessage("my part is done")]}
+        hook = TeamInboxMiddleware().aafter_model
+        assert await _as("serena", workers, lambda: hook(state, None)) is None
+        # Outside Team mode the lead's turn ends as usual.
+        plain = _team(SessionState(), profile="nova")
+        plain.running["nora"] = workers.running["nora"]
+        assert await _as("nova", plain, lambda: hook(state, None)) is None
+    finally:
+        workers.running["nora"].cancel()
+
+
+async def test_a_teammate_that_fails_says_so_and_still_reports_to_the_lead(monkeypatch):
+    from novacode_cli.states.Session import SessionState
+
+    async def stream(prompt, _agent, _assistant_id, state, **_kwargs):
+        yield ev.Error("model unavailable")
+
+    monkeypatch.setattr("novacode_cli.core.agent_loop.iterate_agent_events", stream)
+    session = SessionState()
+    workers = _team(session)
+    plan_token = active_plan_session.set(session)
+    try:
+        started = await _as("team", workers, lambda: summon_agent.coroutine(agent="serena", task="Trace it"))
+        await workers.tasks[started["worker_id"]]
+        notes = [e for e in _drain(workers) if isinstance(e, ev.TeamNote)]
+        assert ("serena", "status") in [(n.sender, n.kind) for n in notes]
+        assert any("Stopped (failed): model unavailable" in n.text for n in notes)
+        agent, report = workers.reports[started["worker_id"]]
+        assert agent == "serena" and "no reply; failed: model unavailable" in report
+    finally:
+        await workers.close()
+        active_plan_session.reset(plan_token)
+
+
+async def test_in_team_mode_only_the_lead_starts_teammates():
+    from novacode_cli.states.Session import SessionState
+
+    session = SessionState()
+    lead = _team(session)
+    member = ProfileWorkers(object(), None, None, SessionState(), lead)
+    plan_token = active_plan_session.set(session)
+    try:
+        result = await _as("serena", member, lambda: summon_agent.coroutine(agent="nova", task="x"))
+        assert "only Nova starts teammates" in result["error"]
+        assert lead.budget == [4]
+    finally:
+        active_plan_session.reset(plan_token)
+
+
+def test_the_team_lead_speaks_as_nova_in_the_chat():
+    from novacode_cli.agents.profiles import profile_identity, speaker_identity
+
+    assert speaker_identity("team")[0] == "Nova"
+    assert profile_identity("team")[0] == "Team", "the composer toggle still says Team"
+    assert speaker_identity("serena") == profile_identity("serena")
+
+
+async def test_stray_tool_markup_is_not_shown_as_a_teammate_reply(monkeypatch):
+    """A real run showed a model emitting '</parameter></parameter>' as its whole reply."""
+    from novacode_cli.states.Session import SessionState
+
+    async def stream(prompt, _agent, _assistant_id, state, **_kwargs):
+        yield ev.AssistantMessage("</parameter></parameter>", agent_name="Nora", agent_color=None)
+        yield ev.AssistantMessage("Found it.", agent_name="Nora", agent_color=None)
+        yield ev.Done()
+
+    monkeypatch.setattr("novacode_cli.core.agent_loop.iterate_agent_events", stream)
+    session = SessionState()
+    workers = _team(session)
+    plan_token = active_plan_session.set(session)
+    try:
+        started = await _as("team", workers, lambda: summon_agent.coroutine(agent="nora", task="Look"))
+        await workers.tasks[started["worker_id"]]
+        speech = [e.text for e in _drain(workers) if isinstance(e, ev.TeamNote) and e.kind == "speech"]
+        assert speech == ["Found it."]
+    finally:
+        await workers.close()
+        active_plan_session.reset(plan_token)
+
+
+# --- Team mode: talk to teammates, stalls, approvals, resume -------------------
+
+
+def _forever():
+    return asyncio.create_task(asyncio.sleep(3600))
+
+
+async def test_the_user_can_message_a_working_teammate_mid_turn():
+    from novacode_cli.core.profile_workers import deliver_from_user
+    from novacode_cli.states.Session import SessionState
+
+    session = SessionState()
+    workers = _team(session)
+    session._team_workers = workers
+    workers.running["serena"] = _forever()
+    try:
+        assert deliver_from_user(session, "serena", "  use the v3 API ")
+        assert workers.mailbox["serena"] == [("you", "use the v3 API")]
+        note = _drain(workers)[-1]
+        assert (note.sender, note.to, note.kind, note.text) == ("you", "serena", "message", "use the v3 API")
+        # Not running, not a teammate, empty, or no team: the caller sends it to Nova instead.
+        assert not deliver_from_user(session, "nora", "hi")
+        assert not deliver_from_user(session, "nova", "hi")
+        assert not deliver_from_user(session, "serena", "   ")
+        session._team_workers = None
+        assert not deliver_from_user(session, "serena", "hi")
+    finally:
+        workers.running["serena"].cancel()
+
+
+async def test_the_lead_stops_waiting_for_a_silent_teammate(monkeypatch):
+    from langchain_core.messages import AIMessage
+
+    from novacode_cli.core import profile_workers as pw
+    from novacode_cli.states.Session import SessionState
+
+    monkeypatch.setattr(pw, "TEAM_IDLE_SECONDS", 0.2)
+    workers = _team(SessionState())
+    workers.running["ralph"] = _forever()
+    workers.activity["ralph"] = 0.0  # silent since long ago
+    hook = pw.TeamInboxMiddleware().aafter_model
+    state = {"messages": [AIMessage("waiting on Ralph")]}
+    try:
+        update = await asyncio.wait_for(_as("team", workers, lambda: hook(state, None)), 5)
+        assert update["jump_to"] == "model"
+        assert "No activity from Ralph" in update["messages"][0].content
+        assert "ralph" in workers.stalled
+        assert any("no longer waiting" in n.text for n in _drain(workers) if isinstance(n, ev.TeamNote))
+        # Once stalled it no longer holds the floor: the turn can end.
+        assert await asyncio.wait_for(_as("team", workers, lambda: hook(state, None)), 5) is None
+    finally:
+        workers.running["ralph"].cancel()
+
+
+async def test_a_teammate_waiting_for_approval_is_not_counted_as_silent(monkeypatch):
+    from langchain_core.messages import AIMessage
+
+    from novacode_cli.core import profile_workers as pw
+    from novacode_cli.states.Session import SessionState
+
+    monkeypatch.setattr(pw, "TEAM_IDLE_SECONDS", 0.05)
+    workers = _team(SessionState())
+
+    async def nora():
+        await asyncio.sleep(0.4)
+        workers.reports["w"] = ("nora", "approved and done")
+
+    workers.running["nora"] = asyncio.create_task(nora())
+    workers.activity["nora"] = 0.0
+    workers.asking["nora"] = asyncio.get_running_loop().create_future()  # the user is deciding
+    update = await asyncio.wait_for(
+        _as("team", workers, lambda: pw.TeamInboxMiddleware().aafter_model(
+            {"messages": [AIMessage("waiting")]}, None)), 5
+    )
+    assert "nora" not in workers.stalled
+    assert "approved and done" in update["messages"][0].content
+
+
+async def test_a_teammate_says_who_is_asking_before_an_approval_prompt(monkeypatch):
+    from novacode_cli.states.Session import SessionState
+
+    async def stream(prompt, _agent, _assistant_id, state, **_kwargs):
+        future = asyncio.get_running_loop().create_future()
+        future.set_result({"decisions": [{"type": "approve"}]})
+        yield ev.InterruptRequest(
+            "tool", {"action_requests": [{"name": "write_file", "args": {}}]}, future
+        )
+        yield ev.Done()
+
+    monkeypatch.setattr("novacode_cli.core.agent_loop.iterate_agent_events", stream)
+    session = SessionState()
+    workers = _team(session)
+    plan_token = active_plan_session.set(session)
+    try:
+        started = await _as("team", workers, lambda: summon_agent.coroutine(agent="serena", task="Edit"))
+        await workers.tasks[started["worker_id"]]
+        events = _drain(workers)
+        ask = [e for e in events if isinstance(e, ev.TeamNote) and e.kind == "status"]
+        assert ask and ask[0].sender == "serena" and ask[0].text == "Needs your approval: write_file"
+        kinds = [type(e).__name__ for e in events]
+        assert kinds.index("InterruptRequest") > kinds.index("TeamNote"), "the line comes first"
+    finally:
+        await workers.close()
+        active_plan_session.reset(plan_token)
+
+
+def test_team_mode_without_team_tools_says_so_instead_of_pretending():
+    from novacode_cli.agents.profiles import TEAM_UNAVAILABLE
+
+    _request, prepared = _prepare("team", tools=[])
+    assert TEAM_UNAVAILABLE in prepared.system_message.text
+    _request, planning = _prepare("team", planning=True, tools=[])
+    assert TEAM_UNAVAILABLE not in planning.system_message.text
+
+
+async def test_the_team_chat_survives_a_resume_and_mentions_reach_teammates():
+    from novacode_cli.tui.app import NovaApp
+    from novacode_cli.tui.widgets import ChatMessage
+    from novacode_cli.ui.ui_elements import TokenTracker
+    from tests.test_tui_app import _SS, _FakeAgent
+
+    state = _SS()
+    app = NovaApp(
+        agent=_FakeAgent(), assistant_id="nova-agent", session_state=state, backend=None,
+        token_tracker=TokenTracker(), image_tracker=None, model_name="m",
+    )
+    journal = []
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app._journal = journal.append
+        await app._render(ev.TeamNote("serena", "nora", "Found it at screens.py:6690"))
+        assert journal == [{
+            "k": "team", "from": "serena", "to": "nora", "kind": "message",
+            "text": "Found it at screens.py:6690",
+        }]
+        before = len(app._transcript().children)
+        await app._replay_journal_entry(journal[0])
+        row = app._transcript().children[-1]
+        assert len(app._transcript().children) == before + 1 and isinstance(row, ChatMessage)
+        assert "screens.py:6690" in row.raw_text
+
+        from novacode_cli.states.Session import SessionState
+
+        session = SessionState()
+        workers = _team(session)
+        workers.running["serena"] = _forever()
+        state._team_workers = workers
+        state.steering_instructions = []
+        try:
+            app._add_live_steer("@Serena: check the callers too")
+            assert workers.mailbox["serena"] == [("you", "check the callers too")]
+            assert state.steering_instructions == [], "it went to Serena, not to Nova"
+            app._add_live_steer("@nora are you there?")  # Nora is not working
+            assert [s.instruction for s in state.steering_instructions] == ["@nora are you there?"]
+        finally:
+            workers.running["serena"].cancel()
+
+
+def test_team_tools_stay_direct_when_code_mode_is_on():
+    """Code Mode hid team_message from the direct surface while the guidance said call it directly."""
+    from novacode_cli.agents.code_mode import _native_tools, code_mode_surface
+    from novacode_cli.core.profile_workers import team_message
+
+    surface = {t.name for t in code_mode_surface([summon_agent, team_message, autoresearch_playbook])}
+    assert {"summon_agent", "team_message"} <= surface
+    request = SimpleNamespace(runtime=SimpleNamespace(tools=[summon_agent, team_message]))
+    assert not set(_native_tools(request)), "neither is offered inside eval, matching the guidance"
+
+
+async def test_a_worker_is_its_own_run_so_its_words_never_stream_as_the_lead(monkeypatch):
+    """A real Team run showed teammates' sentences inside Nova's messages.
+
+    The worker task inherited the lead's LangChain run context from the tool call
+    that started it, so its model output joined the lead's message stream.
+    """
+    from langchain_core.runnables.config import var_child_runnable_config
+
+    from novacode_cli.states.Session import SessionState
+
+    seen = {}
+
+    async def stream(prompt, _agent, _assistant_id, state, **_kwargs):
+        seen["config"] = var_child_runnable_config.get()
+        yield ev.Done()
+
+    monkeypatch.setattr("novacode_cli.core.agent_loop.iterate_agent_events", stream)
+    session = SessionState()
+    workers = _team(session)
+    plan_token = active_plan_session.set(session)
+    config_token = var_child_runnable_config.set({"callbacks": ["the lead's stream"]})
+    try:
+        started = await _as("team", workers, lambda: summon_agent.coroutine(agent="nora", task="Look"))
+        await workers.tasks[started["worker_id"]]
+        assert seen["config"] is None
+        assert var_child_runnable_config.get() == {"callbacks": ["the lead's stream"]}, "owner untouched"
+    finally:
+        var_child_runnable_config.reset(config_token)
+        await workers.close()
+        active_plan_session.reset(plan_token)
+
+
+async def test_workers_share_the_owners_session_approvals(monkeypatch):
+    """A real Team run asked for 66 approvals: each teammate kept its own session grants.
+
+    "Allow for this session" is the user's session, so a worker carries its owner's
+    approval session and a grant given on any prompt covers the whole team.
+    """
+    from novacode_cli.states.Session import SessionState
+
+    seen = {}
+
+    async def stream(prompt, _agent, _assistant_id, state, **_kwargs):
+        seen["approval"] = state._approval_session
+        yield ev.Done()
+
+    monkeypatch.setattr("novacode_cli.core.agent_loop.iterate_agent_events", stream)
+    session = SessionState()
+    session._approval_session_effective = "the-users-session"
+    workers = _team(session)
+    plan_token = active_plan_session.set(session)
+    try:
+        started = await _as("team", workers, lambda: summon_agent.coroutine(agent="serena", task="Look"))
+        await workers.tasks[started["worker_id"]]
+        assert seen["approval"] == "the-users-session"
+    finally:
+        await workers.close()
         active_plan_session.reset(plan_token)

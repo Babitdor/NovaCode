@@ -38,6 +38,12 @@ AGENT_COLORS: dict[AgentProfile, str | None] = {
     "nora": "#bd9aff",
     "team": "#7cc4ff",
 }
+#: Team mode in a session that cannot start teammates (a sandbox or a broker).
+TEAM_UNAVAILABLE = (
+    "Team mode is selected, but this session cannot start teammates (it runs in a "
+    "sandbox or a restricted workspace). Do the work yourself as Nova, and say once, "
+    "at the start of your reply, that the team is unavailable here."
+)
 #: One line per agent for the pickers: how it works, since every agent has the same tools.
 AGENT_SUMMARIES: dict[AgentProfile, str] = {
     "nova": "Integrator · maps the whole system, ships one coherent change",
@@ -76,6 +82,11 @@ def profile_identity(profile: AgentProfile) -> tuple[str, str | None]:
     return profile.title(), AGENT_COLORS[profile]
 
 
+def speaker_identity(profile: AgentProfile) -> tuple[str, str | None]:
+    """Who a reply is from: in Team mode the lead speaking is Nova, not "Team"."""
+    return profile_identity("nova" if profile == "team" else profile)
+
+
 class AgentProfileMiddleware(AgentMiddleware):
     """Give each agent its own personality and approach; the tools are the same for all.
 
@@ -102,8 +113,11 @@ class AgentProfileMiddleware(AgentMiddleware):
         if profile == "team":
             # The lead is Nova, with Nova's personality, plus the team protocol.
             sections = [render_template("agent_profile_nova.jinja")]
-            if can_summon:  # Not while planning: no workers are available then.
+            if can_summon:
                 sections.append(render_template("agent_profile_team.jinja"))
+            elif not getattr(active_plan_session.get(), "plan_mode_enabled", False):
+                # A sandboxed or broker session has no team tools: never pretend.
+                sections.append(TEAM_UNAVAILABLE)
         else:
             sections = [render_template(f"agent_profile_{profile}.jinja")] if profile else []
             if member:
