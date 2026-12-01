@@ -88,6 +88,7 @@ dependencies = [
     "pymupdf>=1.24",   # PDF text extraction (read_file on a .pdf)
     "bm25s>=0.2",      # skill retrieval; came in through semble until semble dropped it
     "segno>=1.6",      # NovaConnect pairing QR code in the terminal
+    "cryptography>=42",  # NovaConnect relay: X25519, HKDF-SHA256, ChaCha20-Poly1305
     "graphifyy>=0.4.0",
     "semble>=0.1.8",
     "discord.py>=2.3.0",

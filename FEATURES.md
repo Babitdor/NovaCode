@@ -312,20 +312,26 @@ commands and the combined sharing dashboard were removed.
   local DevHost integration.
 - Follow the companion build/setup flow, Bot ID and sender-authorization setup.
 
-### NovaConnect (phone app, local network)
+### NovaConnect (phone app, from anywhere)
 
-- Run `/remote start mobile [--port N] [--new-code]` to serve this session to
-  the NovaConnect phone app on your local network. It prints a QR code and a
-  pairing link; scan the code in the app, or paste the link. A browser on the
-  phone can also open the link directly.
-- Read the session's conversation live and send Nova messages from the phone.
-- The pairing code is required on every request (bearer token, compared in
-  constant time) and is saved, so a phone stays paired across sessions;
-  `--new-code` revokes every paired phone. `/remote forget mobile` deletes the
-  saved code; a bridge that is running keeps it until `/remote stop`.
-- The connection is plain HTTP on the local network, and Nova auto-approves
-  tool calls while a remote bridge is running, as with the other bridges. Use it
-  on networks you trust.
+- Run `/remote start mobile --relay https://<your-relay>` once to reach this
+  session from the NovaConnect phone app on any Wi-Fi or mobile data network,
+  with no VPN, no port forwarding and nothing listening on this computer. The
+  relay is a free Cloudflare Worker you deploy yourself (NovaConnect
+  `docs/relay.md`); the address is saved, and `NOVACONNECT_RELAY_URL` works too.
+- The QR code is single use and expires in 5 minutes. Both screens show the same
+  six-digit code, and a dialog in the TUI asks before a phone is paired.
+- Messages are end-to-end encrypted (X25519, HKDF-SHA256, ChaCha20-Poly1305,
+  with replay protection); the relay forwards them and stores no conversations.
+  This computer's identity lives in `~/.nova/novaconnect.json`.
+- Tool approvals for turns the phone starts appear on the phone (Approve or
+  Reject) instead of turning on auto-approve.
+- `/remote devices` lists paired phones and whether they are online;
+  `/remote revoke <name|id|all>` cuts one off at once. The connection
+  reconnects by itself, and the phone shows when this computer is offline.
+- `/remote start mobile --local` keeps the local-network mode: a plain HTTP
+  pairing link for a phone on the same Wi-Fi, guarded by a bearer token
+  (`--new-code` replaces it). Use it on networks you trust.
 
 Use `/remote` for setup and connection management. Remote services need their
 own accounts, bot configuration, channel permissions and authorized senders.
@@ -882,7 +888,7 @@ a universal startup benchmark or proof of complete host/network isolation.
 | `/trace setup` | Persistent tracing configuration |
 | `/dream`, `/learning` | Memory maintenance and reviewed learning |
 | `/tasks`, `/cron` | Background work and scheduled tasks |
-| `/remote` | Authorized Telegram, Discord, Rootapp or NovaConnect (phone) setup |
+| `/remote` | Authorized Telegram, Discord, Rootapp or NovaConnect (phone, from anywhere) setup; `/remote devices`, `/remote revoke` |
 
 ## Editorial rules for the landing-page update
 

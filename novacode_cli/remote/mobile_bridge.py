@@ -1,13 +1,19 @@
-"""NovaConnect: the phone app talks to this CLI session over the LAN.
+"""NovaConnect: the phone app talks to this CLI session.
 
-The phone loads ``mobile/index.html`` from ``GET /`` and calls ``POST /mcp``
-with the same JSON-RPC subset NovaDesk serves (``list_tasks``, ``read_task``,
-``send_message``), so one client works against both hosts. This session is
-the single task ``cli``.
+Both transports carry the same JSON-RPC subset NovaDesk serves
+(``list_tasks``, ``read_task``, ``send_message``, ``respond_approval``), so one
+client works against both hosts. This session is the single task ``cli``.
 
-Security: binds the LAN on purpose (that is the feature), so every API call
-must carry the pairing token as a bearer header, compared in constant time.
-The token travels in the pairing link's fragment, never in a query string.
+* Relay (default): no port is opened; ``relay_host.RelayHost`` keeps an
+  outbound, end-to-end encrypted connection to a NovaConnect relay, so the
+  phone works from any network.
+* Local: binds the LAN on purpose, so every call must carry the pairing token
+  as a bearer header, compared in constant time. The token travels in the
+  pairing link's fragment, never in a query string.
+
+Tool approvals for turns the phone started go to the phone: ``read_task``
+lists them and ``respond_approval`` answers them through the same single-use
+broker the chat bridges use.
 """
 
 from __future__ import annotations
@@ -15,8 +21,10 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import re
 import socket
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from aiohttp import web
 
@@ -27,7 +35,11 @@ PAGE = 40  # matches NovaDesk's read_task page
 MAX_ITEMS = 500
 MAX_TEXT = 16_000
 TASK_ID = "cli"
+SENDER = "novaconnect"  # every paired phone acts as one user of this session
 APP_FILE = Path(__file__).with_name("mobile") / "index.html"
+
+if TYPE_CHECKING:
+    from novacode_cli.remote.relay_host import RelayHost
 
 
 def lan_address() -> str:
@@ -41,8 +53,20 @@ def lan_address() -> str:
 
 
 class MobileBridge:
-    def __init__(self, config: BridgeConfig, message_queue: asyncio.Queue, *, port: int, on_status=None):
+    def __init__(
+        self,
+        config: BridgeConfig,
+        message_queue: asyncio.Queue,
+        *,
+        port: int,
+        on_status=None,
+        relay: RelayHost | None = None,
+    ):
         self._config, self._queue, self._port, self._on_status = config, message_queue, port, on_status
+        self.relay = relay
+        if relay is not None:
+            relay.call = self.call
+        self._approvals: dict[str, str] = {}  # broker nonce -> prompt
         self._items: list[dict] = []  # {"id", "role", "text"}; text "" means deleted
         self._next_id = 0
         self._running = False
@@ -55,8 +79,10 @@ class MobileBridge:
     last_error = property(lambda self: self._last_error)
     bot_user = property(lambda self: "NovaConnect")
 
-    @property
-    def pairing_url(self) -> str:
+    def pairing_link(self) -> str:
+        """The link the QR code carries; over the relay, a fresh single-use one."""
+        if self.relay is not None:
+            return self.relay.pairing_link()
         return f"http://{lan_address()}:{self._port}/#token={self._config.token}"
 
     async def wait_for_ready(self, timeout: float = 10) -> bool:
@@ -114,7 +140,7 @@ class MobileBridge:
 
             return remove
 
-        return RemoteMessage(
+        message = RemoteMessage(
             RemotePlatform.MOBILE,
             TASK_ID,
             "Nova",
@@ -124,7 +150,27 @@ class MobileBridge:
             answer_edit_fn=editor("assistant"),
             ask_fn=ask,
             route=route,
+            approval_check=lambda _sender: self._connected,
+            approval_fn=self._show_approval,
         )
+        message.sender_id = SENDER
+        return message
+
+    async def _show_approval(self, prompt: str, nonce: str):
+        """The broker's approval card, until the phone answers it or it expires.
+
+        The prompt is written for chat apps; the card has its own buttons and
+        renders Markdown, so the session label and button hint are dropped.
+        """
+        text = re.sub(r"Label \(JSON\):\n```\n.*?\n```\n", "", prompt, flags=re.S)
+        text = re.sub(r"Details \d+/\d+ \(JSON\):\n```", "```json", text)
+        text = text.replace("Choose Approve or Reject below.\n", "")
+        self._approvals[nonce] = text[:MAX_TEXT]
+
+        async def retract():
+            self._approvals.pop(nonce, None)
+
+        return retract
 
     async def stream_target(self, *, sid="root") -> RemoteMessage | None:
         return self._target({"sid": sid}) if self._connected else None
@@ -148,7 +194,20 @@ class MobileBridge:
                 "state": state,
                 "nextOffset": end if end < len(messages) else None,
                 "messages": page,
+                "approvals": [{"id": nonce, "text": text} for nonce, text in self._approvals.items()],
             }
+        if name == "respond_approval":
+            nonce, approve = args.get("id"), args.get("approve")
+            if nonce not in self._approvals or not isinstance(approve, bool):
+                raise ValueError("That approval is no longer pending.")
+            answer = self._target({})
+            answer.text = f"{'approve' if approve else 'reject'} {nonce}"
+            self._approvals.pop(nonce, None)  # answered once; the broker checks it again
+            try:
+                self._queue.put_nowait(answer)
+            except asyncio.QueueFull:
+                raise ValueError("Nova's queue is full; try again shortly") from None
+            return {"ok": True}
         if name == "send_message":
             text = args.get("text")
             if not isinstance(text, str) or not text.strip():
@@ -159,7 +218,6 @@ class MobileBridge:
             message = self._target({})
             message.text = text
             message.user_name = "Phone"
-            message.sender_id = "novaconnect"
             try:
                 self._queue.put_nowait(message)
             except asyncio.QueueFull:
@@ -167,6 +225,23 @@ class MobileBridge:
                 raise ValueError("Nova's queue is full; try again shortly") from None
             return {"taskId": TASK_ID, "started": True}
         raise ValueError(f"{name} is not available from the CLI")
+
+    async def call(self, call: dict) -> dict:
+        """One JSON-RPC call from an authenticated phone, on either transport."""
+        cid = call.get("id")
+        if call.get("method") == "initialize":
+            result = {"serverInfo": {"name": "novacode-cli"}, "capabilities": {"tools": {}}}
+            return {"jsonrpc": "2.0", "id": cid, "result": result}
+        if call.get("method") != "tools/call" or not isinstance(call.get("params"), dict):
+            return {"jsonrpc": "2.0", "id": cid, "error": {"code": -32601, "message": "unknown method"}}
+        params = call["params"]
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        try:
+            value, error = await self._tool(str(params.get("name", "")), args), False
+        except ValueError as exc:
+            value, error = str(exc), True
+        content = [{"type": "text", "text": json.dumps(value)}]
+        return {"jsonrpc": "2.0", "id": cid, "result": {"content": content, "isError": error}}
 
     async def _rpc(self, request: web.Request) -> web.Response:
         supplied = request.headers.get("Authorization", "").removeprefix("Bearer ")
@@ -178,20 +253,7 @@ class MobileBridge:
                 raise ValueError
         except ValueError:
             return web.json_response({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "not JSON"}}, status=400)
-        cid = call.get("id")
-        if call.get("method") == "initialize":
-            result = {"serverInfo": {"name": "novacode-cli"}, "capabilities": {"tools": {}}}
-            return web.json_response({"jsonrpc": "2.0", "id": cid, "result": result})
-        if call.get("method") != "tools/call" or not isinstance(call.get("params"), dict):
-            return web.json_response({"jsonrpc": "2.0", "id": cid, "error": {"code": -32601, "message": "unknown method"}})
-        params = call["params"]
-        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        try:
-            value, error = await self._tool(str(params.get("name", "")), args), False
-        except ValueError as exc:
-            value, error = str(exc), True
-        content = [{"type": "text", "text": json.dumps(value)}]
-        return web.json_response({"jsonrpc": "2.0", "id": cid, "result": {"content": content, "isError": error}})
+        return web.json_response(await self.call(call))
 
     async def _page(self, _request: web.Request) -> web.Response:
         return web.FileResponse(APP_FILE, headers={"Cache-Control": "no-store"})
@@ -199,6 +261,8 @@ class MobileBridge:
     # -- lifecycle --------------------------------------------------------
 
     async def run(self) -> None:
+        if self.relay is not None:
+            return await self._run_relay()
         try:
             app = web.Application(client_max_size=64_000)
             app.router.add_get("/", self._page)
@@ -212,6 +276,27 @@ class MobileBridge:
         except OSError as exc:
             self._last_error = f"Could not listen on port {self._port}: {exc.strerror or exc}"
         finally:
+            self._ready.set()
+            await self.stop()
+
+    async def _run_relay(self) -> None:
+        relay = self.relay
+        task = asyncio.create_task(relay.run())
+        ready = asyncio.ensure_future(relay.ready.wait())
+        self._connected = True  # the session stays shared while the relay reconnects
+        try:
+            await asyncio.wait({task, ready}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+            if not relay.connected:
+                self._last_error = relay.error or f"Could not reach the relay at {relay.relay}."
+                return
+            self._ready.set()
+            await task
+            self._last_error = relay.error
+        finally:
+            ready.cancel()
+            task.cancel()
+            await asyncio.gather(task, ready, return_exceptions=True)
+            await relay.close()
             self._ready.set()
             await self.stop()
 

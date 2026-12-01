@@ -511,21 +511,30 @@ class RemoteBridgeManager:
         await self.stop_bridge(bridge_id)
         return False, error
 
-    async def start_mobile(self, token: str, port: int) -> tuple[bool, str]:
-        """Serve the NovaConnect phone app on the LAN; returns (ok, pairing URL or error)."""
+    async def start_mobile(self, token: str, port: int, relay=None) -> tuple[bool, str]:
+        """Start NovaConnect; returns (ok, pairing link or error).
+
+        With ``relay`` (a ``RelayHost``) nothing listens here and the phone works
+        from anywhere; without it the app is served on the LAN. Asking again while
+        the same relay bridge runs only makes a fresh pairing link.
+        """
         from novacode_cli.remote.mobile_bridge import MobileBridge
 
         bridge_id = self._make_bridge_id(RemotePlatform.MOBILE, port)
+        running = self._bridges.get(bridge_id, {}).get("bridge")
+        current = getattr(running, "relay", None)
+        if relay is not None and current is not None and current.relay == relay.relay and running.is_connected:
+            return True, running.pairing_link()
         if bridge_id in self._bridges:
             await self.stop_bridge(bridge_id)
         config = BridgeConfig(RemotePlatform.MOBILE, token, str(port))
-        bridge = MobileBridge(config, self._queue, port=port, on_status=self._on_status)
+        bridge = MobileBridge(config, self._queue, port=port, on_status=self._on_status, relay=relay)
         task = asyncio.create_task(bridge.run(), name=f"mobile-bridge-{bridge_id}")
         self._bridges[bridge_id] = {"config": config, "bridge": bridge, "task": task}
         self._running = True
         if await bridge.wait_for_ready():
             self._ensure_watchdog()
-            return True, bridge.pairing_url
+            return True, bridge.pairing_link()
         error = bridge.last_error or "NovaConnect did not start in time."
         await self.stop_bridge(bridge_id)
         return False, error
@@ -890,8 +899,17 @@ class RemoteBridgeManager:
                             from novacode_cli.remote.mobile_bridge import MobileBridge
 
                             previous = entry.get("bridge")
+                            relay = getattr(previous, "relay", None)
+                            if relay is not None:
+                                from novacode_cli.remote.relay_host import RelayHost
+
+                                relay = RelayHost(relay.relay, confirm=relay.confirm)
                             bridge = MobileBridge(
-                                config, self._queue, port=int(config.chat_id), on_status=self._on_status
+                                config,
+                                self._queue,
+                                port=int(config.chat_id),
+                                on_status=self._on_status,
+                                relay=relay,
                             )
                             bridge._items = getattr(previous, "_items", [])
                             bridge._next_id = getattr(previous, "_next_id", 0)

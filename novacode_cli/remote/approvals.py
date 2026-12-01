@@ -41,7 +41,7 @@ def _owner(msg: RemoteMessage) -> Owner | None:
     topic = identifier(thread)
     if (
         not platform
-        or platform not in {"telegram", "discord"}
+        or platform not in {"telegram", "discord", "mobile"}
         or not chat
         or not sender
         or not sender.strip()
@@ -261,7 +261,7 @@ class RemoteApprovalBroker:
     async def handle(self, msg: RemoteMessage) -> bool:
         """Consume approval commands; ordinary conversation keeps its normal route."""
         platform = getattr(msg, "platform", None)
-        if getattr(platform, "value", platform) not in ("telegram", "discord"):
+        if getattr(platform, "value", platform) not in ("telegram", "discord", "mobile"):
             return False
         text = getattr(msg, "text", "") or ""
         match = _COMMAND.match(text.strip()) if isinstance(text, str) else None

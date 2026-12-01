@@ -799,7 +799,8 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
         console.print("  [dim]/remote start discord --token TOKEN --channel ID[/dim]")
         console.print("  [dim]/remote start telegram --token TOKEN --chat ID[/dim]")
         console.print("  [dim]/remote setup rootapp  |  /remote start rootapp --token DEV_TOKEN --bot-id BOT_ID --channel ID --user-id USER_ID[/dim]")
-        console.print("  [dim]/remote start mobile [--port N] [--new-code]   (NovaConnect phone app)[/dim]")
+        console.print("  [dim]/remote start mobile [--relay URL | --local] [--new-code]   (NovaConnect phone app)[/dim]")
+        console.print("  [dim]/remote devices · /remote revoke <name|id|all>   (NovaConnect phones)[/dim]")
         console.print("  [dim]/remote allow-user telegram USER_ID  |  /remote deny-user telegram USER_ID[/dim]")
         console.print("  [dim]/remote test  |  /remote stop  |  /remote forget[/dim]")
 
