@@ -13342,8 +13342,8 @@ class NovaApp(App):
 
     @work(exclusive=True, group="agent-picker")
     async def _choose_agent_profile(self) -> None:
-        from novacode_cli.agents.profiles import AGENT_COLORS, AGENT_SUMMARIES
-        from novacode_cli.tui.screens import PickScreen
+        from novacode_cli._version import __version__
+        from novacode_cli.tui.agent_select import ORDER, AgentSelectScreen
 
         pane = getattr(self, "_active_pane", None)
         if pane is not None and pane.kind == "child":
@@ -13353,26 +13353,15 @@ class NovaApp(App):
         if self._turn_running() or getattr(self, "_profile_ralph_session", None) is session:
             self.notify("Wait for the active agent to finish before switching.")
             return
-        profiles = tuple(AGENT_COLORS)
-        selected = await self.push_screen_wait(
-            PickScreen(
-                "Choose agent",
-                [
-                    Text(
-                        f"{p.title()} · {AGENT_SUMMARIES[p].split(' · ', 1)[1]}",
-                        style=AGENT_COLORS[p] or self._palette.accent,
-                    )
-                    for p in profiles
-                ],
-                "Every agent has the same tools; each works in its own way.",
-            )
+        current = getattr(session, "agent_profile", None) or "nova"
+        profile = await self.push_screen_wait(
+            AgentSelectScreen(current, version=f"v{__version__}")
         )
-        if selected is None or selected < 0 or self.session_state is not session:
+        if profile not in ORDER or self.session_state is not session:
             return
         if self._turn_running() or getattr(self, "_profile_ralph_session", None) is session:
             self.notify("Wait for the active agent to finish before switching.")
             return
-        profile = profiles[selected]
         session.browser_mode_enabled = False
         session.serena_mode_enabled = False
         session.agent_profile = profile

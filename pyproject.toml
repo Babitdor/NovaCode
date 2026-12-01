@@ -204,7 +204,7 @@ llama-cpp-python = { index = "llama-cpp-cpu" }
 "*" = ["*.jinja", "langgraph.json"]
 "novacode_cli.prompts" = ["ponytail/LICENSE", "ponytail/UPSTREAM.json", "ponytail/hooks/*.js", "ponytail/skills/*/*.md"]
 "novacode_cli.agents.default_subagents" = ["builtin/*.md"]
-novacode_cli = ["assets/Nova.png", "assets/nova-avatar.png", "assets/nova-avatar-hq.png"]
+novacode_cli = ["assets/Nova.png", "assets/nova-avatar.png", "assets/nova-avatar-hq.png", "assets/crew/*.jpg"]
 "novacode_cli.context" = ["licenses/*.txt"]
 "novacode_cli.remote" = ["rootapp_bot/*.cjs", "rootapp_bot/*.json", "mobile/index.html"]
 "novacode_cli.tui" = ["*.tcss"]

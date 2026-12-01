@@ -481,7 +481,7 @@ async def test_composer_agent_picker_keeps_draft_and_selects_any_agent():
     from textual.widgets import Button
 
     from novacode_cli.tui.app import NovaApp
-    from novacode_cli.tui.screens import PickScreen
+    from novacode_cli.tui.agent_select import AgentSelectScreen
     from novacode_cli.tui.widgets import PromptInput
     from novacode_cli.ui.ui_elements import TokenTracker
     from tests.test_tui_app import _SS, _FakeAgent, _wait_until
@@ -501,20 +501,20 @@ async def test_composer_agent_picker_keeps_draft_and_selects_any_agent():
         prompt.text = "Unsent draft"
         button = app.query_one("#agent-toggle", Button)
         button.press()
-        assert await _wait_until(pilot, lambda: isinstance(app.screen, PickScreen))
-        await pilot.press("down", "enter")
+        assert await _wait_until(pilot, lambda: isinstance(app.screen, AgentSelectScreen))
+        await pilot.press("right", "enter")
         assert await _wait_until(pilot, lambda: getattr(state, "agent_profile", None) == "serena")
         assert prompt.text == "Unsent draft"
 
         button.press()
-        assert await _wait_until(pilot, lambda: isinstance(app.screen, PickScreen))
-        await pilot.press("end", "up", "enter")
+        assert await _wait_until(pilot, lambda: isinstance(app.screen, AgentSelectScreen))
+        await pilot.press("end", "left", "enter")
         assert await _wait_until(pilot, lambda: getattr(state, "agent_profile", None) == "bambi")
         assert "Bambi" in str(button.label)
         assert prompt.text == "Unsent draft"
 
         button.press()
-        assert await _wait_until(pilot, lambda: isinstance(app.screen, PickScreen))
+        assert await _wait_until(pilot, lambda: isinstance(app.screen, AgentSelectScreen))
         await pilot.press("end", "enter")
         assert await _wait_until(pilot, lambda: getattr(state, "agent_profile", None) == "team")
         assert "Team" in str(button.label)
