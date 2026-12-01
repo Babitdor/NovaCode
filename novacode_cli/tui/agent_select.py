@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from rich.text import Text
 from textual.binding import Binding
@@ -32,7 +32,8 @@ CREW = Path(__file__).resolve().parent.parent / "assets" / "crew"
 ORDER: tuple[str, ...] = ("nova", "serena", "ralph", "nora", "bambi", "team")
 COLUMNS = 3
 
-GREEN, AMBER, DIM, TEXT = "#39e58c", "#f5b740", "#4d6b62", "#cfe8dc"
+# Fallbacks when no Textual theme is available (tokyo-night neon).
+_GREEN, _AMBER, _DIM, _TEXT = "#39e58c", "#f5b740", "#4d6b62", "#cfe8dc"
 
 #: What each agent says about itself (the crew section of the landing page).
 QUOTES = {
@@ -45,6 +46,44 @@ QUOTES = {
 }
 
 
+def _theme_colors(screen: ModalScreen[Any] | None) -> dict[str, str]:
+    """Resolve the select screen's accent palette from the active Textual theme."""
+    colors = {
+        "green": _GREEN,
+        "amber": _AMBER,
+        "dim": _DIM,
+        "text": _TEXT,
+        "bg": "#070d0c",
+        "surface": "#0b1513",
+        "raised": "#0d1d18",
+    }
+    try:
+        app = screen.app if screen is not None else None
+        theme = app.get_theme(app.theme) if app else None
+    except Exception:  # noqa: BLE001 - a missing theme must not break the screen
+        theme = None
+    if theme is None:
+        return colors
+    from novacode_cli.tui.palette import cached_palette
+
+    pal = cached_palette(theme)
+    bg = getattr(theme, "background", None) or colors["bg"]
+    surface = getattr(theme, "surface", None) or getattr(theme, "panel", None) or colors["surface"]
+    boost = getattr(theme, "boost", None) or surface
+    colors.update({
+        "green": pal.success,
+        "amber": pal.warning,
+        "dim": pal.muted,
+        "text": pal.text,
+        "bg": bg,
+        "surface": surface,
+        "raised": boost,
+        "primary": pal.primary,
+        "accent": pal.accent,
+    })
+    return colors
+
+
 def role(profile: str) -> str:
     """The agent's discipline, as the pickers have always named it."""
     return "Nova + crew" if profile == "team" else AGENT_SUMMARIES[profile].split(" · ", 1)[0]
@@ -55,19 +94,22 @@ def line(text: str, style: str) -> Text:
     return Text(text, style=style, no_wrap=True, overflow="ellipsis")
 
 
-def name_color(profile: str) -> str:
-    return AGENT_COLORS.get(profile) or GREEN
+def name_color(profile: str, *, fallback: str = _GREEN) -> str:
+    """The agent's identity colour, falling back to the theme accent."""
+    return AGENT_COLORS.get(profile) or fallback
 
 
-def status_chip(active: bool) -> Text:
+def status_chip(*, active: bool, green: str = _GREEN, amber: str = _AMBER) -> Text:
+    """ACTIVE/AVAILABLE chip in the theme's success or warning colour."""
     return Text.assemble(
-        ("■ ", GREEN if active else AMBER),
-        ("ACTIVE" if active else "AVAILABLE", f"bold {GREEN if active else AMBER}"),
+        ("■ ", green if active else amber),
+        ("ACTIVE" if active else "AVAILABLE", f"bold {green if active else amber}"),
     )
 
 
 @cache
-def _portrait(profile: str) -> Any:  # noqa: ANN401 -- a PIL image, imported lazily.
+def _portrait(profile: str) -> Any:  # noqa: ANN401 - PIL image imported lazily
+    """Load and cache a crew portrait as RGB."""
     from PIL import Image
 
     with Image.open(CREW / f"{profile}.jpg") as image:
@@ -131,7 +173,7 @@ class Portrait(Widget):
     Portrait > * { width: 100%; height: 100%; }
     """
 
-    def __init__(self, profile: str, **kwargs: Any) -> None:  # noqa: ANN401
+    def __init__(self, profile: str, **kwargs: Any) -> None:
         """Show ``profile``'s portrait."""
         super().__init__(**kwargs)
         self.profile = profile
@@ -148,7 +190,8 @@ class Portrait(Widget):
 
     def _draw(self) -> None:
         columns, rows = self.size.width, self.size.height
-        if columns < 2 or rows < 2 or self._shown == (self.profile, columns, rows):
+        min_size = 2
+        if columns < min_size or rows < min_size or self._shown == (self.profile, columns, rows):
             return
         self._shown = (self.profile, columns, rows)
         image_type = graphics_image()
@@ -180,15 +223,23 @@ class AgentCard(Vertical):
 
     def compose(self) -> ComposeResult:
         """[0N] over a portrait beside the agent's details."""
-        yield Static(Text(f"[{self.index + 1:02}]", style=DIM), classes="card-number")
+        c = _theme_colors(self.screen if self.is_attached else None)
+        yield Static(Text(f"[{self.index + 1:02}]", style=c["dim"]), classes="card-number")
         yield Portrait(self.profile, classes="card-portrait")
         yield Static(self._title(selected=False), classes="card-name")
 
+    def _colors(self) -> dict[str, str]:
+        return _theme_colors(self.screen if self.is_attached else None)
+
     def _title(self, *, selected: bool) -> Text:
         """``> NOVA  // Integrator  ■`` under the portrait."""
-        title = line(("> " if selected else "") + self.profile.upper(), f"bold {name_color(self.profile)}")
-        title.append(f"  // {role(self.profile)}  ", style=AMBER)
-        title.append("■", style=GREEN if self.active else AMBER)
+        c = self._colors()
+        title = line(
+            ("> " if selected else "") + self.profile.upper(),
+            f"bold {name_color(self.profile, fallback=c['green'])}",
+        )
+        title.append(f"  // {role(self.profile)}  ", style=c["amber"])
+        title.append("■", style=c["green"] if self.active else c["amber"])
         return title
 
     def mark(self, *, selected: bool) -> None:
@@ -210,44 +261,44 @@ class AgentCard(Vertical):
 class AgentSelectScreen(ModalScreen[str | None]):
     """Choose the speaking agent, character-select style. Returns the profile or None."""
 
-    DEFAULT_CSS = f"""
-    AgentSelectScreen {{ align: center middle; background: #000000 60%; }}
-    AgentSelectScreen #select-frame {{
+    DEFAULT_CSS = """
+    AgentSelectScreen { align: center middle; background: $background 60%; }
+    AgentSelectScreen #select-frame {
         width: 96%; max-width: 168; height: 94%; max-height: 46;
-        background: #070d0c; border: round {DIM}; padding: 0 1;
-    }}
-    AgentSelectScreen #select-topbar {{ height: 1; color: {TEXT}; }}
-    AgentSelectScreen #select-title {{
-        height: 3; padding: 1 0 0 0; border-bottom: solid {GREEN} 60%;
-    }}
-    AgentSelectScreen #select-main {{ height: 1fr; margin-top: 1; }}
-    AgentSelectScreen #agent-grid {{
-        grid-size: {COLUMNS} 2; grid-gutter: 1 1; width: 1fr; height: 1fr;
-    }}
-    AgentSelectScreen .agent-card {{
-        border: round {DIM}; background: #0b1513; padding: 0 1; height: 100%;
-    }}
-    AgentSelectScreen .agent-card:hover {{ border: round {GREEN} 50%; }}
-    AgentSelectScreen .agent-card.selected {{ border: double {GREEN}; background: #0d1d18; }}
-    AgentSelectScreen .card-number {{ height: 1; }}
-    AgentSelectScreen .card-portrait {{ width: 100%; height: 1fr; min-height: 4; }}
-    AgentSelectScreen .card-name {{
+        background: $background; border: round $border; padding: 0 1;
+    }
+    AgentSelectScreen #select-topbar { height: 1; color: $foreground; }
+    AgentSelectScreen #select-title {
+        height: 3; padding: 1 0 0 0; border-bottom: solid $success 60%;
+    }
+    AgentSelectScreen #select-main { height: 1fr; margin-top: 1; }
+    AgentSelectScreen #agent-grid {
+        grid-size: 3 2; grid-gutter: 1 1; width: 1fr; height: 1fr;
+    }
+    AgentSelectScreen .agent-card {
+        border: round $border; background: $surface; padding: 0 1; height: 100%;
+    }
+    AgentSelectScreen .agent-card:hover { border: round $success 50%; }
+    AgentSelectScreen .agent-card.selected { border: double $success; background: $boost; }
+    AgentSelectScreen .card-number { height: 1; }
+    AgentSelectScreen .card-portrait { width: 100%; height: 1fr; min-height: 4; }
+    AgentSelectScreen .card-name {
         height: 1; text-wrap: nowrap; text-overflow: ellipsis; text-align: center;
-    }}
-    AgentSelectScreen #select-details {{
-        width: 44; margin-left: 1; border: round {AMBER}; background: #0b1513; padding: 0 1;
-    }}
-    AgentSelectScreen #details-heading {{ height: 2; color: {AMBER}; }}
-    AgentSelectScreen #details-portrait {{ width: 100%; height: 1fr; min-height: 10; }}
-    AgentSelectScreen #details-identity {{ height: auto; margin-top: 1; }}
-    AgentSelectScreen #details-about {{ height: auto; margin-top: 1; color: {TEXT}; }}
-    AgentSelectScreen #select-footer {{
-        height: 2; border-top: solid {GREEN} 40%; color: {TEXT};
-    }}
-    AgentSelectScreen.narrow #select-details {{ display: none; }}
-    AgentSelectScreen.tiny .card-portrait {{ display: none; }}
+    }
+    AgentSelectScreen #select-details {
+        width: 44; margin-left: 1; border: round $warning; background: $surface; padding: 0 1;
+    }
+    AgentSelectScreen #details-heading { height: 2; color: $warning; }
+    AgentSelectScreen #details-portrait { width: 100%; height: 1fr; min-height: 10; }
+    AgentSelectScreen #details-identity { height: auto; margin-top: 1; }
+    AgentSelectScreen #details-about { height: auto; margin-top: 1; color: $foreground; }
+    AgentSelectScreen #select-footer {
+        height: 2; border-top: solid $success 40%; color: $foreground;
+    }
+    AgentSelectScreen.narrow #select-details { display: none; }
+    AgentSelectScreen.tiny .card-portrait { display: none; }
     """
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("left", "move(-1)", "Left", show=False),
         Binding("right", "move(1)", "Right", show=False),
         Binding("up", f"move(-{COLUMNS})", "Up", show=False),
@@ -265,38 +316,49 @@ class AgentSelectScreen(ModalScreen[str | None]):
         self.selected = ORDER.index(self.current)
         self.version = version
 
+    def _colors(self) -> dict[str, str]:
+        return _theme_colors(self)
+
     def compose(self) -> ComposeResult:
         """Console header, the grid and the details panel, the key legend."""
+        c = self._colors()
         with Vertical(id="select-frame"):
             top = Text()
             top.append("● ", style="#ff5f57")
             top.append("● ", style="#febc2e")
             top.append("●  ", style="#28c840")
-            top.append(f"NOVA CONSOLE {self.version}".rstrip(), style=TEXT)
-            top.append(f"   // AGENT ROSTER [ {len(ORDER)} ]", style=DIM)
+            top.append(f"NOVA CONSOLE {self.version}".rstrip(), style=c["text"])
+            top.append(f"   // AGENT ROSTER [ {len(ORDER)} ]", style=c["dim"])
             yield Static(top, id="select-topbar")
-            title = Text("> AGENT SELECT", style=f"bold {GREEN}")
-            title.append("  │  ", style=DIM)
-            title.append("Use arrow keys to choose an agent", style=TEXT)
-            title.append("   ////", style=f"bold {GREEN}")
+            title = Text("> AGENT SELECT", style=f"bold {c['green']}")
+            title.append("  │  ", style=c["dim"])
+            title.append("Use arrow keys to choose an agent", style=c["text"])
+            title.append("   ////", style=f"bold {c['green']}")
             yield Static(title, id="select-title")
             with Horizontal(id="select-main"):
                 with Grid(id="agent-grid"):
                     for index, profile in enumerate(ORDER):
                         yield AgentCard(index, profile, active=profile == self.current)
                 with Vertical(id="select-details"):
-                    yield Static(Text("// AGENT DETAILS", style=f"bold {AMBER}"), id="details-heading")
+                    yield Static(
+                        Text("// AGENT DETAILS", style=f"bold {c['amber']}"),
+                        id="details-heading",
+                    )
                     yield Portrait(self.current, id="details-portrait")
                     yield Static(id="details-identity")
                     yield Static(id="details-about")
             legend = Text()
-            for key, label in (("[↑↓←→]", " Navigate   "), ("[Enter]", " Select   "), ("[Esc]", " Back")):
-                legend.append(key, style=f"bold {GREEN}")
-                legend.append(label, style=TEXT)
-            legend.append(f"     ║  {len(ORDER)} AGENTS  │  ACTIVE: ", style=DIM)
-            legend.append(self.current.upper(), style=f"bold {GREEN}")
-            legend.append("  │  SYSTEM: ", style=DIM)
-            legend.append("READY", style=f"bold {GREEN}")
+            for key, label in (
+                ("[↑↓←→]", " Navigate   "),
+                ("[Enter]", " Select   "),
+                ("[Esc]", " Back"),
+            ):
+                legend.append(key, style=f"bold {c['green']}")
+                legend.append(label, style=c["text"])
+            legend.append(f"     ║  {len(ORDER)} AGENTS  │  ACTIVE: ", style=c["dim"])
+            legend.append(self.current.upper(), style=f"bold {c['green']}")
+            legend.append("  │  SYSTEM: ", style=c["dim"])
+            legend.append("READY", style=f"bold {c['green']}")
             yield Static(legend, id="select-footer")
 
     def on_mount(self) -> None:
@@ -305,23 +367,27 @@ class AgentSelectScreen(ModalScreen[str | None]):
 
     def on_resize(self, event: events.Resize) -> None:
         """Drop the details panel, then the portraits, as the terminal narrows."""
-        self.set_class(event.size.width < 120, "narrow")
-        self.set_class(event.size.width < 80 or event.size.height < 30, "tiny")
+        narrow, tiny_w, tiny_h = 120, 80, 30
+        self.set_class(event.size.width < narrow, "narrow")
+        self.set_class(event.size.width < tiny_w or event.size.height < tiny_h, "tiny")
 
     def select(self, index: int) -> None:
         """Highlight card ``index`` and describe it in the details panel."""
+        c = self._colors()
         self.selected = index % len(ORDER)
         profile = ORDER[self.selected]
         for card in self.query(AgentCard):
             card.mark(selected=card.index == self.selected)
         name = "TEAM" if profile == "team" else profile.upper()
-        identity = Text(name, style=f"bold {name_color(profile)}")
-        identity.append(f"  // {role(profile)}\n", style=AMBER)
-        identity.append_text(status_chip(profile == self.current))
+        identity = Text(name, style=f"bold {name_color(profile, fallback=c['green'])}")
+        identity.append(f"  // {role(profile)}\n", style=c["amber"])
+        identity.append_text(
+            status_chip(active=profile == self.current, green=c["green"], amber=c["amber"])
+        )
         self.query_one("#details-identity", Static).update(identity)
         summary = AGENT_SUMMARIES[profile].split(" · ", 1)[1]
-        about = Text(summary[:1].upper() + summary[1:] + ".\n\n", style=TEXT)
-        about.append(f"“{QUOTES[profile]}”", style=f"italic {AMBER}")
+        about = Text(summary[:1].upper() + summary[1:] + ".\n\n", style=c["text"])
+        about.append(f"“{QUOTES[profile]}”", style=f"italic {c['amber']}")
         self.query_one("#details-about", Static).update(about)
         self.query_one("#details-portrait", Portrait).show(profile)
 
