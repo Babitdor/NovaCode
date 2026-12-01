@@ -258,6 +258,10 @@ class DualModeStore:
 # ═══════════════════════════════════════════════════════════════════════════
 
 _store: "DualModeStore | None" = None
+# The store is first built from whichever thread asks first (the UI loop hands
+# the build to a worker thread so its imports and SQLite setup never freeze the
+# screen); build it once.
+_store_lock = threading.Lock()
 
 # Path to the shared SQLite database.
 _STORE_DB_PATH = HOME_DIR / "store.db"
@@ -314,7 +318,9 @@ def get_durable_store() -> "DualModeStore":
     """
     global _store
     if _store is None:
-        _store = _build_store()
+        with _store_lock:
+            if _store is None:
+                _store = _build_store()
     return _store
 
 

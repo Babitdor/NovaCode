@@ -300,8 +300,13 @@ def looks_like_summarization_output(text: str) -> bool:
 
 
 def _could_be_session_intent_heading(text: str) -> bool:
-    """Hold a short heading prefix so internal summaries never flash in the UI."""
-    first_line = text.splitlines()[0] if text else ""
+    """Hold a short heading prefix so internal summaries never flash in the UI.
+
+    Judged on the first non-blank line: a reply that opens with a blank line
+    (models often send a leading newline) was held for its whole length, so
+    nothing streamed and the answer appeared all at once at the end.
+    """
+    first_line = next((line for line in text.splitlines() if line.strip()), "")
     candidate = first_line.lstrip().lstrip("#*_ \t").strip().lower()
     return not candidate or "session intent".startswith(candidate)
 

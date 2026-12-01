@@ -109,6 +109,42 @@ class CachedMarkdown(Markdown):
         return iter(self._cache_segments)
 
 
+#: Below this a reply renders on the UI thread in well under a frame; above it,
+#: parsing, highlighting and wrapping (0.9 s for a 44 KB answer with code
+#: blocks) would freeze the screen at the moment the reply finishes.
+PRERENDER_CHARS = 4000
+
+
+async def prerender_markdown(markdown: CachedMarkdown, widget: Any) -> bool:  # noqa: ANN401
+    """Fill a long reply's render cache in a worker thread, at *widget*'s width.
+
+    Uses the exact options Textual renders a Static's Rich content with
+    (``RichVisual``: ``app.console_options.update_width(width)``, no
+    highlighting), so the following height measurement and paint on the UI
+    thread hit :class:`CachedMarkdown`'s cache instead of rendering. Returns
+    whether it pre-rendered; a short reply or an unsized widget is left to the
+    normal path.
+    """
+    if len(markdown.markup) < PRERENDER_CHARS:
+        return False
+    width = widget.content_size.width
+    if not width:
+        return False
+    app = widget.app
+    console = app.console
+    options = app.console_options.update_width(width).update(highlight=False)
+
+    def render() -> None:
+        for _segment in markdown.__rich_console__(console, options):
+            pass
+
+    try:
+        await asyncio.to_thread(render)
+    except Exception:  # noqa: BLE001 - the UI thread renders it as before
+        return False
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Matrix rain — animated home screen banner
 # ---------------------------------------------------------------------------
@@ -1015,6 +1051,92 @@ class SelectableStatic(Static):
         except Exception:  # noqa: BLE001 — selection must never break rendering
             return super().get_selection(selection)
         return selection.extract(text), "\n"
+
+
+def _stable_boundary(text: str, start: int) -> int:
+    """Where *text* can be cut after *start* without splitting a Markdown block.
+
+    The end of the last blank line (``\\n\\n``) at or after *start* that is not
+    inside a code fence; *start* when there is none yet. *start* is always a
+    previous boundary, so it is outside any fence.
+    """
+    boundary = start
+    fenced = False
+    pos = start
+    while True:
+        nl = text.find("\n", pos)
+        if nl < 0:
+            return boundary
+        line = text[pos:nl]
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and not line.strip() and nl > start:
+            boundary = nl + 1  # after a blank line
+        pos = nl + 1
+
+
+class StreamingMarkdown(Vertical):
+    """A reply being streamed: finished blocks render once, only the tail repaints.
+
+    Repainting the whole live answer every 100 ms re-wrapped up to 20 KB of
+    Markdown per flush, and growing the one widget re-laid-out the screen:
+    measured on a 44 KB answer, 385 flushes cost 67 s of UI time and the turn
+    took 51 s instead of 7. Here each paragraph, list, table or code block is
+    committed to its own cached widget the moment the next blank line (outside
+    a code fence) arrives, and only the open tail is rendered per flush, so a
+    flush costs the size of the last block, not of the whole answer.
+    """
+
+    DEFAULT_CSS = """
+    StreamingMarkdown { height: auto; }
+    StreamingMarkdown > SelectableStatic { height: auto; }
+    """
+
+    def __init__(self, tail_renderable: Callable[[str], Any], **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(**kwargs)
+        self.text = ""
+        self._committed = 0
+        self._blocks: list[str] = []
+        self._tail_renderable = tail_renderable
+        self._live = SelectableStatic("", classes="stream-tail")
+
+    def compose(self) -> ComposeResult:
+        yield self._live
+
+    def on_mount(self) -> None:
+        if self.text:  # text that arrived before Textual composed this widget
+            self.update_text(self.text)
+
+    def update_text(self, text: str) -> None:
+        """Show *text* (the whole answer so far)."""
+        self.text = text
+        if not self._live.is_attached:
+            return  # on_mount shows it
+        boundary = _stable_boundary(text, self._committed)
+        if boundary > self._committed:
+            block = text[self._committed : boundary].strip("\n")
+            self._committed = boundary
+            if block.strip():
+                self._blocks.append(block)
+                self.mount(SelectableStatic(CachedMarkdown(block)), before=self._live)
+        tail = text[self._committed :]
+        ChatMessage._paint_body(self._live, self._tail_renderable(tail) if tail.strip() else "")
+
+    def finish(self, text: str) -> bool:
+        """Commit the final answer; False if it is not what was streamed.
+
+        When the streamed text is the final text, the open tail becomes the
+        last block and nothing already on screen is rendered again.
+        """
+        if text.strip() != self.text.strip():
+            return False
+        tail = text[self._committed :].strip("\n")
+        self._committed = len(text)
+        self.text = text
+        if tail.strip():
+            self._blocks.append(tail)
+            ChatMessage._paint_body(self._live, CachedMarkdown(tail))
+        return True
 
 
 class OutputLog(VerticalScroll):

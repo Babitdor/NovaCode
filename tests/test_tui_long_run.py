@@ -54,7 +54,8 @@ async def test_transcript_byte_budget_preserves_active_content(monkeypatch):
 
 
 def test_live_preview_reads_only_the_tail_without_flattening_stream():
-    parts = ["old" * 100_000, "latest", " text"]
+    # A runaway answer (past _STREAM_BLOCKS_MAX_CHARS) falls back to a bounded tail.
+    parts = ["old" * (app_module._STREAM_BLOCKS_MAX_CHARS // 3 + 1), "latest", " text"]
     assert NovaApp._rope_tail(parts, 11) == "latest text"
     assert len(parts) == 3
     state = SimpleNamespace(
@@ -63,6 +64,7 @@ def test_live_preview_reads_only_the_tail_without_flattening_stream():
         _live_buf_parts=parts,
         _scroll_end=lambda **kwargs: None,
         _rope_tail=NovaApp._rope_tail,
+        _rope_join=NovaApp._rope_join,
         _stream_renderable=NovaApp._stream_renderable,
     )
     painted = []
@@ -81,6 +83,11 @@ async def test_long_turn_only_keeps_bounded_speech_when_enabled(speech):
 
         def update_body(self, body):
             pass
+
+        def query_one(self, _selector):
+            from textual.css.query import NoMatches
+
+            raise NoMatches  # never mounted, like a message that was pruned
 
     async def noop():
         pass
@@ -163,5 +170,10 @@ async def test_streamed_text_is_markdown_before_the_answer_commits():
         await app._render(ev.TextDelta("## Heading\n\nsome **bold** words"))
         app._paint_stream()
         await pilot.pause()
-        content = app._stream_msg.query_one(".body").content
-        assert isinstance(content, Markdown), "streamed prose should already be Markdown"
+        from novacode_cli.tui.widgets import SelectableStatic, StreamingMarkdown
+
+        stream = app._stream_msg.query_one(StreamingMarkdown)
+        bodies = [w.content for w in stream.query(SelectableStatic)]
+        # The finished heading is its own block; the open paragraph is the tail.
+        assert all(isinstance(body, Markdown) for body in bodies), "streamed prose is Markdown"
+        assert [body.markup for body in bodies] == ["## Heading", "some **bold** words"]

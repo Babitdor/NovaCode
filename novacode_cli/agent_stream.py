@@ -140,7 +140,9 @@ async def run_agent_stream(
     The turn runs under a best-effort cross-process session lease (never blocks;
     proceeds unleased on conflict).
     """
-    verifier = _maybe_verifier()
+    # Off the UI loop: the first call builds the durable store (SQLite plus a
+    # numpy import), which froze the screen for 2 s at the start of a session.
+    verifier = await asyncio.to_thread(_maybe_verifier)
     texts: list[str] = []
     file_ops: list[Any] = []
     tool_results: list[Any] = []

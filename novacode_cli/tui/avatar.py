@@ -66,11 +66,36 @@ __all__ = [
 _REACTION = REACTION_SECONDS
 
 
+def _real_terminal(stream: Any) -> bool:  # noqa: ANN401
+    """A terminal that can answer a query: on Windows, an actual console.
+
+    Windows reports the ``NUL`` device as a tty, and the graphics probe below
+    then waits forever on the UI thread for a reply that never comes.
+    """
+    if stream is None or not stream.isatty():
+        return False
+    if getattr(sys, "platform", "") != "win32":
+        return True
+    try:
+        fd = stream.fileno()
+    except (AttributeError, ValueError, OSError):
+        return True  # no OS handle behind it to check: trust isatty()
+    try:
+        import ctypes
+        import msvcrt
+
+        mode = ctypes.c_uint32()
+        handle = msvcrt.get_osfhandle(fd)
+        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 @cache
 def native_image_type() -> Any:  # noqa: ANN401 - Optional image widget class.
     """Probe graphics before Textual owns stdin; never probe redirected/headless input."""
     if not NATIVE_CELL or not all(
-        stream is not None and stream.isatty() for stream in (sys.__stdin__, sys.__stdout__)
+        _real_terminal(stream) for stream in (sys.__stdin__, sys.__stdout__)
     ):
         return None
     try:
@@ -183,6 +208,18 @@ class NovaAvatar(Static):
             for row in self._rows:
                 row.display = False
 
+    def on_mount(self) -> None:
+        """Load every frame off the UI thread, so a frame change never opens files."""
+        if self._native is None:
+            return
+        from novacode_cli.tui import avatar_images
+
+        def all_frames() -> list[Any]:
+            return [native_frame(state, i) for state in COUNTS for i in range(COUNTS[state])]
+
+        avatar_images.frames_source = all_frames
+        self.run_worker(all_frames, thread=True, group="avatar-frames", exit_on_error=False)
+
     def compose(self) -> ComposeResult:
         """Draw occupied glyph runs; the rectangular host never paints."""
         yield from self._rows
@@ -236,7 +273,12 @@ class NovaAvatar(Static):
             self._shown = frame
             if self._native is not None:
                 try:
-                    self._native.image = native_frame(*frame)
+                    image = native_frame(*frame)
+                    show = getattr(self._native, "show", None)
+                    if show is not None:
+                        show(image)  # swap in place: keeps the encoded frames
+                    else:
+                        self._native.image = image
                     return
                 except (OSError, ValueError):
                     self._native.display = False

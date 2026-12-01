@@ -135,6 +135,7 @@ from novacode_cli.tui.output_buffer import MAX_PENDING_CALLS, OutputTail
 # keeps working for tests, main.py, and remote code.
 # Markdown, cached per width: see CachedMarkdown for what the plain one cost.
 from novacode_cli.tui.widgets import CachedMarkdown as Markdown
+from novacode_cli.tui.widgets import StreamingMarkdown, prerender_markdown
 from novacode_cli.tui.widgets import OutputLog
 from novacode_cli.tui.widgets import (
     ComposerActions,
@@ -854,6 +855,9 @@ _LIVE_PREVIEW_CHARS = 20_000
 #: preview as Markdown would cost the loop about its entire budget. Text before
 #: this window stays plain until the answer commits as full Markdown.
 _LIVE_MARKDOWN_CHARS = 4_000
+#: Up to this size a live answer streams as committed blocks (StreamingMarkdown);
+#: beyond it, a runaway answer falls back to a bounded tail preview.
+_STREAM_BLOCKS_MAX_CHARS = 400_000
 
 #: Toast coalescing: non-transcript _log notices queue for this long and are
 #: flushed as ONE combined toast (see _combine_toasts).
@@ -6816,14 +6820,27 @@ class NovaApp(App):
         """
         painted = False
         if self._stream_msg is not None:
-            # Tail only: repainting the whole buffer every 100ms is quadratic in
-            # the answer length, so a model that never stops talking pegs the UI
-            # and takes the app (and the terminal state) down with it. The full
-            # text is committed as markdown on AssistantMessage; the viewport is
-            # pinned to the end anyway.
-            self._stream_msg.update_body(
-                self._stream_renderable(self._rope_tail(self._live_buf_parts, _LIVE_PREVIEW_CHARS))
-            )
+            msg = self._stream_msg
+            if sum(map(len, self._live_buf_parts)) <= _STREAM_BLOCKS_MAX_CHARS:
+                # Finished blocks are committed once; only the open tail repaints
+                # (see StreamingMarkdown), so a flush costs the last block.
+                text = self._rope_join(self._live_buf_parts)
+                stream = getattr(msg, "_streaming", None)
+                if stream is None:
+                    stream = msg._streaming = StreamingMarkdown(self._stream_renderable)
+                    msg.update_body(stream)
+                stream.update_text(text)
+                msg.raw_text = text
+            else:
+                # A runaway answer: show a bounded tail rather than growing the
+                # transcript by a widget per paragraph forever. The full text is
+                # committed as markdown on AssistantMessage.
+                msg._streaming = None
+                msg.update_body(
+                    self._stream_renderable(
+                        self._rope_tail(self._live_buf_parts, _LIVE_PREVIEW_CHARS)
+                    )
+                )
             painted = True
         if self._reason_msg is not None:
             self._reason_msg.update_body(
@@ -20022,9 +20039,23 @@ class NovaApp(App):
             # any pending coalesced flush so it can't repaint a finalized widget.
             self._stream_flush_scheduled = False
             if self._stream_msg is not None:
-                self._stream_msg.update_header(self._agent_label(e.agent_name, e.agent_color))
-                self._stream_msg.update_body(Markdown(e.text))
-                self._stream_msg = None
+                msg, self._stream_msg = self._stream_msg, None
+                msg.update_header(self._agent_label(e.agent_name, e.agent_color))
+                stream = getattr(msg, "_streaming", None)
+                if stream is not None:
+                    # Catch up on deltas the cancelled flush did not paint.
+                    stream.update_text(self._rope_join(self._live_buf_parts))
+                if stream is not None and stream.finish(e.text):
+                    # What streamed is the answer: its blocks are already on
+                    # screen, rendered once each; nothing is rendered again.
+                    msg.raw_text = e.text
+                else:
+                    final = Markdown(e.text)
+                    # A long reply is parsed and highlighted in a worker thread
+                    # first, so committing it does not freeze the screen.
+                    with contextlib.suppress(NoMatches):
+                        await prerender_markdown(final, msg.query_one(".body"))
+                    msg.update_body(final)
             else:
                 await self._add_message(
                     self._agent_label(e.agent_name, e.agent_color),
