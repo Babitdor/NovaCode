@@ -303,10 +303,6 @@ async def remote_message_processor(
                         )
                         status.start()
 
-                    _prev_auto_approve = getattr(session_state, "auto_approve", False)
-                    # Remote messages retain the user's approval preference.
-                    session_state.auto_approve = _prev_auto_approve
-
                     _tool_names: list[str] = []
 
                     def _record_tool(name, info=None, *, is_result=False):  # noqa: ARG001
@@ -426,7 +422,6 @@ async def remote_message_processor(
                         session_state._remote_stream_notify = None
                         if status is not None:
                             await status.finalize(outcome="stopped")
-                        session_state.auto_approve = _prev_auto_approve
                         session_state._remote_tool_notify = None
                         session_state._remote_todo_notify = None
 

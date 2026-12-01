@@ -1,4 +1,4 @@
-# v1.2.113 — NovaConnect v2, a phone you can stop, and Code Mode calls that explain themselves
+# v1.2.113 — NovaConnect v2, auto-approve that stays on, and Code Mode calls that explain themselves
 
 **Released 2026-12-01** · PyPI `novacode-cli==1.2.113` · tag `v1.2.113`
 
@@ -21,6 +21,26 @@
   change. The phone can send photos and voice notes, and list slash commands.
 - **No more doubled replies on the phone.** The Working/Done status line is no
   longer sent as a message next to the answer.
+
+## Auto-approve that stays on
+
+An audit of every place that decides whether to ask found four ways
+auto-approve was turned off again, or never reached the session that asked:
+
+- **The end of a remote turn.** A Telegram, Discord or phone turn wrote back the
+  auto-approve value it started with, undoing an "Approve all" given during it.
+- **"Approve all" and Shift+Tab** set only the flag. Now they work like
+  `/auto-approve`:
+  - In a `/session new` pane, the session's worker process was never told and
+    kept asking. Now it is told.
+  - The end of a plan approved with "auto-approve edits" turned it back off.
+    It now stays on.
+  - `/remote stop` restored the value from before the bridge started. It now
+    keeps your choice.
+
+Still asked on purpose, with auto-approve on: file tools reaching outside the
+workspace and trusted folders (approve a folder with `nova paths approve`),
+and actions the opt-in decision model is unsure about.
 
 ## Code Mode
 

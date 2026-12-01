@@ -912,7 +912,7 @@ async def test_a_caught_failure_carries_its_real_message_into_the_script():
     assert body["result"].startswith("ValueError | Unknown or unsupported tool 'list_files'")
 
 
-async def test_common_tool_names_from_other_agents_point_at_nova_tools(tmp_path: Path):
+async def test_common_tool_names_from_other_agents_point_at_nova_tools():
     # Was: "did you mean 'edit_file'?" for list_files.
     from deepagents.middleware.filesystem import FilesystemMiddleware
 
@@ -931,78 +931,72 @@ async def test_common_tool_names_from_other_agents_point_at_nova_tools(tmp_path:
     assert set(_TOOL_ALIASES.values()) <= names | {"execute"}
 
 
+class _FailedShellStatus(AgentMiddleware):
+    """Mark execute results as errors, the way Nova's shell does for a failed command."""
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    ) -> ToolMessage | Command:
+        result = await handler(request)
+        if isinstance(result, ToolMessage) and request.tool_call["name"] == "execute":
+            result.status = "error"
+        return result
+
+
+async def _run_failed_shell(output: str, artifact: dict) -> list[ToolMessage]:
+    @tool("execute", response_format="content_and_artifact")
+    def shell(command: str) -> tuple[str, dict]:
+        """Run a shell command."""
+        assert command
+        return output, artifact
+
+    get_policy().tool_tiers["execute"] = "allow"
+    return await execute(
+        native_graph(
+            "return await tools.call('execute', {command:'ls; ls .github'});",
+            [shell],
+            middleware=[_FailedShellStatus()],
+            auto_approve=True,
+        )
+    )
+
+
 @pytest.mark.parametrize(
     "artifact",
     [{"exit_code": 1}, {"nova_execution": {"exit_code": 1}}],
     ids=["backend-shell", "local-shell"],
 )
-async def test_a_command_that_exits_non_zero_returns_its_output(artifact):
+async def test_a_command_that_exits_non_zero_returns_its_output(artifact: dict):
     # Was: a thrown ValueError holding the output, with only its first line
     # ("__pycache__") in the outcome.
-    @tool("execute", response_format="content_and_artifact")
-    def shell(command: str) -> tuple[str, dict]:
-        """Run a shell command."""
-        return "src\ntests\nGet-ChildItem: .github not found\n\nExit code: 1", artifact
-
-    class ExitStatus(AgentMiddleware):
-        async def awrap_tool_call(self, request, handler):
-            result = await handler(request)
-            if isinstance(result, ToolMessage) and request.tool_call["name"] == "execute":
-                result.status = "error"
-            return result
-
-    get_policy().tool_tiers["execute"] = "allow"
-    messages = await execute(
-        native_graph(
-            "return await tools.call('execute', {command:'ls; ls .github'});",
-            [shell],
-            middleware=[ExitStatus()],
-            auto_approve=True,
-        )
-    )
-    body = data(messages)
+    output = "src\ntests\nGet-ChildItem: .github not found\n\nExit code: 1"
+    body = data(await _run_failed_shell(output, artifact))
     assert body["failed_calls"] == 0
     assert body["outcomes"][0]["exit_code"] == 1
-    assert "tests" in body["result"] and "Exit code: 1" in body["result"]
+    assert "tests" in body["result"]
+    assert "Exit code: 1" in body["result"]
 
 
-async def test_a_long_text_result_is_saved_so_read_file_can_page_it(tmp_path):
+@pytest.mark.parametrize("artifact", [{"exit_code": -9}, {}], ids=["killed", "blocked"])
+async def test_a_killed_or_blocked_command_still_fails(artifact: dict):
+    messages = await _run_failed_shell("Command blocked", artifact)
+    assert messages[0].status == "error"
+    assert json.loads(messages[0].content)["failed_calls"] == 1
+
+
+async def test_a_long_text_result_is_saved_so_read_file_can_page_it(tmp_path: Path):
     # Was: one 61k-character line that read_file refused even with limit=1.
     line = "x" * 61000
     body = data(
         await execute(native_graph(f"return '{line[:10]}'.repeat(6100);", offload_dir=tmp_path))
     )
-    assert body["truncated"] is True and body["output_file"]["format"] == "text"
+    assert body["truncated"] is True
+    assert body["output_file"]["format"] == "text"
     saved = (tmp_path / body["output_file"]["path"].rsplit("/", 1)[-1]).read_text(encoding="utf-8")
     assert saved.replace("\n", "") == line
     assert max(len(row) for row in saved.split("\n")) <= 2000
-
-
-@pytest.mark.parametrize("artifact", [{"exit_code": -9}, {}], ids=["killed", "blocked"])
-async def test_a_killed_or_blocked_command_still_fails(artifact):
-    @tool("execute", response_format="content_and_artifact")
-    def shell(command: str) -> tuple[str, dict]:
-        """Run a shell command."""
-        return "Command blocked", artifact
-
-    class ExitStatus(AgentMiddleware):
-        async def awrap_tool_call(self, request, handler):
-            result = await handler(request)
-            if isinstance(result, ToolMessage):
-                result.status = "error"
-            return result
-
-    get_policy().tool_tiers["execute"] = "allow"
-    messages = await execute(
-        native_graph(
-            "return await tools.call('execute', {command:'x'});",
-            [shell],
-            middleware=[ExitStatus()],
-            auto_approve=True,
-        )
-    )
-    assert messages[0].status == "error"
-    assert json.loads(messages[0].content)["failed_calls"] == 1
 
 
 def test_a_line_too_long_for_one_read_says_so_instead_of_smaller_limit():

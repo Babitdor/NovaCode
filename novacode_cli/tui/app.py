@@ -8695,6 +8695,8 @@ class NovaApp(App):
         """
         state = self.session_state
         prompt = self._w("#prompt", PromptInput)
+        active = getattr(self, "_active_pane", None)
+        child = active if active is not None and active.kind == "child" else None
 
         def repaint() -> None:
             self._status_tail = None
@@ -8705,11 +8707,13 @@ class NovaApp(App):
         if getattr(state, "plan_mode_enabled", False):
             await self._run_plan("/plan off")
         elif getattr(state, "auto_approve", False):
-            state.auto_approve = False
+            await self._apply_auto_approve(state, False, pane=child)
             state.plan_mode_enabled = True
             await self._run_plan("/plan")
         else:
-            state.auto_approve = True
+            if not await self._apply_auto_approve(state, True, pane=child):
+                self.notify("Could not reach this session's worker.", severity="warning")
+                return
             repaint()
             self.notify("Accept edits on", timeout=2)
             return
@@ -17663,12 +17667,37 @@ class NovaApp(App):
         if arg not in {"toggle", "on", "off"}:
             return "Usage: /auto-approve [on|off|status]"
         enabled = not current if arg == "toggle" else arg == "on"
+        if not await self._apply_auto_approve(state, enabled, pane=pane):
+            return "Could not update auto-approve: session is unreachable."
+        return f"Auto-approve {'on' if enabled else 'off'} for this session."
+
+    async def _apply_auto_approve(
+        self, state: Any, enabled: bool, *, pane: SessionPane | None = None
+    ) -> bool:
+        """The one way to change a session's auto-approve: /auto-approve, Shift+Tab, "Approve all".
+
+        Setting the flag alone is not enough. A child pane's worker process
+        decides its own approvals, and two saved copies would later restore the
+        old value: the plan-scoped grant (cleared at the end of a plan run) and
+        the pre-remote value (restored by /remote stop).
+        """
+        if pane is None:
+            # A child's prompt is shown with its state swapped in and no pane;
+            # find the pane, so its worker process changes too.
+            pane = next(
+                (
+                    p
+                    for p in getattr(self, "_panes", ())
+                    if p.kind == "child" and p.state.get("session_state") is state
+                ),
+                None,
+            )
         if (
             pane is not None
             and pane.kind == "child"
             and not await self._supervisor().set_auto_approve(pane.sid, enabled=enabled)
         ):
-            return "Could not update auto-approve: session is unreachable."
+            return False
         state.auto_approve = enabled
         if getattr(state, "_pre_remote_auto_approve", None) is not None:
             state._pre_remote_auto_approve = enabled
@@ -17679,7 +17708,7 @@ class NovaApp(App):
             self._refresh_status()
         else:
             pane.state["_plan_scoped_auto_approve"] = False
-        return f"Auto-approve {'on' if enabled else 'off'} for this session."
+        return True
 
     async def _run_auto_approve(self, text: str, *, pane: SessionPane | None = None) -> None:
         """Handle the explicit session permission toggle."""
@@ -20945,9 +20974,15 @@ class NovaApp(App):
                 return
 
             if choice == "auto":
-                # Approve everything for the rest of this session.
-                state.auto_approve = True
-                self._log(Text("● Auto-approve enabled for this session.", style="green"))
+                # Approve everything for the rest of this session: the worker
+                # too, and kept past the end of a plan run or /remote stop.
+                if await self._apply_auto_approve(state, True, pane=pane):
+                    self.notify("Auto-approve on for this session.", timeout=3)
+                else:
+                    self.notify(
+                        "Approved this call; auto-approve could not reach the session.",
+                        severity="warning",
+                    )
             e.future.set_result(
                 {
                     "decisions": [{"type": "approve"} for _ in action_requests],
