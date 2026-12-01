@@ -52,7 +52,7 @@ def test_num_ctx_invalid_falls_back(monkeypatch):
 
 
 def test_runtime_info_parses_context_and_processor(monkeypatch):
-    monkeypatch.setattr(_dynamic.subprocess, "run", _fake_ps(PS_HEADER + "\n" + PS_GPU))
+    monkeypatch.setattr(_dynamic, "run_bounded", _fake_ps(PS_HEADER + "\n" + PS_GPU))
     info = _dynamic.get_ollama_runtime_info("gemma3")
     assert info["context"] == 65536
     assert info["processor"] == "100% GPU"
@@ -60,19 +60,19 @@ def test_runtime_info_parses_context_and_processor(monkeypatch):
 
 
 def test_runtime_info_none_when_not_loaded(monkeypatch):
-    monkeypatch.setattr(_dynamic.subprocess, "run", _fake_ps(PS_HEADER))  # header only
+    monkeypatch.setattr(_dynamic, "run_bounded", _fake_ps(PS_HEADER))  # header only
     assert _dynamic.get_ollama_runtime_info("gemma3") is None
     assert _dynamic.get_ollama_running_context("gemma3") is None
 
 
 def test_offload_warns_on_cpu_split(monkeypatch):
-    monkeypatch.setattr(_dynamic.subprocess, "run", _fake_ps(PS_HEADER + "\n" + PS_CPU))
+    monkeypatch.setattr(_dynamic, "run_bounded", _fake_ps(PS_HEADER + "\n" + PS_CPU))
     warning = _dynamic.check_ollama_offloading("qwen3:8b")
     assert warning and "CPU" in warning
 
 
 def test_offload_silent_when_full_gpu(monkeypatch):
-    monkeypatch.setattr(_dynamic.subprocess, "run", _fake_ps(PS_HEADER + "\n" + PS_GPU))
+    monkeypatch.setattr(_dynamic, "run_bounded", _fake_ps(PS_HEADER + "\n" + PS_GPU))
     assert _dynamic.check_ollama_offloading("gemma3") is None
 
 
@@ -80,7 +80,7 @@ def test_runtime_info_handles_missing_context_column(monkeypatch):
     # Older Ollama without a CONTEXT column must not crash.
     old_header = "NAME             ID              SIZE      PROCESSOR    UNTIL"
     old_row = "gemma3:latest    a2af6cc3eb7f    6.6 GB    100% GPU     2 minutes from now"
-    monkeypatch.setattr(_dynamic.subprocess, "run", _fake_ps(old_header + "\n" + old_row))
+    monkeypatch.setattr(_dynamic, "run_bounded", _fake_ps(old_header + "\n" + old_row))
     info = _dynamic.get_ollama_runtime_info("gemma3")
     assert info is not None
     assert "context" not in info  # no CONTEXT column → no context key
@@ -91,7 +91,7 @@ def test_runtime_info_handles_missing_context_column(monkeypatch):
 
 
 def test_running_context_is_authoritative(monkeypatch):
-    monkeypatch.setattr(_dynamic.subprocess, "run", _fake_ps(PS_HEADER + "\n" + PS_GPU))
+    monkeypatch.setattr(_dynamic, "run_bounded", _fake_ps(PS_HEADER + "\n" + PS_GPU))
     # gemma3 arch is large + num_ctx is 200k, but ps says 65536 is allocated.
     assert model_window_size("gemma3", use_dynamic=True) == 65536
 
@@ -130,7 +130,7 @@ def test_ollama_cloud_model_skips_ollama_ps(monkeypatch):
         calls.append(cmd)
         return SimpleNamespace(returncode=1, stdout="", stderr="")
 
-    monkeypatch.setattr(_dynamic.subprocess, "run", _track)
+    monkeypatch.setattr(_dynamic, "run_bounded", _track)
     monkeypatch.setenv("OLLAMA_NUM_CTX", "8000")
     win = model_window_size("qwen3-coder:480b-cloud", use_dynamic=True)
     assert win == 262_144  # table max, uncapped
@@ -162,7 +162,7 @@ def _show_parameters(text: str, returncode: int = 0):
 
 def test_an_unloaded_local_model_uses_its_modelfile_num_ctx(monkeypatch):
     _dynamic.get_ollama_modelfile_num_ctx.cache_clear()
-    monkeypatch.setattr(_dynamic.subprocess, "run", _show_parameters("num_ctx    2050\ntemperature    0.7\n"))
+    monkeypatch.setattr(_dynamic, "run_bounded", _show_parameters("num_ctx    2050\ntemperature    0.7\n"))
     monkeypatch.delenv("OLLAMA_CONTEXT_LENGTH", raising=False)
     assert model_window_size("qwen3", use_dynamic=True) == 2050
     _dynamic.get_ollama_modelfile_num_ctx.cache_clear()
@@ -170,7 +170,7 @@ def test_an_unloaded_local_model_uses_its_modelfile_num_ctx(monkeypatch):
 
 def test_without_a_modelfile_value_the_servers_context_length_is_used(monkeypatch):
     _dynamic.get_ollama_modelfile_num_ctx.cache_clear()
-    monkeypatch.setattr(_dynamic.subprocess, "run", _show_parameters("temperature    0.7\n"))
+    monkeypatch.setattr(_dynamic, "run_bounded", _show_parameters("temperature    0.7\n"))
     monkeypatch.setenv("OLLAMA_CONTEXT_LENGTH", "32768")
     assert model_window_size("qwen3", use_dynamic=True) == 32768
     _dynamic.get_ollama_modelfile_num_ctx.cache_clear()
@@ -178,7 +178,7 @@ def test_without_a_modelfile_value_the_servers_context_length_is_used(monkeypatc
 
 def test_the_architecture_is_still_the_ceiling(monkeypatch):
     _dynamic.get_ollama_modelfile_num_ctx.cache_clear()
-    monkeypatch.setattr(_dynamic.subprocess, "run", _show_parameters("num_ctx    999999\n"))
+    monkeypatch.setattr(_dynamic, "run_bounded", _show_parameters("num_ctx    999999\n"))
     assert model_window_size("qwen3", use_dynamic=True) == 40960
     _dynamic.get_ollama_modelfile_num_ctx.cache_clear()
 

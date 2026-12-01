@@ -15,6 +15,8 @@ import subprocess
 from functools import lru_cache
 from typing import Optional
 
+from novacode_cli.utils.proc import run_bounded
+
 logger = logging.getLogger(__name__)
 
 # A LAST-RESORT assumption about a local model's context, used only when neither
@@ -67,12 +69,7 @@ def get_ollama_modelfile_num_ctx(model_name: str) -> Optional[int]:
     assuming the 200,000 it used to request.
     """
     try:
-        result = subprocess.run(
-            ["ollama", "show", model_name, "--parameters"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        result = run_bounded(["ollama", "show", model_name, "--parameters"], timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
@@ -117,14 +114,9 @@ def get_ollama_context_length(model_name: str) -> Optional[int]:
         Context length in tokens, or None if not found.
     """
     try:
-        result = subprocess.run(
-            ["ollama", "show", model_name],
-            capture_output=True,
-            text=True,
-            # Answers in ~0.1s when healthy; a busy daemon can hang. A failure is
-            # cached for the session anyway, so waiting longer buys nothing.
-            timeout=3,
-        )
+        # Answers in ~0.1s when healthy; a busy daemon can hang. A failure is
+        # cached for the session anyway, so waiting longer buys nothing.
+        result = run_bounded(["ollama", "show", model_name], timeout=3)
 
         if result.returncode != 0:
             logger.warning(f"Failed to get context for {model_name}: {result.stderr}")
@@ -189,9 +181,7 @@ def get_ollama_runtime_info(model_name: str) -> Optional[dict]:
         the installed Ollama predates the ``CONTEXT`` column.
     """
     try:
-        result = subprocess.run(
-            ["ollama", "ps"], capture_output=True, text=True, timeout=3
-        )
+        result = run_bounded(["ollama", "ps"], timeout=3)
         if result.returncode != 0:
             return None
         output = result.stdout

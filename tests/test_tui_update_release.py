@@ -39,7 +39,7 @@ async def test_available_release_notice_is_deduplicated_and_view_more_opens_chan
         assert not isinstance(app.screen, ChangelogScreen)
 
 
-async def test_manual_update_screen_links_to_release_notes(monkeypatch):
+async def test_update_downloads_then_offers_the_restart_and_release_notes(monkeypatch):
     status = updates.UpdateStatus(
         True,
         "old",
@@ -48,24 +48,23 @@ async def test_manual_update_screen_links_to_release_notes(monkeypatch):
         release_title="NovaCode 1.0.15",
         changelog_url="https://github.com/Babitdor/NovaCode/tree/main/changelog",
     )
+    downloaded = []
     monkeypatch.setattr(updates, "check_for_update", lambda **_kwargs: status)
     monkeypatch.setattr(updates, "release_details", lambda value: value)
+    monkeypatch.setattr(updates, "prefetch_update", lambda value: downloaded.append(value) or True)
     app = _app()
-    async with app.run_test(size=(60, 20)) as pilot:
+    async with app.run_test(size=(70, 24)) as pilot:
         await app._run_update_check("/update")
-        # Wait for the rendered result, not one worker: on slower Windows CI
-        # runners on_mount's check can be scheduled after a check started here,
-        # and the exclusive "update-check" group then cancels the earlier one,
-        # leaving the screen on "Checking for updates…" when it is awaited.
-        await pilot.pause()  # push_screen is not awaited: let the screen mount
-        status_widget = app.screen.query_one("#update-status", Static)
+        from novacode_cli.tui.screens import PickScreen
+
         for _ in range(200):
             await pilot.pause(0.05)
-            if "1.0.15" in str(status_widget.content):
+            if isinstance(app.screen, PickScreen):
                 break
-        assert "1.0.15" in str(status_widget.content)
-        button = app.screen.query_one("#update-changelog", Button)
-        assert not button.disabled
-        button.press()
+        assert downloaded == [status], "downloaded before asking to restart"
+        assert app._update_ready == "new"
+        rendered = " ".join(str(w.render()) for w in app.screen.query("Static"))
+        assert "NovaCode 1.0.15 is ready" in rendered
+        await pilot.press("down", "enter")  # What's new
         await pilot.pause()
         assert isinstance(app.screen, ChangelogScreen)

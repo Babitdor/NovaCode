@@ -447,6 +447,71 @@ def _install_update(progress: Progress | None = None) -> bool:
     return changed
 
 
+def _receipt_requirement(version: str) -> tuple[str, str | None]:
+    """``novacode-cli[extras]==version`` as this uv tool was installed, and its Python."""
+    import tomllib
+
+    extras: list[str] = []
+    python = None
+    with suppress(OSError, ValueError):
+        tool = tomllib.loads((Path(sys.prefix) / "uv-receipt.toml").read_text("utf-8"))["tool"]
+        python = tool.get("python")
+        for requirement in tool.get("requirements", []):
+            if requirement.get("name") == "novacode-cli":
+                extras = [str(e) for e in requirement.get("extras", [])]
+    named = "novacode-cli" + (f"[{','.join(extras)}]" if extras else "")
+    return f"{named}=={version}", python
+
+
+def prefetch_update(status: UpdateStatus, *, timeout: float = 1800) -> bool:
+    """Download a release ahead of the restart, while Nova keeps running.
+
+    It is installed into a throwaway uv tool folder, which fills uv's shared
+    cache with every package the real install needs; the restart's
+    ``uv tool upgrade`` then installs from that cache in seconds instead of
+    downloading with Nova closed. Nothing of the running installation changes.
+
+    Returns whether anything was downloaded ahead: False for installations
+    that update another way (a checkout, pip, a Git requirement), whose restart
+    still downloads.
+
+    Raises:
+        OSError: The download failed; the message ends with uv's last lines.
+    """
+    from packaging.version import InvalidVersion, Version
+
+    from novacode_cli.utils.proc import run_bounded
+
+    version = status.release_version or status.latest
+    try:
+        Version(version)
+    except InvalidVersion:
+        return False
+    uv = shutil.which("uv")
+    if uv is None or detect_installation().kind != "uv-tool" or _vcs_requirement():
+        return False
+    requirement, python = _receipt_requirement(version)
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="nova-update-") as scratch:
+        env = {
+            **os.environ,
+            "UV_TOOL_DIR": str(Path(scratch, "tools")),
+            "UV_TOOL_BIN_DIR": str(Path(scratch, "bin")),
+        }
+        command = [uv, "tool", "install", requirement, *(["--python", python] if python else [])]
+        try:
+            done = run_bounded(command, timeout=timeout, env=env)
+        except subprocess.TimeoutExpired as error:
+            message = f"Downloading NovaCode {version} took longer than {timeout:.0f}s."
+            raise OSError(message) from error
+    if done.returncode != 0:
+        tail = "\n".join((done.stderr or done.stdout).strip().splitlines()[-8:])
+        message = f"Downloading NovaCode {version} failed:\n{tail}"
+        raise OSError(message)
+    return True
+
+
 def _pip_command() -> list[str]:
     if importlib.util.find_spec("pip") is not None:
         return [sys.executable, "-m", "pip", "install"]

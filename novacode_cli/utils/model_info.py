@@ -1,9 +1,11 @@
 """Utility functions for getting model information."""
 
+import json
 import os
 import subprocess
-import json
-from typing import Tuple, List
+from typing import List, Tuple
+
+from novacode_cli.utils.proc import run_bounded
 
 
 def get_ollama_models() -> List[str]:
@@ -13,12 +15,7 @@ def get_ollama_models() -> List[str]:
         List of model names available in Ollama
     """
     try:
-        result = subprocess.run(
-            ["ollama", "list", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
+        result = run_bounded(["ollama", "list", "--json"], timeout=5)
         
         if result.returncode == 0:
             # Parse JSON output. stdout can be None on Windows even with rc=0.
@@ -29,12 +26,7 @@ def get_ollama_models() -> List[str]:
             return models
         else:
             # Fallback: try parsing plain text output
-            result = subprocess.run(
-                ["ollama", "list"],
-                capture_output=True,
-                text=True,
-                timeout=5
-            )
+            result = run_bounded(["ollama", "list"], timeout=5)
             
             if result.returncode == 0:
                 models = []
@@ -60,8 +52,8 @@ def get_model_info() -> Tuple[str, str, str]:
         Tuple of (provider, model_name, display_name)
         Example: ("anthropic", "claude-3-5-sonnet-20241022", "Claude 3.5 Sonnet")
     """
-    from novacode_cli.config.nova_config import NovaConfig
     from novacode_cli.config.config import settings
+    from novacode_cli.config.nova_config import NovaConfig
     
     # Load saved configuration
     nova_config = NovaConfig()

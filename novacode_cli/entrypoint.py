@@ -24,17 +24,13 @@ def _startup_animation():
 
     from rich.console import Console
     from rich.live import Live
-    from rich.spinner import Spinner
-    from rich.text import Text
+
+    from novacode_cli.launch_animation import LaunchOrbit
 
     return Live(
-        Spinner(
-            "dots",
-            Text.assemble(("NOVA", "bold cyan"), ("  Preparing workspace", "dim")),
-            style="bright_magenta",
-        ),
+        LaunchOrbit(),
         console=Console(stderr=True),
-        refresh_per_second=16,
+        refresh_per_second=20,
         transient=True,
         redirect_stdout=False,
         redirect_stderr=False,

@@ -5682,30 +5682,28 @@ async def test_remote_child_keeps_approval_preference(monkeypatch, auto_approve)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", ["", "offline"])
-async def test_update_screen_results_and_retry(monkeypatch, error):
+async def test_update_without_a_release_says_so_and_downloads_nothing(monkeypatch, error):
     from unittest.mock import Mock
     from novacode_cli import updates
     from novacode_cli.tui.app import NovaApp
     from novacode_cli.ui.ui_elements import TokenTracker
 
     check = Mock(return_value=updates.UpdateStatus(False, "installed", "installed", error=error))
+    prefetch = Mock()
     monkeypatch.setattr(updates, "check_for_update", check)
+    monkeypatch.setattr(updates, "prefetch_update", prefetch)
     app = NovaApp(agent=_FakeAgent(), assistant_id="nova-agent", session_state=_SS(),
                   backend=None, token_tracker=TokenTracker(), image_tracker=None, model_name="m")
     async with app.run_test(size=(60, 20)) as pilot:
+        notify = Mock()
+        monkeypatch.setattr(app, "notify", notify)
         await app._run_update_check("/update")
-        await app.screen.workers.wait_for_complete()
+        await app.workers.wait_for_complete()
         await pilot.pause()
-        title = str(app.screen.query_one("#update-status").content)
-        assert ("Could not check" if error else "NovaCode is up to date.") in title
-        assert not app.screen.query_one("#update-retry").disabled
-        check.return_value = updates.UpdateStatus(True, "installed", "new")
-        app.screen.query_one("#update-retry").press()
-        await pilot.pause()
-        await app.screen.workers.wait_for_complete()
-        assert "Update available" in str(app.screen.query_one("#update-status").content)
-        assert "nova update" in str(app.screen.query_one("#update-command").content)
-        assert check.call_count == 2
+        said = " ".join(str(call.args[0]) for call in notify.call_args_list)
+        assert ("Could not check" if error else "is the latest") in said
+        prefetch.assert_not_called()
+        assert check.call_count == 1
 
 
 async def _drive_todo_dock_scrolls_long_lists() -> None:
@@ -5784,14 +5782,20 @@ def test_tui_update_notice_and_manual_check(monkeypatch: pytest.MonkeyPatch) -> 
             check.assert_not_called()
             notify = Mock()
             monkeypatch.setattr(app, "notify", notify)
+            monkeypatch.setattr(updates, "prefetch_update", lambda _status: True)
+            monkeypatch.setattr(updates, "release_details", lambda value: value)
             await app._run_update_check("/update")
-            from novacode_cli.tui.screens import UpdateScreen
-            assert isinstance(app.screen, UpdateScreen)
-            await app.screen.workers.wait_for_complete()
-            await pilot.pause()
+            from novacode_cli.tui.screens import PickScreen
+            for _ in range(200):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, PickScreen):
+                    break
+            assert isinstance(app.screen, PickScreen), "downloaded, then asks to restart"
             check.assert_called_once_with(force=True)
-            assert "nova update" in str(app.screen.query_one("#update-command").content)
             assert app._notified_nova_update == "new"
+            await pilot.press("escape")  # Later
+            await pilot.pause()
+            notify.reset_mock()  # /update's own notices; next is the startup check
             monkeypatch.delenv("NOVA_DISABLE_UPDATE_CHECK")
             await app._check_nova_update()
             assert notify.call_count == 0, "the screen already showed this revision"

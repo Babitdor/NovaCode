@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from novacode_cli.config.config import Settings, console
 from novacode_cli.config.nova_config import NovaConfig
 from novacode_cli.config.provider_registry import CATALOG_PROVIDERS
+from novacode_cli.utils.proc import run_bounded
 
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
@@ -394,15 +395,7 @@ def get_ollama_models() -> list[str]:
         List of model names, or fallback list if command fails
     """
     try:
-        result = subprocess.run(
-            ["ollama", "list"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            check=False,
-        )
+        result = run_bounded(["ollama", "list"], timeout=5)
 
         if result.returncode == 0:
             lines = result.stdout.strip().split("\n")
@@ -442,8 +435,9 @@ def get_opencode_models(provider: str = "opencode") -> list[str]:
     """
     # Resolve keyring-or-env: a key saved to the system keychain is not in
     # os.environ on a fresh session, so reading the env alone would 401.
-    from novacode_cli.config.opencode_gateway import headers as gateway_headers, protocol
     from novacode_cli.config.model_create import opencode_session_id
+    from novacode_cli.config.opencode_gateway import headers as gateway_headers
+    from novacode_cli.config.opencode_gateway import protocol
 
     preset = MODEL_PRESETS[provider]
     api_key = getattr(Settings.from_environment(), f"{provider}_api_key", None) or os.environ.get(preset["api_key_var"])

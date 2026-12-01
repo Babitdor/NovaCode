@@ -135,7 +135,7 @@ def test_the_ollama_listing_is_parsed(monkeypatch) -> None:
             returncode=0, stdout="NAME        ID    SIZE   MODIFIED\nllama3:latest  a  4 GB  now\n"
         )
 
-    monkeypatch.setattr("novacode_cli.config.model_manager.subprocess.run", listing)
+    monkeypatch.setattr("novacode_cli.config.model_manager.run_bounded", listing)
 
     assert get_ollama_models() == ["llama3:latest"]
 
@@ -147,7 +147,7 @@ def test_a_missing_ollama_binary_falls_back_to_the_preset(monkeypatch) -> None:
         message = "ollama is not on PATH"
         raise FileNotFoundError(message)
 
-    monkeypatch.setattr("novacode_cli.config.model_manager.subprocess.run", missing)
+    monkeypatch.setattr("novacode_cli.config.model_manager.run_bounded", missing)
 
     assert get_ollama_models() == MODEL_PRESETS["ollama"]["models"]
 
@@ -158,7 +158,7 @@ def test_a_header_only_listing_falls_back_to_the_preset(monkeypatch) -> None:
     def empty(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(returncode=0, stdout="NAME  ID  SIZE  MODIFIED\n")
 
-    monkeypatch.setattr("novacode_cli.config.model_manager.subprocess.run", empty)
+    monkeypatch.setattr("novacode_cli.config.model_manager.run_bounded", empty)
 
     assert get_ollama_models() == MODEL_PRESETS["ollama"]["models"]
 

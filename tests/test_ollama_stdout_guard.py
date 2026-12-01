@@ -8,8 +8,6 @@ guard on every site that parses Ollama output.
 
 from __future__ import annotations
 
-import subprocess
-
 import pytest
 
 
@@ -26,15 +24,8 @@ class _FakeCompleted:
 def _patch_run(monkeypatch: pytest.MonkeyPatch, module) -> None:
     """Replace ``module.subprocess.run`` with a None-stdout stub."""
 
-    class _Sub:
-        TimeoutExpired = subprocess.TimeoutExpired
-        CalledProcessError = subprocess.CalledProcessError
-
-        @staticmethod
-        def run(*args, **kwargs):  # noqa: ANN002, ANN003, ANN205
-            return _FakeCompleted()
-
-    monkeypatch.setattr(module, "subprocess", _Sub, raising=True)
+    # The ollama calls go through run_bounded (see tests/test_bounded_run.py).
+    monkeypatch.setattr(module, "run_bounded", lambda *a, **k: _FakeCompleted(), raising=True)
 
 
 # ── the reported crash ───────────────────────────────────────────────────────
@@ -96,16 +87,12 @@ def test_runtime_info_still_parses_real_output(monkeypatch):
         "glm-5:cloud   abc    6.6 GB   100% GPU     202752\n"
     )
 
-    class _Sub:
-        TimeoutExpired = subprocess.TimeoutExpired
+    def run(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        cp = _FakeCompleted()
+        cp.stdout = stdout
+        return cp
 
-        @staticmethod
-        def run(*args, **kwargs):  # noqa: ANN002, ANN003, ANN205
-            cp = _FakeCompleted()
-            cp.stdout = stdout
-            return cp
-
-    monkeypatch.setattr(_dynamic, "subprocess", _Sub, raising=True)
+    monkeypatch.setattr(_dynamic, "run_bounded", run, raising=True)
     info = _dynamic.get_ollama_runtime_info("glm-5:cloud")
     assert info is not None
     assert info["context"] == 202752

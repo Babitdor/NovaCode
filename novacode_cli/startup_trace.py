@@ -53,6 +53,34 @@ def _ensure_handler() -> None:
     _logger.propagate = False
 
 
+#: Phases that open and close the agent build, where a launch once hung with
+#: nothing logged (an ``ollama`` probe holding the boot after a reboot).
+_WATCH_FROM, _WATCH_UNTIL = "boot_animation_start", "agent_built"
+STALL_SECONDS = 30
+_stall_file = None
+
+
+def _watch_for_a_stall(phase: str) -> None:
+    """Dump every thread's stack if the agent build stalls, so the next hang names its cause."""
+    global _stall_file  # noqa: PLW0603 -- one process-wide watchdog file.
+    import faulthandler
+
+    if phase == _WATCH_FROM:
+        if _stall_file is None:
+            path = _LOG_PATH.parent / "startup-stall.log"
+            # One line per launch; start over rather than grow without end.
+            mode = "w" if path.exists() and path.stat().st_size > 256_000 else "a"
+            _stall_file = path.open(mode, encoding="utf-8")
+        _stall_file.write(
+            f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} agent build started; thread stacks "
+            f"follow only if it ran past {STALL_SECONDS}s ---\n"
+        )
+        _stall_file.flush()
+        faulthandler.dump_traceback_later(STALL_SECONDS, repeat=False, file=_stall_file)
+    elif phase == _WATCH_UNTIL:
+        faulthandler.cancel_dump_traceback_later()
+
+
 def mark(phase: str) -> None:
     """Record a startup phase boundary and how long the boot has run."""
     try:
@@ -60,6 +88,8 @@ def mark(phase: str) -> None:
         _logger.info(
             "startup phase: %s (boot_elapsed=%.3fs)", phase, time.monotonic() - _START_MONOTONIC
         )
+        if phase in (_WATCH_FROM, _WATCH_UNTIL):
+            _watch_for_a_stall(phase)
     except OSError:
         # Diagnostics must not prevent launching in a read-only or locked home.
         pass

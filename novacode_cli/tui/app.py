@@ -16659,9 +16659,82 @@ class NovaApp(App):
             )
 
     async def _run_update_check(self, _text: str) -> None:
-        from novacode_cli.tui.screens import UpdateScreen
+        """/update: download the release while Nova keeps working, then offer the restart."""
+        if getattr(self, "_update_downloading", False):
+            self.notify("The update is still downloading.", title="Nova update")
+            return
+        self.run_worker(self._download_then_offer_restart(), group="update-download")
 
-        self.push_screen(UpdateScreen())
+    async def _download_then_offer_restart(self) -> None:
+        from novacode_cli.updates import check_for_update, prefetch_update, release_details
+
+        self._update_downloading = True
+        try:
+            self.notify("Checking for updates…", title="Nova update", timeout=3)
+            status = await asyncio.to_thread(check_for_update, force=True)
+            if status.error:
+                self.notify(
+                    f"Could not check for updates: {status.error}",
+                    title="Nova update",
+                    severity="warning",
+                )
+                return
+            if not status.available:
+                self.notify(
+                    f"NovaCode {status.current[:12]} is the latest.", title="Nova update"
+                )
+                return
+            self._notified_nova_update = status.latest
+            status = await asyncio.to_thread(release_details, status)
+            version = status.release_version or status.latest[:12]
+            if getattr(self, "_update_ready", None) != status.latest:
+                self.notify(
+                    f"Downloading NovaCode {version}. Keep working; you choose when to restart.",
+                    title="Nova update",
+                    timeout=6,
+                )
+                try:
+                    await asyncio.to_thread(prefetch_update, status)
+                except OSError as error:
+                    self.notify(
+                        f"{error}\n\nRun /update to try again.",
+                        title="Nova update",
+                        severity="error",
+                        timeout=15,
+                    )
+                    return
+                self._update_ready = status.latest
+        finally:
+            self._update_downloading = False
+        await self._offer_update_restart(status, version)
+
+    async def _offer_update_restart(self, status: Any, version: str) -> None:
+        """Ask once the release is downloaded; the restart reopens this session."""
+        while True:
+            choice = await self.push_screen_wait(
+                PickScreen(
+                    f"NovaCode {version} is ready",
+                    [
+                        "Restart now: install it and reopen this session",
+                        "What's new",
+                        "Later",
+                    ],
+                    hint="Enter choose · Esc later · /update shows this again",
+                )
+            )
+            if choice == 1:
+                from novacode_cli.tui.update_notice import ChangelogScreen
+
+                await self.push_screen_wait(ChangelogScreen(status))
+                continue
+            break
+        if choice == 0:
+            await self._update_and_restart()
+        else:
+            self.notify(
+                f"NovaCode {version} is downloaded. Run /update to restart into it.",
+                title="Nova update",
+            )
 
     @on(Button.Pressed, "#project-rooms")
     def action_rooms(self) -> None:
