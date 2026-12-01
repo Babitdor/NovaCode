@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "novacode-cli"
-version = "1.2.110"
+version = "1.2.111"
 description = "Agentic Coding Tool that runs in your terminal"
 authors = [{ name = "Babitdor", email = "babitdorbryan14@gmail.com" }]
 readme = {file = "README.md", content-type = "text/markdown"}
@@ -87,6 +87,7 @@ dependencies = [
     "regex>=2024.11.6",  # Time-bounded tool discovery regexes.
     "pymupdf>=1.24",   # PDF text extraction (read_file on a .pdf)
     "bm25s>=0.2",      # skill retrieval; came in through semble until semble dropped it
+    "segno>=1.6",      # NovaConnect pairing QR code in the terminal
     "graphifyy>=0.4.0",
     "semble>=0.1.8",
     "discord.py>=2.3.0",
@@ -204,7 +205,7 @@ llama-cpp-python = { index = "llama-cpp-cpu" }
 "novacode_cli.agents.default_subagents" = ["builtin/*.md"]
 novacode_cli = ["assets/Nova.png", "assets/nova-avatar.png", "assets/nova-avatar-hq.png"]
 "novacode_cli.context" = ["licenses/*.txt"]
-"novacode_cli.remote" = ["rootapp_bot/*.cjs", "rootapp_bot/*.json"]
+"novacode_cli.remote" = ["rootapp_bot/*.cjs", "rootapp_bot/*.json", "mobile/index.html"]
 "novacode_cli.tui" = ["*.tcss"]
 "novacode_cli.config" = ["provider_catalog.json"]
 "novacode_cli.skills" = ["builtin/*/SKILL.md"]

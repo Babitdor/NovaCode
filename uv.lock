@@ -3943,7 +3943,7 @@ wheels = [
 
 [[package]]
 name = "novacode-cli"
-version = "1.2.110"
+version = "1.2.111"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -3996,6 +3996,7 @@ dependencies = [
     { name = "requests" },
     { name = "rich" },
     { name = "runloop-api-client" },
+    { name = "segno" },
     { name = "semble" },
     { name = "tavily-python" },
     { name = "textual" },
@@ -4129,6 +4130,7 @@ requires-dist = [
     { name = "rich", specifier = ">=13.0.0" },
     { name = "runloop-api-client", specifier = ">=0.69.0" },
     { name = "sanotts", marker = "extra == 'voice-sano'", specifier = "==0.3.0" },
+    { name = "segno", specifier = ">=1.6" },
     { name = "semble", specifier = ">=0.1.8" },
     { name = "sherpa-onnx", marker = "extra == 'voice-parakeet'", specifier = ">=1.10.0,<2" },
     { name = "silero-vad", marker = "extra == 'voice'", specifier = ">=5.1" },
@@ -9431,6 +9433,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/8b/57/85cac3a8e32370e88fa5fa92812edb6025db7fcbed51452bd56ee1524957/segments-2.4.0.tar.gz", hash = "sha256:bba71f5520ddd54c8aa2f4d765a60618c6862162d6e7356a4a097f2223166f5b", size = 18662, upload-time = "2026-03-07T10:01:28.925Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/be/60/eef9acce946177f92c9aabf432224d87ab908bafafac516a36ab924199f3/segments-2.4.0-py2.py3-none-any.whl", hash = "sha256:4021dc67f201cc03c864c74c618bdb163b1af629da3040babbaa37d8813f3db0", size = 16321, upload-time = "2026-03-07T10:01:27.885Z" },
+]
+
+[[package]]
+name = "segno"
+version = "1.6.6"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1c/2e/b396f750c53f570055bf5a9fc1ace09bed2dff013c73b7afec5702a581ba/segno-1.6.6.tar.gz", hash = "sha256:e60933afc4b52137d323a4434c8340e0ce1e58cec71439e46680d4db188f11b3", size = 1628586, upload-time = "2025-03-12T22:12:53.324Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d6/02/12c73fd423eb9577b97fc1924966b929eff7074ae6b2e15dd3d30cb9e4ae/segno-1.6.6-py3-none-any.whl", hash = "sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7", size = 76503, upload-time = "2025-03-12T22:12:48.106Z" },
 ]
 
 [[package]]

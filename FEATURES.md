@@ -276,7 +276,7 @@ Council, Cowork and Create keep local servers; their former public-share
 commands and the combined sharing dashboard were removed.
 [Sharing reference](docs/temporary-sharing.md).
 
-## 8. Remote sessions: Telegram, Discord and Rootapp
+## 8. Remote sessions: Telegram, Discord, Rootapp and NovaConnect
 
 **Benefit:** Keep following a terminal session through your preferred remote chat.
 
@@ -311,6 +311,21 @@ commands and the combined sharing dashboard were removed.
 - Save bridge configuration, route sessions and update responses through Root's
   local DevHost integration.
 - Follow the companion build/setup flow, Bot ID and sender-authorization setup.
+
+### NovaConnect (phone app, local network)
+
+- Run `/remote start mobile [--port N] [--new-code]` to serve this session to
+  the NovaConnect phone app on your local network. It prints a QR code and a
+  pairing link; scan the code in the app, or paste the link. A browser on the
+  phone can also open the link directly.
+- Read the session's conversation live and send Nova messages from the phone.
+- The pairing code is required on every request (bearer token, compared in
+  constant time) and is saved, so a phone stays paired across sessions;
+  `--new-code` revokes every paired phone. `/remote forget mobile` deletes the
+  saved code; a bridge that is running keeps it until `/remote stop`.
+- The connection is plain HTTP on the local network, and Nova auto-approves
+  tool calls while a remote bridge is running, as with the other bridges. Use it
+  on networks you trust.
 
 Use `/remote` for setup and connection management. Remote services need their
 own accounts, bot configuration, channel permissions and authorized senders.
@@ -867,7 +882,7 @@ a universal startup benchmark or proof of complete host/network isolation.
 | `/trace setup` | Persistent tracing configuration |
 | `/dream`, `/learning` | Memory maintenance and reviewed learning |
 | `/tasks`, `/cron` | Background work and scheduled tasks |
-| `/remote` | Authorized Telegram, Discord or Rootapp setup |
+| `/remote` | Authorized Telegram, Discord, Rootapp or NovaConnect (phone) setup |
 
 ## Editorial rules for the landing-page update
 

@@ -59,6 +59,7 @@ class RemotePlatform(str, Enum):
     DISCORD = "discord"
     TELEGRAM = "telegram"
     ROOTAPP = "rootapp"
+    MOBILE = "mobile"
     CRON = "cron"
     WEBHOOK = "webhook"
 
@@ -510,6 +511,25 @@ class RemoteBridgeManager:
         await self.stop_bridge(bridge_id)
         return False, error
 
+    async def start_mobile(self, token: str, port: int) -> tuple[bool, str]:
+        """Serve the NovaConnect phone app on the LAN; returns (ok, pairing URL or error)."""
+        from novacode_cli.remote.mobile_bridge import MobileBridge
+
+        bridge_id = self._make_bridge_id(RemotePlatform.MOBILE, port)
+        if bridge_id in self._bridges:
+            await self.stop_bridge(bridge_id)
+        config = BridgeConfig(RemotePlatform.MOBILE, token, str(port))
+        bridge = MobileBridge(config, self._queue, port=port, on_status=self._on_status)
+        task = asyncio.create_task(bridge.run(), name=f"mobile-bridge-{bridge_id}")
+        self._bridges[bridge_id] = {"config": config, "bridge": bridge, "task": task}
+        self._running = True
+        if await bridge.wait_for_ready():
+            self._ensure_watchdog()
+            return True, bridge.pairing_url
+        error = bridge.last_error or "NovaConnect did not start in time."
+        await self.stop_bridge(bridge_id)
+        return False, error
+
     async def start_discord(
         self, token: str, channel_id: str | int, ping: bool = True
     ) -> tuple[bool, str]:
@@ -865,6 +885,18 @@ class RemoteBridgeManager:
                             bridge = RootappBridge(config, self._queue, on_status=self._on_status)
                             new_task = asyncio.create_task(
                                 bridge.run(), name=f"rootapp-bridge-{bridge_id}"
+                            )
+                        elif config.platform == RemotePlatform.MOBILE:
+                            from novacode_cli.remote.mobile_bridge import MobileBridge
+
+                            previous = entry.get("bridge")
+                            bridge = MobileBridge(
+                                config, self._queue, port=int(config.chat_id), on_status=self._on_status
+                            )
+                            bridge._items = getattr(previous, "_items", [])
+                            bridge._next_id = getattr(previous, "_next_id", 0)
+                            new_task = asyncio.create_task(
+                                bridge.run(), name=f"mobile-bridge-{bridge_id}"
                             )
                         else:
                             from novacode_cli.remote.telegram_bridge import TelegramBridge

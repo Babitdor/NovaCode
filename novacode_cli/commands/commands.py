@@ -710,6 +710,11 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
     if await handle_rootapp_remote(args, session_state, manager, console):
         return True
 
+    from novacode_cli.commands.mobile_remote import handle_mobile_remote
+
+    if await handle_mobile_remote(args, session_state, manager, console):
+        return True
+
     # Sender authorization is managed from the local Nova UI only.
     if args.lower().startswith(("allow-user", "deny-user")):
         match = re.fullmatch(
@@ -794,6 +799,7 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
         console.print("  [dim]/remote start discord --token TOKEN --channel ID[/dim]")
         console.print("  [dim]/remote start telegram --token TOKEN --chat ID[/dim]")
         console.print("  [dim]/remote setup rootapp  |  /remote start rootapp --token DEV_TOKEN --bot-id BOT_ID --channel ID --user-id USER_ID[/dim]")
+        console.print("  [dim]/remote start mobile [--port N] [--new-code]   (NovaConnect phone app)[/dim]")
         console.print("  [dim]/remote allow-user telegram USER_ID  |  /remote deny-user telegram USER_ID[/dim]")
         console.print("  [dim]/remote test  |  /remote stop  |  /remote forget[/dim]")
 
@@ -902,7 +908,7 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
         return True
 
     # ── /remote forget [discord|telegram] ──────────────────────────
-    forget_match = re.match(r"forget(?:\s+(discord|telegram|rootapp))?$", args, re.IGNORECASE)
+    forget_match = re.match(r"forget(?:\s+(discord|telegram|rootapp|mobile))?$", args, re.IGNORECASE)
     if forget_match:
         platform = (forget_match.group(1) or "").lower()
         saved = await async_load_remote_config()
@@ -1118,6 +1124,6 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
     console.print("  [dim]/remote setup rootapp  |  /remote start rootapp [--token DEV_TOKEN] [--bot-id BOT_ID] [--channel ID] [--user-id USER_ID][/dim]")
     console.print("  [dim]/remote allow-user telegram USER_ID  |  /remote deny-user telegram USER_ID[/dim]")
     console.print("  [dim]/remote status  |  /remote test  |  /remote stop[/dim]")
-    console.print("  [dim]/remote forget [discord|telegram|rootapp][/dim]")
+    console.print("  [dim]/remote forget [discord|telegram|rootapp|mobile][/dim]")
     console.print()
     return True

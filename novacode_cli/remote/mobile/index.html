@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#030E3E" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FAD9B6" media="(prefers-color-scheme: light)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="NovaConnect">
+<meta name="referrer" content="no-referrer">
+<title>NovaConnect</title>
+<!-- NovaConnect: one file, served by NovaDesk and by NovaCode's /remote start mobile.
+     Both hosts answer the same JSON-RPC subset of NovaDesk's task tools at POST /mcp. -->
+<style>
+:root {
+  --ground:#030E3E; --panel:#131B5D; --ink:#FAD9B6; --accent:#F7B98A; --proof:#B96F6E; --live:#B3A7AC;
+  --muted:rgb(250 217 182 / .72); --line:rgb(250 217 182 / .26);
+  --display:"Instrument Serif", "Iowan Old Style", Georgia, serif;
+  --mono:"Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme:dark;
+}
+@media (prefers-color-scheme: light) {
+  :root { --ground:#FAD9B6; --panel:#FFFFFF; --ink:#0A1215; --accent:#9E4A52; --proof:#9E4A52; --live:#6B5B7A;
+    --muted:rgb(10 18 21 / .74); --line:rgb(10 18 21 / .22); color-scheme:light; }
+}
+* { box-sizing:border-box; border-radius:0; }
+html, body { margin:0; height:100%; background:var(--ground); color:var(--ink); }
+body { font:15px/1.6 var(--mono); display:flex; flex-direction:column; -webkit-text-size-adjust:100%; }
+button, input, textarea { font:inherit; color:inherit; }
+a { color:var(--accent); }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+
+header { display:flex; align-items:center; gap:.75rem; padding:calc(env(safe-area-inset-top) + .6rem) 1rem .6rem;
+  border-bottom:2px solid var(--line); background:var(--ground); position:sticky; top:0; z-index:2; }
+header h1 { font:400 1.6rem/1 var(--display); letter-spacing:-.01em; margin:0; flex:1; min-width:0;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.die { color:var(--accent); font-size:.8rem; letter-spacing:.08em; text-transform:uppercase; }
+.icon { min-width:44px; min-height:44px; background:none; border:1px solid var(--line); cursor:pointer; padding:0 .7rem; }
+.icon:hover, .icon:focus-visible { border-color:var(--accent); color:var(--accent); }
+.dot { width:8px; height:8px; display:inline-block; background:var(--line); margin-right:.4rem; vertical-align:middle; }
+.dot.on { background:var(--live); }
+.dot.err { background:var(--proof); }
+
+main { flex:1; overflow-y:auto; padding:1rem; padding-bottom:calc(env(safe-area-inset-bottom) + 1rem); }
+.plate { background:var(--panel); border:2px solid var(--line); padding:1.2rem; max-width:640px; margin:0 auto; }
+.plate h2 { font:400 2.2rem/1.05 var(--display); margin:.2rem 0 .8rem; color:var(--accent); }
+.plate p { color:var(--muted); margin:.4rem 0 1rem; }
+label { display:block; font-size:.84rem; color:var(--muted); margin-bottom:.3rem; }
+input, textarea { width:100%; background:var(--ground); border:1px solid var(--line); padding:.7rem; }
+input:focus, textarea:focus { border-color:var(--accent); outline:none; }
+.primary { min-height:44px; padding:0 1.2rem; background:var(--accent); color:var(--ground); border:0; cursor:pointer; font-weight:600; }
+.primary:disabled { opacity:.5; cursor:default; }
+.chip { display:inline-block; border:1px solid var(--accent); color:var(--accent); font-size:.75rem; padding:0 .4rem;
+  letter-spacing:.06em; text-transform:uppercase; }
+.status { min-height:1.4em; font-size:.84rem; color:var(--proof); margin-top:.6rem; }
+
+ul.tasks { list-style:none; margin:0 auto; padding:0; max-width:640px; }
+ul.tasks li + li { border-top:1px solid var(--line); }
+ul.tasks button { width:100%; text-align:left; background:none; border:0; padding:.9rem .2rem; min-height:56px; cursor:pointer;
+  display:grid; grid-template-columns:auto 1fr auto; gap:.2rem .7rem; align-items:baseline; }
+ul.tasks button:hover .t, ul.tasks button:focus-visible .t { color:var(--accent); }
+ul.tasks .n { color:var(--accent); font-size:.8rem; }
+ul.tasks .t { font:400 1.25rem/1.2 var(--display); overflow-wrap:anywhere; }
+ul.tasks .m { grid-column:2 / 4; font-size:.78rem; color:var(--muted); }
+.empty { text-align:center; color:var(--muted); margin-top:3rem; }
+
+.log { max-width:720px; margin:0 auto; display:flex; flex-direction:column; gap:.8rem; }
+.msg { border:1px solid var(--line); background:var(--panel); padding:.7rem .85rem; overflow-wrap:anywhere; }
+.msg.user { align-self:flex-end; max-width:88%; border-color:var(--accent); background:transparent; }
+.msg.assistant { border-left:2px solid var(--accent); }
+.msg .who { font-size:.72rem; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); margin-bottom:.25rem; }
+.msg.notice { font-size:.82rem; color:var(--muted); background:transparent; border-style:dashed; }
+.msg.error { border-color:var(--proof); color:var(--proof); }
+.msg pre { background:var(--ground); border:1px solid var(--line); padding:.6rem; overflow-x:auto; font-size:.82rem; margin:.5rem 0; white-space:pre; }
+.msg code { background:var(--ground); padding:0 .25rem; font-size:.9em; }
+.msg p { margin:.35rem 0; white-space:pre-wrap; }
+details.tool { font-size:.8rem; color:var(--muted); border-bottom:1px solid var(--line); padding:.2rem 0; }
+details.tool summary { cursor:pointer; min-height:32px; display:flex; align-items:center; gap:.4rem; }
+details.tool pre { white-space:pre-wrap; max-height:40vh; overflow:auto; background:var(--panel); padding:.5rem; margin:.3rem 0; }
+.tool .ok { color:var(--live); } .tool .bad { color:var(--proof); }
+.more { align-self:center; }
+
+footer.composer { display:flex; gap:.5rem; padding:.6rem 1rem calc(env(safe-area-inset-bottom) + .6rem);
+  border-top:2px solid var(--line); background:var(--ground); }
+footer.composer textarea { resize:none; min-height:44px; max-height:35vh; }
+.hidden { display:none !important; }
+
+/* strike and settle: a fast press, one small rebound, then still */
+@keyframes strike { 0% { transform:translateY(-6px) scale(1.01); opacity:0 } 70% { transform:translateY(1px); opacity:1 } 100% { transform:none } }
+.struck { animation:strike .32s cubic-bezier(.7,0,.84,0) both; }
+.plate.struck { animation-duration:.6s; }
+@media (prefers-reduced-motion: reduce) { .struck { animation:none; } }
+</style>
+</head>
+<body>
+<header>
+  <button class="icon hidden" id="back" type="button" aria-label="Back to tasks">←</button>
+  <div style="flex:1;min-width:0">
+    <div class="die"><span class="dot" id="dot" aria-hidden="true"></span><span id="host">NovaConnect</span></div>
+    <h1 id="title">NovaConnect</h1>
+  </div>
+  <button class="icon hidden" id="stop" type="button">Stop</button>
+  <button class="icon hidden" id="add" type="button" aria-label="New task">＋</button>
+</header>
+
+<main id="main" aria-live="polite"></main>
+
+<footer class="composer hidden" id="composer">
+  <label for="input" class="hidden">Message</label>
+  <textarea id="input" rows="1" placeholder="Message Nova…" enterkeyhint="send"></textarea>
+  <button class="primary" id="send" type="button">Send</button>
+</footer>
+
+<script>
+'use strict'
+const KEY = 'novaconnect-token'
+const $ = (id) => document.getElementById(id)
+const state = { token: localStorage.getItem(KEY) || '', host: '', tasks: [], live: null, open: null, seen: 0, timer: 0, busy: false }
+
+// The pairing link carries the token in the fragment, which never reaches a server log.
+const hash = new URLSearchParams(location.hash.slice(1))
+if (hash.get('token')) {
+  state.token = hash.get('token')
+  localStorage.setItem(KEY, state.token)
+  history.replaceState(null, '', location.pathname)
+}
+
+class Unpaired extends Error {}
+
+async function call(name, args = {}) {
+  const response = await fetch('/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + state.token },
+    body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: name === 'initialize' ? 'initialize' : 'tools/call',
+      params: name === 'initialize' ? {} : { name, arguments: args } }),
+  })
+  if (response.status === 401) throw new Unpaired('This phone is not paired.')
+  const body = await response.json().catch(() => null)
+  if (!body) throw new Error('The host answered ' + response.status + '.')
+  if (body.error) throw new Error(body.error.message)
+  if (name === 'initialize') return body.result
+  const text = body.result?.content?.[0]?.text ?? 'null'
+  if (body.result?.isError) throw new Error(JSON.parse(text))
+  return JSON.parse(text)
+}
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props)
+  for (const child of children) if (child != null) node.append(child)
+  return node
+}
+
+function online(ok) { $('dot').className = 'dot ' + (ok ? 'on' : 'err') }
+
+// Minimal markdown: fenced code, inline code, paragraphs. Text nodes only, never innerHTML.
+function render(text) {
+  const out = document.createDocumentFragment()
+  String(text || '').split(/```[^\n]*\n?/).forEach((part, index) => {
+    if (index % 2) { out.append(el('pre', { textContent: part.replace(/\n$/, '') })); return }
+    for (const para of part.split(/\n{2,}/)) {
+      if (!para.trim()) continue
+      const p = el('p')
+      para.split(/(`[^`\n]+`)/).forEach((bit, i) => p.append(i % 2 ? el('code', { textContent: bit.slice(1, -1) }) : bit))
+      out.append(p)
+    }
+  })
+  return out
+}
+
+function schedule(fn, ms) {
+  clearTimeout(state.timer)
+  state.timer = setTimeout(async () => { if (!document.hidden) await fn().catch(fail); schedule(fn, ms) }, ms)
+}
+
+function fail(error) {
+  online(false)
+  if (error instanceof Unpaired) { localStorage.removeItem(KEY); state.token = ''; return pair(error.message) }
+  const status = document.querySelector('.status')
+  if (status) status.textContent = error.message
+}
+
+function chrome({ title, back = false, add = false, composer = false }) {
+  $('title').textContent = title
+  $('back').classList.toggle('hidden', !back)
+  $('add').classList.toggle('hidden', !add)
+  $('composer').classList.toggle('hidden', !composer)
+  $('stop').classList.add('hidden')
+}
+
+function pair(reason = '') {
+  clearTimeout(state.timer)
+  chrome({ title: 'Pair this phone' })
+  const input = el('input', { id: 'code', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, placeholder: 'Pairing link or code' })
+  const status = el('div', { className: 'status', role: 'status', textContent: reason })
+  const go = el('button', { className: 'primary', type: 'submit', textContent: 'Pair' })
+  const form = el('form', { className: 'plate struck' },
+    el('span', { className: 'chip', textContent: 'die 00 · pairing' }),
+    el('h2', { textContent: 'Strike a connection.' }),
+    el('p', { textContent: 'In NovaDesk open Settings → Connections → Phone. In NovaCode run /remote start mobile. Paste the pairing link or its code here.' }),
+    el('label', { htmlFor: 'code', textContent: 'Pairing link or code' }), input, el('div', { style: 'height:.8rem' }), go, status)
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    const value = input.value.trim()
+    const match = value.match(/token=([^&\s]+)/)
+    state.token = match ? decodeURIComponent(match[1]) : value
+    if (!state.token) return
+    localStorage.setItem(KEY, state.token)
+    start()
+  }
+  $('main').replaceChildren(form)
+}
+
+async function start() {
+  if (!state.token) return pair()
+  try {
+    const info = await call('initialize')
+    state.host = info?.serverInfo?.name === 'novacode-cli' ? 'NovaCode CLI' : 'NovaDesk'
+    $('host').textContent = state.host
+    online(true)
+    showTasks()
+  } catch (error) { fail(error) }
+}
+
+async function loadTasks() {
+  const listing = await call('list_tasks')
+  online(true)
+  state.tasks = listing.tasks || []
+  state.live = listing.liveTaskId
+  return listing
+}
+
+async function showTasks() {
+  state.open = null
+  chrome({ title: 'Tasks', add: state.host === 'NovaDesk' })
+  $('main').replaceChildren(el('div', { className: 'status', role: 'status' }))
+  const draw = async () => {
+    await loadTasks()
+    // The CLI has one session: the list would be a needless tap.
+    if (state.host === 'NovaCode CLI' && state.tasks.length === 1) return showTask(state.tasks[0].id)
+    if (state.open) return
+    const list = el('ul', { className: 'tasks' })
+    state.tasks.forEach((task, index) => {
+      const live = task.id === state.live || task.state === 'running'
+      const button = el('button', { type: 'button' },
+        el('span', { className: 'n', textContent: String(index + 1).padStart(2, '0') }),
+        el('span', { className: 't', textContent: task.title || 'Untitled' }),
+        el('span', { className: 'chip', textContent: live ? 'live' : task.column || task.state || '' }),
+        el('span', { className: 'm', textContent: [task.agent, task.model, task.items + ' items'].filter(Boolean).join(' · ') }))
+      button.onclick = () => showTask(task.id)
+      list.append(el('li', {}, button))
+    })
+    $('main').replaceChildren(state.tasks.length ? list : el('p', { className: 'empty', textContent: 'No tasks yet.' }),
+      el('div', { className: 'status', role: 'status' }))
+  }
+  await draw().catch(fail)
+  if (!state.open) schedule(draw, 4000)
+}
+
+async function readAll(taskId) {
+  // ponytail: rereads the whole transcript each poll; page from the end if long tasks feel slow.
+  let offset = 0, messages = [], page
+  do {
+    page = await call('read_task', { taskId, offset })
+    messages = messages.concat(page.messages || [])
+    offset = page.nextOffset
+  } while (offset != null)
+  return { ...page, messages }
+}
+
+function bubble(message) {
+  if (message.role === 'tool') {
+    const mark = message.ok === false ? el('span', { className: 'bad', textContent: '✗' })
+      : message.ok ? el('span', { className: 'ok', textContent: '✓' }) : el('span', { textContent: '…' })
+    return el('details', { className: 'tool' }, el('summary', {}, mark, message.label || 'tool'),
+      el('pre', { textContent: [message.input, message.output].filter(Boolean).join('\n\n').slice(0, 6000) }))
+  }
+  const who = message.role === 'user' ? 'You' : message.role === 'assistant' ? (message.author || 'Nova') : message.role
+  return el('div', { className: 'msg ' + message.role }, el('div', { className: 'who', textContent: who }), render(message.text))
+}
+
+async function showTask(taskId) {
+  state.open = taskId
+  state.seen = 0
+  const task = state.tasks.find((entry) => entry.id === taskId)
+  chrome({ title: task?.title || 'Task', back: state.host === 'NovaDesk', composer: true })
+  const log = el('div', { className: 'log' })
+  $('main').replaceChildren(log, el('div', { className: 'status', role: 'status' }))
+  let last = ''
+  const draw = async () => {
+    if (state.open !== taskId) return
+    const transcript = await readAll(taskId)
+    online(true)
+    const running = transcript.state === 'running'
+    $('stop').classList.toggle('hidden', !running || state.host !== 'NovaDesk')
+    const signature = JSON.stringify(transcript.messages)
+    if (signature === last) return
+    last = signature
+    const pinned = $('main').scrollHeight - $('main').scrollTop - $('main').clientHeight < 80
+    log.replaceChildren(...transcript.messages.map((message, index) => {
+      const node = bubble(message)
+      if (index >= state.seen) node.classList.add('struck')
+      return node
+    }))
+    state.seen = transcript.messages.length
+    if (running) log.append(el('div', { className: 'msg notice', textContent: 'Nova is working…' }))
+    if (pinned || state.busy) $('main').scrollTop = $('main').scrollHeight
+    state.busy = false
+  }
+  await draw().catch(fail)
+  schedule(draw, 2000)
+}
+
+async function send() {
+  const text = $('input').value.trim()
+  if (!text || !state.open) return
+  $('send').disabled = true
+  try {
+    await call('send_message', { taskId: state.open, text })
+    $('input').value = ''
+    state.busy = true
+    grow()
+  } catch (error) { fail(error) }
+  finally { $('send').disabled = false }
+}
+
+function grow() { const input = $('input'); input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px' }
+
+$('send').onclick = send
+$('input').addEventListener('input', grow)
+$('input').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && matchMedia('(hover: hover)').matches) { event.preventDefault(); send() }
+})
+$('back').onclick = () => showTasks()
+$('stop').onclick = () => state.open && call('interrupt_task', { taskId: state.open }).catch(fail)
+$('add').onclick = async () => {
+  try { const task = await call('create_task', { title: 'From phone' }); await loadTasks(); showTask(task.taskId) } catch (error) { fail(error) }
+}
+
+start()
+</script>
+</body>
+</html>

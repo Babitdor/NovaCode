@@ -22,7 +22,7 @@ per row. Nothing may be deleted from `novacode_cli/tui/` until every row is
   modules (65 real + `__init__.py`), verified with
   `Get-ChildItem novacode_cli/tui -File -Filter *.py`. The ledger lists the real
   66.
-* Command handlers: **54** modules under `novacode_cli/commands/` (plus
+* Command handlers: **55** modules under `novacode_cli/commands/` (plus
   `__init__.py`). `/help`, `/clear`, `/quit` and `/exit` are also special-cased
   directly inside `commands/commands.py` before the registry, so that module has
   its own row.
@@ -123,7 +123,7 @@ per row. Nothing may be deleted from `novacode_cli/tui/` until every row is
 | `novacode_cli/tui/provider_signin.py` | not-started | Owned by this wave; no ratatui counterpart yet. |
 | `novacode_cli/tui/mcp_tools_screen.py` | not-started | Owned by this wave; no ratatui counterpart yet. |
 
-## `novacode_cli/commands/` (54 modules)
+## `novacode_cli/commands/` (55 modules)
 
 Command names are the literal `registry.register("<name>", ...)` values found in
 that module; `—` means the module is a helper, events module or special-cased
@@ -155,6 +155,7 @@ path with no registry entry of its own.
 | `novacode_cli/commands/lite_mode_handler.py` | `lite-mode` | not-started | Picked by wave 2 (command handlers + pickers) unless its UI is screen-only. |
 | `novacode_cli/commands/log_commands.py` | `log` | not-started | Picked by wave 2 (command handlers + pickers) unless its UI is screen-only. |
 | `novacode_cli/commands/mcp_handler.py` | `mcp` | not-started | Picked by wave 2 (command handlers + pickers) unless its UI is screen-only. |
+| `novacode_cli/commands/mobile_remote.py` | — | not-started | No registry entry; `/remote start mobile` (NovaConnect) is reached from `commands.py`. |
 | `novacode_cli/commands/model_handler.py` | `model` | server-side | `/model` (list + set by argument) routed through `UIPort` in increment 1. |
 | `novacode_cli/commands/notifications_handler.py` | `notifications` | server-side | Served by the port (list/dismiss/approve/clear) with the same `SessionState` calls the Textual handler makes. Evidence: `tests/test_tui_session_commands.py`. |
 | `novacode_cli/commands/onboard_handler.py` | `onboard` | not-started | Picked by wave 2 (command handlers + pickers) unless its UI is screen-only. |
