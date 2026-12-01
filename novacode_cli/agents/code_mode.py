@@ -403,6 +403,38 @@ direct snapshots are merged by task text; the last status for the same text wins
 snapshot when removing tasks.
 """
 
+# Appended after CODE_MODE_GUIDANCE in Team mode, so the guidance above ("eval is your
+# primary surface", "use task for agents") cannot pull the lead away from its team.
+CODE_MODE_TEAM_LEAD = """
+## Code Mode in Team mode
+You are leading Team mode, and it comes first. eval is for your own reads, edits and
+checks; it does not reach your teammates. Plan the request, then start Serena, Nora,
+Ralph or Bambi with the summon_agent tool, called directly as its own tool call (one per
+agent), before doing the work yourself. Talk to them with the direct team_message tool.
+Never start a teammate with task(...), tools.call(...) or anything else inside eval: a
+teammate exists only when summon_agent started it. An @serena, @nora, @ralph or @bambi
+request means summon_agent too, not task.
+"""
+
+CODE_MODE_TEAM_MEMBER = """
+## Code Mode in Team mode
+You are a member of a team. eval is for your own work. Message the lead and your teammates
+with the team_message tool, called directly as its own tool call, never inside eval.
+"""
+
+
+def _team_guidance(tools: list) -> str:
+    """The Team-mode addendum for this request, or "" outside Team mode."""
+    from novacode_cli.agents.profiles import active_profile
+    from novacode_cli.config.plan_mode import active_plan_session
+
+    names = {t.get("name") if isinstance(t, dict) else t.name for t in tools}
+    if getattr(active_plan_session.get(), "team_member", False) is True:
+        return CODE_MODE_TEAM_MEMBER if "team_message" in names else ""
+    if active_profile() == "team" and "summon_agent" in names:
+        return CODE_MODE_TEAM_LEAD
+    return ""
+
 
 def code_mode_surface(tools: list) -> list:
     """Filter schemas only; the owning ToolNode retains the complete inventory."""
@@ -702,9 +734,11 @@ class CodeModeMiddleware(CodeInterpreterMiddleware):
             ):
                 return request
 
+            surface = code_mode_surface(request.tools)
+            guidance = CODE_MODE_GUIDANCE + _team_guidance(surface)
             return request.override(
-                tools=code_mode_surface(request.tools),
-                system_message=append_to_system_message(request.system_message, CODE_MODE_GUIDANCE),
+                tools=surface,
+                system_message=append_to_system_message(request.system_message, guidance),
             )
         return request.override(
             tools=[

@@ -1278,3 +1278,42 @@ def test_bambi_is_a_full_member_of_the_arsenal():
     assert "I'm already awake. Show me the cursed logs." in prompt
     assert "Say it once at most" in prompt, "the catchphrase is not filler"
     assert "never declare a heisenbug fixed" in prompt.lower()
+
+
+@pytest.mark.parametrize(
+    ("profile", "member", "expected"),
+    [
+        ("team", False, "start Serena, Nora,\nRalph or Bambi with the summon_agent tool"),
+        ("nova", True, "Message the lead and your teammates\nwith the team_message tool"),
+        ("nova", False, None),
+        ("serena", False, None),
+    ],
+)
+def test_code_mode_keeps_the_team_on_its_direct_tools(profile, member, expected):
+    """Code Mode's "eval first, task for agents" guidance must not pull a Team lead
+    away from summon_agent: the Team addendum comes after it and wins."""
+    from novacode_cli.agents.code_mode import CodeModeMiddleware
+    from novacode_cli.core.profile_workers import team_message
+    from tests.test_prime import Model
+
+    mode = CodeModeMiddleware()
+    tools = [*mode.tools, summon_agent, team_message, autoresearch_playbook]
+    session = SimpleNamespace(agent_profile=profile, plan_mode_enabled=False, team_member=member)
+    token = active_plan_session.set(session)
+    try:
+        request = ModelRequest(
+            model=Model(responses=[]), tools=tools, messages=[],
+            system_message=SystemMessage("Base instructions"), state={},
+        )
+        prepared = mode._model_request(request, enabled=True)
+    finally:
+        active_plan_session.reset(token)
+    names = {t.name if hasattr(t, "name") else t.get("name") for t in prepared.tools}
+    assert {"eval", "summon_agent", "team_message"} <= names, "team tools stay direct"
+    prompt = prepared.system_message.text
+    assert "primary control surface" in prompt
+    if expected is None:
+        assert "Code Mode in Team mode" not in prompt
+    else:
+        assert expected in prompt
+        assert prompt.index("Code Mode in Team mode") > prompt.index("primary control surface")
