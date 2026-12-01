@@ -370,6 +370,14 @@ def feed(status: RemoteStatusLine, event: object) -> None:
     """
     from novacode_cli import ui_events as ev
 
+    # A bridge that renders turns natively (NovaConnect) takes the raw events.
+    sink = getattr(status._edit, "events", None)
+    if sink is not None:
+        try:
+            sink(event)
+        except Exception:  # noqa: BLE001 - a broken sink must not stop the status line
+            logger.debug("Remote event sink failed", exc_info=True)
+
     if isinstance(event, ev.ReasoningDelta):
         status.note_text(event.text, kind="reasoning")
     elif isinstance(event, ev.TextDelta):

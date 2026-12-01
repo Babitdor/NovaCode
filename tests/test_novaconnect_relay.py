@@ -426,3 +426,39 @@ def test_remote_commands_pair_list_and_revoke_through_the_running_relay(
         assert manager.started[-1] is None
 
     asyncio.run(scenario())
+
+
+def test_remote_stop_mobile_stops_the_phone_bridge_and_it_stays_stopped(monkeypatch) -> None:
+    """`/remote stop mobile` named a bridge id that never exists (ids are mobile:<port>):
+    it printed success and left the phone connected."""
+    from novacode_cli.remote.bridge import BridgeConfig, RemoteBridgeManager, RemotePlatform
+
+    class Bridge:
+        stopped = False
+
+        async def run(self):
+            await asyncio.Event().wait()
+
+        async def stop(self):
+            Bridge.stopped = True
+
+    async def scenario():
+        manager = RemoteBridgeManager(asyncio.Queue())
+        bridge = Bridge()
+        task = asyncio.create_task(bridge.run())
+        config = BridgeConfig(RemotePlatform.MOBILE, "t" * 43, "47801")
+        manager._bridges["mobile:47801"] = {"config": config, "bridge": bridge, "task": task}
+        assert manager.resolve_bridge_ids("nope") == []
+        assert manager.resolve_bridge_ids("mobile") == ["mobile:47801"]
+        assert await manager.stop_bridge("mobile") == ["mobile:47801"]
+        assert task.cancelled() and Bridge.stopped and manager._bridges == {}
+
+        # The watchdog never revives a bridge that was stopped on purpose.
+        manager._bridges["mobile:47801"] = {"config": config, "bridge": bridge, "task": task}
+        monkeypatch.setattr(RemoteBridgeManager, "_WATCHDOG_INTERVAL", 0)
+        watchdog = asyncio.create_task(manager._watchdog())
+        await asyncio.sleep(0.05)
+        watchdog.cancel()
+        assert manager._bridges["mobile:47801"]["task"] is task, "not restarted"
+
+    asyncio.run(scenario())

@@ -796,43 +796,48 @@ class RemoteBridgeManager:
             logger.error(f"Failed to start Discord bridge with auto channel: {e}")
             return False, f"Failed to start Discord bridge: {e}"
 
-    async def stop_bridge(self, bridge_id: str | None = None) -> None:
-        """Stop a specific bridge or all bridges.
+    def resolve_bridge_ids(self, name: str) -> list[str]:
+        """Bridge ids ``name`` refers to: an exact id, or every bridge of a platform.
+
+        ``/remote stop mobile`` must stop the NovaConnect bridge, whose id is
+        ``mobile:<port>``; matching only exact ids made it a silent no-op.
+        """
+        if name in self._bridges:
+            return [name]
+        platform = name.lower().removesuffix(":")
+        return [bid for bid, entry in self._bridges.items() if entry["config"].platform.value == platform]
+
+    async def stop_bridge(self, bridge_id: str | None = None) -> list[str]:
+        """Stop a specific bridge (by id or platform name) or all bridges.
 
         Args:
-            bridge_id: If given, stop this specific bridge. Otherwise stop all.
+            bridge_id: If given, stop this bridge, or every bridge of this
+                platform. Otherwise stop all.
+
+        Returns:
+            The ids of the bridges that were stopped.
         """
-        if bridge_id:
-            entry = self._bridges.pop(bridge_id, None)
-            if entry:
-                task = entry.get("task")
-                bridge = entry.get("bridge")
-                if task and not task.done():
-                    task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
-                if bridge and hasattr(bridge, "stop"):
-                    await bridge.stop()
-        else:
-            for bid, entry in list(self._bridges.items()):
-                task = entry.get("task")
-                bridge = entry.get("bridge")
-                if task and not task.done():
-                    task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
-                if bridge and hasattr(bridge, "stop"):
-                    await bridge.stop()
-            self._bridges.clear()
+        ids = self.resolve_bridge_ids(bridge_id) if bridge_id else list(self._bridges)
+        # Out of the registry before anything awaits: the watchdog restarts any
+        # registered bridge whose task has ended, and a cancelled one has.
+        entries = [(bid, self._bridges.pop(bid)) for bid in ids]
+        for _bid, entry in entries:
+            task = entry.get("task")
+            bridge = entry.get("bridge")
+            if task and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            if bridge and hasattr(bridge, "stop"):
+                await bridge.stop()
         self._running = any(
             entry.get("task") and not entry["task"].done() for entry in self._bridges.values()
         )
         if not self._running and self._watchdog_task and not self._watchdog_task.done():
             self._watchdog_task.cancel()
+        return ids
 
     async def _watchdog(self) -> None:
         """Periodically check that bridge tasks are alive and restart crashed ones.
@@ -853,6 +858,8 @@ class RemoteBridgeManager:
                         # Still alive — reset the failure counter.
                         self._restart_counts.pop(bridge_id, None)
                         continue
+                    if task.cancelled():
+                        continue  # stopped on purpose: never bring it back
 
                     count = self._restart_counts.get(bridge_id, 0)
                     if count >= self._MAX_RESTARTS:
@@ -911,8 +918,8 @@ class RemoteBridgeManager:
                                 on_status=self._on_status,
                                 relay=relay,
                             )
-                            bridge._items = getattr(previous, "_items", [])
-                            bridge._next_id = getattr(previous, "_next_id", 0)
+                            if previous is not None and hasattr(previous, "adopt"):
+                                bridge.adopt(previous)  # the transcripts survive a restart
                             new_task = asyncio.create_task(
                                 bridge.run(), name=f"mobile-bridge-{bridge_id}"
                             )

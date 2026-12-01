@@ -105,6 +105,22 @@ class ReadCapture:
                     else max(1, len(raw.splitlines()))
                 )
                 suggested = max(1, int(window_lines * len(display) / max(1, len(rendered)) * 0.8))
+                lines = raw.split("\n")
+                widest = max(range(len(lines)), key=lambda i: len(lines[i]))
+                if len(lines[widest]) >= len(display) * 0.8:
+                    # No limit helps: read_file pages by line and this one line
+                    # alone overflows a read. Saying "smaller limit" made models
+                    # retry limit=4, 3, 1… until they gave up.
+                    line_no = page.start_line + widest
+                    message = (
+                        f"Line {line_no} is ~{len(lines[widest]):,} characters, longer than one "
+                        "read can show; read_file cannot page inside a line. Read the rest of "
+                        "the file around it (offset/limit that skip that line), search it with "
+                        "grep, or take a slice with execute: "
+                        f"(Get-Content <file>)[{line_no - 1}].Substring(0, 4000) in PowerShell, "
+                        f"sed -n '{line_no}p' <file> | cut -c1-4000 in Bash."
+                    )
+                    raise ValueError(message)
                 message = (
                     "Read output was transformed or truncated by the display pipeline "
                     f"(showing ~{len(display):,} of ~{len(rendered):,} rendered characters "

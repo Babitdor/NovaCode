@@ -25,6 +25,19 @@ HOST_CANCEL_GRACE = 0.5
 REPL_START_TIMEOUT = 30
 
 BOOTSTRAP = """
+// A failed host call arrives as {"__nova_error": {...}} rather than a thrown
+// host exception, which QuickJS reduces to "HostError: Host function failed".
+// Rethrow it here with the real type and message, so `catch (e)` can read them.
+globalThis.__nova_mcp = ((host) => (args) => host(args).then((raw) => {
+  if (typeof raw === 'string' && raw.startsWith('{"__nova_error"')) {
+    const detail = JSON.parse(raw).__nova_error;
+    const error = new Error(detail.message);
+    error.name = detail.type;
+    error.kind = detail.kind;
+    throw error;
+  }
+  return raw;
+}))(globalThis.__nova_mcp);
 // JSON.stringify silently DROPS undefined values, so `{file_path: x}` with an
 // undefined `x` reaches the host as {} — the schema gate sees a missing key,
 // and a tool that reads it crashes deep inside ("cannot read property 'trim'

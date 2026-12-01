@@ -326,6 +326,19 @@ commands and the combined sharing dashboard were removed.
   This computer's identity lives in `~/.nova/novaconnect.json`.
 - Tool approvals for turns the phone starts appear on the phone (Approve or
   Reject) instead of turning on auto-approve.
+- **The phone draws the session natively.**
+  - Streaming replies, collapsible thinking, and tool calls with their input,
+    output and diffs.
+  - The plan, subagents with live progress, Team mode's messages, and images
+    Nova shows or reads.
+  - Questions with their options as buttons.
+- **Sessions.** Each `/session new` tab is its own conversation on the phone, as
+  a Telegram topic is.
+- **Sending from the phone.** Slash commands and skills autocomplete, and photos
+  can be attached. Voice notes are transcribed here with the `voice` extra.
+  Messages sent while Nova works steer it.
+- **Instant updates.** Over the relay, the session tells the phone when
+  something changed, so updates arrive at once.
 - `/remote devices` lists paired phones and whether they are online;
   `/remote revoke <name|id|all>` cuts one off at once. The connection
   reconnects by itself, and the phone shows when this computer is offline.

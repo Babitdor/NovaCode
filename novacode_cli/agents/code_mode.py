@@ -48,6 +48,10 @@ MAX_ARGUMENT_CHARS = 100000
 #: the snippet's own wall budget.
 _SLEEP_CAP_MS = 10_000
 MAX_OUTPUT_CHARS = 12000
+MAX_ERROR_CHARS = 4000
+# read_file pages by line, and one read shows ~50k characters: a saved result
+# that is a single 60k-character line could never be read back.
+SAVED_LINE_CHARS = 2000
 MAX_CHECKPOINTS = 8
 MAX_CHECKPOINT_BYTES = 4096
 logger = logging.getLogger(__name__)
@@ -67,6 +71,46 @@ def _failure_kind(exc: Exception) -> str:
     if "validation" in detail or "invalid tool arguments" in detail:
         return "validation"
     return "tool_error"
+
+
+_TOOL_ALIASES = {
+    "list_files": "ls",
+    "list_dir": "ls",
+    "list_directory": "ls",
+    "read": "read_file",
+    "cat": "read_file",
+    "write": "write_file",
+    "bash": "execute",
+    "shell": "execute",
+    "run_command": "execute",
+    "find_files": "glob",
+    "search_files": "grep",
+}
+
+
+def _exit_code(result: ToolMessage) -> object:
+    """The command's exit code: the backend shell sets it at the top, the local one nests it."""
+    artifact = result.artifact if isinstance(result.artifact, dict) else {}
+    evidence = artifact.get("nova_execution")
+    if "exit_code" in artifact:
+        return artifact["exit_code"]
+    return evidence.get("exit_code") if isinstance(evidence, dict) else None
+
+
+def _with_type(exc: BaseException) -> str:
+    """``Type: message``, without repeating a type a rethrown host error already names."""
+    text = _error_text(exc)
+    prefix = f"{type(exc).__name__}: "
+    return text if text.startswith(prefix) else prefix + text
+
+
+def _split_long_lines(text: str) -> str:
+    """Break lines longer than one read can show, so the saved file can be paged."""
+    return "\n".join(
+        line[i : i + SAVED_LINE_CHARS]
+        for line in text.split("\n")
+        for i in range(0, len(line) or 1, SAVED_LINE_CHARS)
+    )
 
 
 def _error_text(exc: BaseException) -> str:
@@ -894,7 +938,19 @@ class CodeModeMiddleware(CodeInterpreterMiddleware):
                     # path on the first line; the old last-line slice hid it.
                     "message": _error_text(exc).splitlines()[0][:300] if str(exc).strip() else "",
                 }
-                raise
+                # Raising here reaches the script as a bare "HostError: Host
+                # function failed", so a snippet that catches it never learns
+                # why. Hand the error over as data; the bootstrap rethrows it.
+                return json.dumps(
+                    {
+                        "__nova_error": {
+                            "type": type(exc).__name__,
+                            "kind": step["error"]["kind"],
+                            "message": _error_text(exc)[:MAX_ERROR_CHARS],
+                        }
+                    },
+                    ensure_ascii=False,
+                )
 
         try:
             thread = _resolve_thread_id(self._fallback_thread_id)
@@ -927,18 +983,32 @@ class CodeModeMiddleware(CodeInterpreterMiddleware):
             if checkpoints:
                 body["checkpoints"] = checkpoints
             if truncated:
+                text = isinstance(result, str)
                 saved = await asyncio.to_thread(
                     save_tool_result,
                     self._offload_dir,
                     request.tool_call["id"] or "selected-result",
                     request.tool_call["name"],
-                    json.dumps(result, ensure_ascii=True, allow_nan=False),
+                    _split_long_lines(result)
+                    if text
+                    # Indented so read_file can page it; still exact JSON.
+                    else json.dumps(result, ensure_ascii=True, allow_nan=False, indent=1),
                 )
                 if saved is not None:
-                    body["output_file"] = {"path": saved, "encoding": "utf-8", "format": "json"}
+                    body["output_file"] = {
+                        "path": saved,
+                        "encoding": "utf-8",
+                        "format": "text" if text else "json",
+                    }
                 body["notice"] = (
                     "Preview is incomplete. Read output_file.path for the complete selected "
-                    "result, encoded as UTF-8 JSON. Do not replay completed side effects."
+                    + (
+                        f"result as text (lines over {SAVED_LINE_CHARS} characters are split); "
+                        "page it with read_file offset/limit."
+                        if text
+                        else "result, encoded as UTF-8 JSON."
+                    )
+                    + " Do not replay completed side effects."
                     if saved is not None
                     else "Preview is incomplete. Saving failed or offload storage "
                     "is unavailable; no recoverable file was saved. Inspect smaller slices of "
@@ -962,7 +1032,7 @@ class CodeModeMiddleware(CodeInterpreterMiddleware):
                 "error": (
                     str(failure)
                     if isinstance(exc, asyncio.CancelledError)
-                    else f"{type(failure).__name__}: {_error_text(failure)}"[:4000]
+                    else _with_type(failure)[:4000]
                 ),
                 "calls": calls,
                 "failed_calls": failures,
@@ -1014,8 +1084,21 @@ class CodeModeMiddleware(CodeInterpreterMiddleware):
         if target is None:
             from novacode_cli.agents.arg_repair import _nearest
 
-            near = _nearest(params.tool_name, sorted(public)) if params.tool_name else None
-            hint = f"did you mean '{near}'?" if near else "use tools.list()"
+            # Names models carry over from other agents; spelling distance
+            # sent `list_files` to `edit_file`.
+            alias = _TOOL_ALIASES.get(params.tool_name or "")
+            near = (
+                alias
+                if alias in public
+                else _nearest(params.tool_name, sorted(public))
+                if params.tool_name
+                else None
+            )
+            hint = (
+                f"did you mean '{near}'? tools.describe('{near}') lists its arguments"
+                if near
+                else "use tools.list()"
+            )
             raise ValueError(f"Unknown or unsupported tool '{params.tool_name}'; {hint}.")
         if params.action == "describe":
             from novacode_cli.agents.tool_contracts import native_returns
@@ -1385,7 +1468,15 @@ class CodeModeMiddleware(CodeInterpreterMiddleware):
             # Reads the file back and builds the unified diff; blocking I/O, so it
             # stays off the event loop like the snapshot that preceded it.
             await asyncio.to_thread(tracker.complete_with_message, result)
-        if result.status == "error":
+        exit_code = _exit_code(result) if target.name == "execute" else None
+        # Positive only: a killed command (negative code), a timeout or a
+        # blocked command is still a failure.
+        if result.status == "error" and isinstance(exit_code, int) and exit_code > 0:
+            # The command ran and exited non-zero. Its output is the answer
+            # (a test failure, a missing folder), as in a shell; the text ends
+            # with "Exit code: N" and the outcome records it.
+            step["exit_code"] = exit_code
+        elif result.status == "error":
             raise ValueError(str(result.content))
         value = self._result_value(result)
         if target.name in {"read_file", "write_file", "edit_file", "ls", "glob", "grep"} and (

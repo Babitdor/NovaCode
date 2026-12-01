@@ -1845,6 +1845,8 @@ class NovaApp(App):
         color: $text-muted;
     }
     #composer-actions > #agent-toggle { background: $primary 18%; color: $text; text-style: bold; }
+    #composer-actions > #phone-badge { display: none; }
+    #composer-actions > #phone-badge.shown { display: block; background: $success 18%; color: $success; text-style: bold; }
     #composer-actions > Button.enabled {
         background: $accent 18%;
         color: $accent;
@@ -2853,6 +2855,11 @@ class NovaApp(App):
                 )
                 yield Static("", id="composer-gap")
                 yield Button(
+                    "Phone",
+                    id="phone-badge",
+                    tooltip="NovaConnect: a phone can reach this session. Open /remote.",
+                )
+                yield Button(
                     "Code Mode",
                     id="code-mode-toggle",
                     tooltip="Compose Nova and MCP tool calls with JavaScript.",
@@ -3169,6 +3176,7 @@ class NovaApp(App):
         # outside any single command (e.g. the agent runs `git checkout`), so
         # refresh on a slow timer (branch git runs off-thread, so it's cheap).
         self.set_interval(3.0, self._refresh_info_bar)
+        self.set_interval(2.0, self._refresh_phone_badge)
         self.set_interval(2.0, self._refresh_home_dashboard)
         self.theme_changed_signal.subscribe(self, lambda _theme: self._refresh_home_dashboard())
         # Load slash commands contributed by enabled plugins (TUI dispatch).
@@ -5945,8 +5953,22 @@ class NovaApp(App):
         )
 
     def _remote_topic_bridges(self) -> list:
-        """Adapters implementing per-session topics or Discord threads."""
-        return [*self._remote_telegram_bridges(), *NovaApp._remote_discord_bridges(self)]
+        """Adapters implementing per-session topics or Discord threads (and NovaConnect's sessions)."""
+        return [
+            *self._remote_telegram_bridges(),
+            *NovaApp._remote_discord_bridges(self),
+            *NovaApp._remote_mobile_bridges(self),
+        ]
+
+    def _remote_mobile_bridges(self) -> list:
+        """NovaConnect phone bridges: each session is a task, like a Telegram topic."""
+        from novacode_cli.remote.bridge import RemotePlatform
+
+        try:
+            manager = getattr(self._remote_owner_state(), "_remote_bridge_manager", None)
+            return manager.bridges(RemotePlatform.MOBILE) if manager is not None else []
+        except Exception:  # noqa: BLE001 - no session yet, or no remote manager
+            return []
 
     def _remote_owner_state(self) -> SessionState:
         """The root owns the connection even while a child tab is visible."""
@@ -5983,7 +6005,7 @@ class NovaApp(App):
 
         bridges = [
             bridge
-            for bridge in self._remote_telegram_bridges()
+            for bridge in (*self._remote_telegram_bridges(), *NovaApp._remote_mobile_bridges(self))
             if hasattr(bridge, "sync_command_menu")
         ]
         if not bridges:
@@ -13354,6 +13376,35 @@ class NovaApp(App):
         self._refresh_status()
         self._refresh_composer_info()
         self._w("#prompt", PromptInput).focus()
+
+    def _refresh_phone_badge(self) -> None:
+        """Show, beside the composer, that NovaConnect is on and how many phones are online."""
+        try:
+            badge = self.query_one("#phone-badge", Button)
+        except NoMatches:
+            return
+        bridges = [b for b in NovaApp._remote_mobile_bridges(self) if getattr(b, "is_connected", False)]
+        if not bridges:
+            badge.set_class(False, "shown")
+            return
+        relay = next((b.relay for b in bridges if getattr(b, "relay", None) is not None), None)
+        if relay is not None:
+            online = sum(1 for d in relay.devices() if d.get("online"))
+            label = f"● Phone · {online}" if online else "◌ Phone"
+            tip = (
+                f"NovaConnect over {relay.relay}: {online} phone{'s' if online != 1 else ''} online"
+                f" of {len(relay.devices())} paired. Open /remote to pair or stop."
+            )
+        else:
+            label, tip = "● Phone · Wi-Fi", "NovaConnect on this network only. Open /remote to stop it."
+        if str(badge.label) != label:
+            badge.label = label
+        badge.tooltip = tip
+        badge.set_class(True, "shown")
+
+    @on(Button.Pressed, "#phone-badge")
+    async def _phone_badge_pressed(self) -> None:
+        self.run_worker(self._run_remote_screen(), group="live_ui_command", exclusive=False)
 
     @on(Button.Pressed, "#code-mode-toggle")
     async def _code_mode_toggle_pressed(self, event: Button.Pressed) -> None:

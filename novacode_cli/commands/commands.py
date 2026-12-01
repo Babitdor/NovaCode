@@ -802,7 +802,7 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
         console.print("  [dim]/remote start mobile [--relay URL | --local] [--new-code]   (NovaConnect phone app)[/dim]")
         console.print("  [dim]/remote devices · /remote revoke <name|id|all>   (NovaConnect phones)[/dim]")
         console.print("  [dim]/remote allow-user telegram USER_ID  |  /remote deny-user telegram USER_ID[/dim]")
-        console.print("  [dim]/remote test  |  /remote stop  |  /remote forget[/dim]")
+        console.print("  [dim]/remote test  |  /remote stop [mobile|telegram|discord|ID]  |  /remote forget[/dim]")
 
         if not ("discord" in saved and saved.get("discord", {}).get("token")):
             console.print()
@@ -831,8 +831,22 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
     # ── /remote stop BRIDGE_ID ─────────────────────────────────────
     stop_match = re.match(r"stop\s+(\S+)", args, re.IGNORECASE)
     if stop_match:
+        from rich.markup import escape
+
         bridge_id = stop_match.group(1)
-        forget_connection(session_state, bridge_id)
+        # `mobile`, `telegram`… name every bridge of that platform; an id names one.
+        resolve = getattr(manager, "resolve_bridge_ids", None)
+        stopped = resolve(bridge_id) if callable(resolve) else [bridge_id]
+        if not stopped:
+            console.print()
+            console.print(
+                f"  [yellow]No running bridge is called {escape(bridge_id)}.[/yellow] "
+                "/remote status lists them; /remote stop stops all."
+            )
+            console.print()
+            return True
+        for stopped_id in stopped:
+            forget_connection(session_state, stopped_id)
         await manager.stop_bridge(bridge_id)
         # If no more active bridges, restore auto-approve
         if not manager.active_bridges and session_state._pre_remote_auto_approve is not None:
@@ -841,7 +855,7 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
             if not session_state.auto_approve:
                 console.print("  [dim]Auto-approve restored to off.[/dim]")
         console.print()
-        console.print(f"  [green]\u2713[/green] Bridge {bridge_id} stopped")
+        console.print(f"  [green]\u2713[/green] Stopped {escape(', '.join(stopped))}")
         console.print()
         return True
 

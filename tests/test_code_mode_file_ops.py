@@ -37,6 +37,17 @@ def _fresh_tracker():
     reset_session_file_op_tracker()
 
 
+@pytest.fixture(autouse=True)
+def _tmp_is_the_workspace(tmp_path: Path):
+    # These tests are about diffs. Since file tools always ask before touching
+    # a path outside the workspace, edits under tmp_path need it to be one.
+    from novacode_cli import path_approval
+
+    path_approval.register_workspace_root(tmp_path)
+    yield
+    path_approval._SERVED_WORKSPACES.discard(tmp_path.resolve())
+
+
 def _write_tool(path: Path, *, explode: bool = False, new_text: str = "ONE") -> object:
     @tool("edit_file")
     def edit_file(file_path: str, old_string: str, new_string: str) -> str:

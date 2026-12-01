@@ -6100,6 +6100,10 @@ class RemoteScreen(ModalScreen[None]):
     RemoteScreen #remote-access-buttons Button { margin-right: 1; }
     RemoteScreen #remote-access-hint { margin-top: 1; color: $text-muted; }
     RemoteScreen #remote-authorized-users { height: auto; color: $text-muted; }
+    RemoteScreen #remote-phone-hint { color: $text-muted; }
+    RemoteScreen #remote-qr-box { height: auto; max-height: 40; display: none; }
+    RemoteScreen #remote-qr-box.shown { display: block; }
+    RemoteScreen #remote-qr { width: auto; }
     RemoteScreen #modal-buttons {
         layout: grid; grid-size: 3; grid-columns: 1fr 1fr 1fr;
         grid-gutter: 1; height: auto;
@@ -6143,6 +6147,17 @@ class RemoteScreen(ModalScreen[None]):
                 "Telegram: each Nova window gets a session topic. Enable Topics for the bot's private chat, or use a Topics-enabled group with Manage Topics permission.",
                 id="remote-topics-hint",
             )
+            yield Input(
+                placeholder="NovaConnect relay address for the phone (blank = saved; none = this Wi-Fi only)",
+                id="remote-relay",
+            )
+            yield Static(
+                "Phone: Start Phone shows a QR code for the NovaConnect app. With a relay it works from "
+                "any network; you are asked here before a phone is paired.",
+                id="remote-phone-hint",
+            )
+            with VerticalScroll(id="remote-qr-box"):
+                yield Static("", id="remote-qr")
             yield Static(
                 "Sender access · authorize your personal user ID for the selected platform",
                 id="remote-access-hint",
@@ -6165,6 +6180,7 @@ class RemoteScreen(ModalScreen[None]):
                 yield Button("Start Discord", id="start-discord", variant="success")
                 yield Button("Start Telegram", id="start-telegram", variant="success")
                 yield Button("Start Rootapp", id="start-rootapp", variant="success")
+                yield Button("Start Phone", id="start-mobile", variant="success")
                 yield Button("Setup Rootapp", id="setup-rootapp")
                 yield Button("Test", id="test")
                 yield Button("Stop All", id="stop", variant="error")
@@ -6315,15 +6331,55 @@ class RemoteScreen(ModalScreen[None]):
         self.query_one("#remote-result", Static).update(
             Text(last, style="red" if errored else "green")
         )
+        if args.startswith("start mobile"):
+            self._show_pairing(plain)
         ensure_consumer = getattr(self.app, "_ensure_remote_consumer", None)
         if ensure_consumer is not None:
             ensure_consumer()
         self._refresh()
 
+    def _show_pairing(self, output: str) -> None:
+        """The phone's pairing QR code and link, drawn in the dialog."""
+        from novacode_cli.commands.mobile_remote import pairing_qr
+
+        link = next(
+            (
+                line.strip()
+                for line in output.splitlines()
+                if line.strip().startswith(("novaconnect://pair?", "http://")) and (
+                    "novaconnect://" in line or "#token=" in line
+                )
+            ),
+            None,
+        )
+        box = self.query_one("#remote-qr-box", VerticalScroll)
+        if link is None:
+            box.set_class(False, "shown")
+            return
+        code = pairing_qr(link)
+        relay = link.startswith("novaconnect://")
+        body = Text()
+        body.append(
+            "Scan with the NovaConnect app"
+            + (" (any network). The code works once, for 5 minutes.\n" if relay else " (same Wi-Fi).\n"),
+            style="bold",
+        )
+        if code:
+            body.append(code + "\n", style="")
+        body.append(link, style="dim")
+        self.query_one("#remote-qr", Static).update(body)
+        box.set_class(True, "shown")
+
+    def _phone_args(self) -> str:
+        relay = self.query_one("#remote-relay", Input).value.strip()
+        return f"start mobile --relay {relay}" if relay else "start mobile"
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id
         if bid == "close":
             self.dismiss(None)
+        elif bid == "start-mobile":
+            self._run_remote(self._phone_args())
         elif bid == "start-discord":
             self._run_remote(self._build_args("discord"))
         elif bid == "start-telegram":

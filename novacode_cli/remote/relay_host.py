@@ -481,7 +481,23 @@ class RelayHost:
                 "id": rpc.get("id"),
                 "error": {"code": -32603, "message": str(exc)[:200]},
             }
-        await self._send({"t": "msg", "to": device_id, "box": seal(key, "h2d", {"rpc": response})})
+        box = seal(key, "h2d", {"rpc": response})
+        if len(box) > MAX_FRAME - 1024:
+            # The relay closes a socket that sends an oversized frame; answer with an error.
+            too_big = {
+                "jsonrpc": "2.0",
+                "id": rpc.get("id"),
+                "error": {"code": -32603, "message": "That answer is too large to send."},
+            }
+            box = seal(key, "h2d", {"rpc": too_big})
+        await self._send({"t": "msg", "to": device_id, "box": box})
+
+    async def broadcast(self, body: dict) -> None:
+        """Send an unsolicited, sealed message (such as "changed") to every online phone."""
+        for device_id, online in list(self._online.items()):
+            key = self._key(device_id) if online else None
+            if key is not None:
+                await self._send({"t": "msg", "to": device_id, "box": seal(key, "h2d", body)})
 
     async def close(self) -> None:
         for task in list(self._tasks):
