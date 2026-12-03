@@ -399,7 +399,9 @@ async def test_reviewers_refresh_independently_with_live_and_frozen_timers(size)
             assert "Result 2" in rendered and "**Result 2**" not in rendered
             assert "• Check demo.py." in rendered
             assert "• Cover boundary inputs." in rendered
-            assert "2/2 finished" in str(progress.content)
+            assert await wait_for(pilot, lambda: "2/2 finished" in str(progress.content)), str(
+                progress.content
+            )
             assert run.latest[0].elapsed == frozen
             await pilot.press("escape")
             run.status = "passed"
