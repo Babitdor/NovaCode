@@ -31,6 +31,7 @@ from novacode_cli.tui.home_scene import (
     PORTRAIT_HOME_MIN_HEIGHT,
     HomeScene,
 )
+from novacode_cli.tui.update_notice import UpdateDownload
 from novacode_cli.tui.voice_downloads import VoiceDownloads, VoiceModelProgress
 from novacode_cli.tui.output_buffer import MAX_PENDING_CALLS, OutputTail
 from novacode_cli.tui.prime_panel import PrimePanel
@@ -2800,6 +2801,7 @@ class NovaApp(App):
                 yield Static("", id="status-counts")
             self._voice_downloads_panel = VoiceDownloads(id="voice-downloads")
             yield self._voice_downloads_panel
+            yield UpdateDownload(id="update-download")
             # The ask_user_question answer list. Docked here rather than pushed
             # as a modal so the transcript stays visible and the footer keeps
             # one layout; hidden until a question arrives. Sits directly above
@@ -16676,15 +16678,18 @@ class NovaApp(App):
             self._notified_nova_update = status.latest
             status = await asyncio.to_thread(release_details, status)
             version = status.release_version or status.latest[:12]
+            panel = self.query_one("#update-download", UpdateDownload)
             if getattr(self, "_update_ready", None) != status.latest:
-                self.notify(
-                    f"Downloading NovaCode {version}. Keep working; you choose when to restart.",
-                    title="Nova update",
-                    timeout=6,
-                )
+                panel.downloading(version, 0.0, "Starting the download")
+
+                def progress(fraction: float, label: str) -> None:
+                    # uv's output arrives on the download thread.
+                    self.call_from_thread(panel.downloading, version, fraction, label)
+
                 try:
-                    await asyncio.to_thread(prefetch_update, status)
+                    await asyncio.to_thread(prefetch_update, status, on_progress=progress)
                 except OSError as error:
+                    panel.hide()
                     self.notify(
                         f"{error}\n\nRun /update to try again.",
                         title="Nova update",
@@ -16695,35 +16700,7 @@ class NovaApp(App):
                 self._update_ready = status.latest
         finally:
             self._update_downloading = False
-        await self._offer_update_restart(status, version)
-
-    async def _offer_update_restart(self, status: Any, version: str) -> None:
-        """Ask once the release is downloaded; the restart reopens this session."""
-        while True:
-            choice = await self.push_screen_wait(
-                PickScreen(
-                    f"NovaCode {version} is ready",
-                    [
-                        "Restart now: install it and reopen this session",
-                        "What's new",
-                        "Later",
-                    ],
-                    hint="Enter choose · Esc later · /update shows this again",
-                )
-            )
-            if choice == 1:
-                from novacode_cli.tui.update_notice import ChangelogScreen
-
-                await self.push_screen_wait(ChangelogScreen(status))
-                continue
-            break
-        if choice == 0:
-            await self._update_and_restart()
-        else:
-            self.notify(
-                f"NovaCode {version} is downloaded. Run /update to restart into it.",
-                title="Nova update",
-            )
+        panel.ready(status, version)
 
     @on(Button.Pressed, "#project-rooms")
     def action_rooms(self) -> None:

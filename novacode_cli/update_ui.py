@@ -162,6 +162,7 @@ def run_command(
     *,
     cwd: Path | None = None,
     timeout: float = STEP_TIMEOUT,
+    env: dict[str, str] | None = None,
 ) -> str:
     """Run a step's command, its output feeding the spinner line; return the output.
 
@@ -172,6 +173,7 @@ def run_command(
     process = subprocess.Popen(
         arguments,
         cwd=cwd,
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

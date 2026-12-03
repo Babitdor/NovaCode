@@ -3,10 +3,10 @@
 import asyncio
 from unittest.mock import Mock
 
-from textual.widgets import Button, Link, Static
+from textual.widgets import Button, Link, ProgressBar, Static
 
 from novacode_cli import updates
-from novacode_cli.tui.update_notice import ChangelogScreen, UpdateNotice
+from novacode_cli.tui.update_notice import ChangelogScreen, UpdateDownload, UpdateNotice
 from tests.test_tui_sessions import _app, isolated_session_config  # noqa: F401
 
 
@@ -49,22 +49,55 @@ async def test_update_downloads_then_offers_the_restart_and_release_notes(monkey
         changelog_url="https://github.com/Babitdor/NovaCode/tree/main/changelog",
     )
     downloaded = []
+
+    def prefetch(value, *, on_progress):
+        on_progress(0.5, "Downloading 1.0 of 2.0 MB")
+        downloaded.append(value)
+        return True
+
     monkeypatch.setattr(updates, "check_for_update", lambda **_kwargs: status)
     monkeypatch.setattr(updates, "release_details", lambda value: value)
-    monkeypatch.setattr(updates, "prefetch_update", lambda value: downloaded.append(value) or True)
+    monkeypatch.setattr(updates, "prefetch_update", prefetch)
     app = _app()
     async with app.run_test(size=(70, 24)) as pilot:
+        panel = app.query_one(UpdateDownload)
+        assert not panel.display, "hidden until /update"
         await app._run_update_check("/update")
-        from novacode_cli.tui.screens import PickScreen
-
-        for _ in range(200):
-            await pilot.pause(0.05)
-            if isinstance(app.screen, PickScreen):
-                break
+        await app.workers.wait_for_complete()
+        await pilot.pause()
         assert downloaded == [status], "downloaded before asking to restart"
         assert app._update_ready == "new"
-        rendered = " ".join(str(w.render()) for w in app.screen.query("Static"))
-        assert "NovaCode 1.0.15 is ready" in rendered
-        await pilot.press("down", "enter")  # What's new
+        assert panel.display
+        assert "NovaCode 1.0.15 is ready to install" in str(
+            panel.query_one("#update-download-label", Static).content
+        )
+        assert not panel.query_one(ProgressBar).display
+        assert app.focused is not panel.query_one("#update-restart", Button), "never steals typing"
+
+        panel.query_one("#update-whats-new", Button).press()
         await pilot.pause()
         assert isinstance(app.screen, ChangelogScreen)
+        await pilot.press("escape")
+
+        restarted = []
+
+        async def restart():
+            restarted.append(True)
+
+        monkeypatch.setattr(app, "_update_and_restart", restart)
+        panel.query_one("#update-restart", Button).press()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert restarted == [True] and not panel.display
+
+
+async def test_the_bar_follows_the_download(monkeypatch):
+    app = _app()
+    async with app.run_test(size=(70, 24)) as pilot:
+        panel = app.query_one(UpdateDownload)
+        panel.downloading("1.0.15", 0.25, "Downloading 1.0 of 4.0 MB")
+        await pilot.pause()
+        assert panel.display and panel.query_one(ProgressBar).progress == 25
+        assert "Downloading 1.0 of 4.0 MB" in str(
+            panel.query_one("#update-download-label", Static).content
+        )

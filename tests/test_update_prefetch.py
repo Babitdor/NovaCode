@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +9,18 @@ from types import SimpleNamespace
 import pytest
 
 from novacode_cli import updates
+from novacode_cli.update_ui import CommandFailed
+
+#: What uv 0.8 prints, piped, while it installs (sizes only for large packages).
+UV_OUTPUT = [
+    "Resolved 90 packages in 1.03s",
+    "Downloading torch (300MiB)",
+    "Downloading pygments (100MiB)",
+    " Downloading pygments",
+    " Downloaded torch",
+    "Prepared 90 packages in 40s",
+    "Installed 90 packages in 2s",
+]
 
 
 @pytest.fixture
@@ -28,11 +39,13 @@ def uv_tool(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list:
     monkeypatch.setattr(updates, "_vcs_requirement", lambda: "")
     calls: list = []
 
-    def run(command: list[str], *, timeout: float, env: dict) -> subprocess.CompletedProcess:
+    def run(command: list[str], meter, *, timeout: float, env: dict) -> str:
         calls.append((command, env))
-        return subprocess.CompletedProcess(command, 0, "", "")
+        for line in UV_OUTPUT:
+            meter.line(line + chr(10))
+        return ""
 
-    monkeypatch.setattr("novacode_cli.utils.proc.run_bounded", run)
+    monkeypatch.setattr(updates, "run_command", run)
     return calls
 
 
@@ -57,19 +70,19 @@ def test_it_installs_the_same_extras_and_python_into_a_scratch_tool_folder(uv_to
 
 
 def test_a_failed_download_says_why(uv_tool: list, monkeypatch: pytest.MonkeyPatch):
-    def fail(command: list[str], *, timeout: float, env: dict) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess(command, 2, "", "error: network unreachable\n")
+    def fail(command: list[str], meter, *, timeout: float, env: dict) -> str:
+        raise CommandFailed(2, command, output="error: network unreachable\n")
 
-    monkeypatch.setattr("novacode_cli.utils.proc.run_bounded", fail)
+    monkeypatch.setattr(updates, "run_command", fail)
     with pytest.raises(OSError, match="network unreachable"):
         updates.prefetch_update(_release())
 
 
 def test_a_download_that_hangs_is_reported(uv_tool: list, monkeypatch: pytest.MonkeyPatch):
-    def hang(command: list[str], *, timeout: float, env: dict) -> subprocess.CompletedProcess:
-        raise subprocess.TimeoutExpired(command, timeout)
+    def hang(command: list[str], meter, *, timeout: float, env: dict) -> str:
+        raise CommandFailed(-9, command, output=f"Resolved 1 package{chr(10)}Timed out after {timeout:.0f}s")
 
-    monkeypatch.setattr("novacode_cli.utils.proc.run_bounded", hang)
+    monkeypatch.setattr(updates, "run_command", hang)
     with pytest.raises(OSError, match="took longer"):
         updates.prefetch_update(_release())
 
@@ -89,3 +102,20 @@ def test_a_git_revision_is_not_a_version_to_pin(uv_tool: list):
     status = updates.UpdateStatus(True, "abc123", "def456")
     assert updates.prefetch_update(status) is False
     assert uv_tool == []
+
+
+def test_progress_follows_the_bytes_uv_announces():
+    def at(count: int) -> tuple[float, str]:
+        return updates.download_progress(UV_OUTPUT[:count])
+
+    assert at(0) == (0.02, "Resolving packages")
+    assert at(3) == (0.1, "Downloading 0.0 of 400.0 MB")
+    assert at(4) == (0.1 + 0.85 / 4, "Downloading 100.0 of 400.0 MB")
+    assert at(5)[0] == 0.95
+    assert at(7) == (1.0, "Downloaded")
+
+
+def test_the_caller_sees_each_step(uv_tool: list):
+    seen: list[float] = []
+    updates.prefetch_update(_release(), on_progress=lambda fraction, _label: seen.append(fraction))
+    assert seen == sorted(seen) and seen[-1] == 1.0

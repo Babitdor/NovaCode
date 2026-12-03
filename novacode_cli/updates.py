@@ -20,12 +20,15 @@ import time
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn
 from urllib.parse import unquote, urlparse
 from urllib.request import Request, urlopen
 
 from novacode_cli.update_guard import UpdateBlockedError, check_update_blockers, installation_lock
 from novacode_cli.update_ui import Progress, installed_version, run_command, show_success
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 REPOSITORY = "Babitdor/NovaCode"
 REPO_URL = f"https://github.com/{REPOSITORY}.git"
@@ -463,13 +466,71 @@ def _receipt_requirement(version: str) -> tuple[str, str | None]:
     return f"{named}=={version}", python
 
 
-def prefetch_update(status: UpdateStatus, *, timeout: float = 1800) -> bool:
+_UV_SIZE = re.compile(r"^Downloading (\S+) \(([\d.]+)\s*([KMG]?i?B)\)")
+_UNITS = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}
+
+
+def download_progress(lines: list[str]) -> tuple[float, str]:
+    """How far ``uv tool install`` is, from its output: a fraction and a label.
+
+    uv names each large package with its size as it starts ("Downloading torch
+    (100MiB)") and again when it ends; those dominate the wait, so the bar
+    follows their bytes. Small packages are not announced and ride along.
+    """
+    sizes: dict[str, float] = {}
+    finished: set[str] = set()
+    stage = "resolving"
+    for line in lines:
+        if line.startswith("Resolved "):
+            stage = "downloading"
+        elif match := _UV_SIZE.match(line):
+            sizes[match[1]] = float(match[2]) * _UNITS.get(match[3], 1)
+        elif line.startswith(" Download"):  # " Downloaded x" (" Downloading x" before uv 0.9)
+            finished.add(line.split()[-1])
+        elif line.startswith("Prepared "):
+            stage = "prepared"
+        elif line.startswith("Installed "):
+            stage = "installed"
+    if stage == "resolving":
+        return 0.02, "Resolving packages"
+    if stage == "prepared":
+        return 0.95, "Checking the download"
+    if stage == "installed":
+        return 1.0, "Downloaded"
+    total = sum(sizes.values())
+    if not total:
+        return 0.1, "Downloading"
+    done = sum(size for name, size in sizes.items() if name in finished)
+    mb = 1024**2
+    return 0.1 + 0.85 * done / total, f"Downloading {done / mb:.1f} of {total / mb:.1f} MB"
+
+
+class _Meter:
+    """Stands in for update_ui's Progress: every uv line updates the caller's bar."""
+
+    def __init__(self, report: Callable[[float, str], None] | None) -> None:
+        self.lines: list[str] = []
+        self._report = report
+
+    def line(self, text: str) -> None:
+        self.lines.append(text.rstrip("\n"))
+        if self._report is not None:
+            self._report(*download_progress(self.lines))
+
+
+def prefetch_update(
+    status: UpdateStatus,
+    *,
+    timeout: float = 1800,
+    on_progress: Callable[[float, str], None] | None = None,
+) -> bool:
     """Download a release ahead of the restart, while Nova keeps running.
 
     It is installed into a throwaway uv tool folder, which fills uv's shared
     cache with every package the real install needs; the restart's
     ``uv tool upgrade`` then installs from that cache in seconds instead of
     downloading with Nova closed. Nothing of the running installation changes.
+    ``on_progress(fraction, label)`` follows uv's output from its thread.
 
     Returns whether anything was downloaded ahead: False for installations
     that update another way (a checkout, pip, a Git requirement), whose restart
@@ -480,7 +541,7 @@ def prefetch_update(status: UpdateStatus, *, timeout: float = 1800) -> bool:
     """
     from packaging.version import InvalidVersion, Version
 
-    from novacode_cli.utils.proc import run_bounded
+    from novacode_cli.update_ui import CommandFailed
 
     version = status.release_version or status.latest
     try:
@@ -493,22 +554,25 @@ def prefetch_update(status: UpdateStatus, *, timeout: float = 1800) -> bool:
     requirement, python = _receipt_requirement(version)
     import tempfile
 
+    meter = _Meter(on_progress)
     with tempfile.TemporaryDirectory(prefix="nova-update-") as scratch:
         env = {
             **os.environ,
             "UV_TOOL_DIR": str(Path(scratch, "tools")),
             "UV_TOOL_BIN_DIR": str(Path(scratch, "bin")),
+            "NO_COLOR": "1",
         }
         command = [uv, "tool", "install", requirement, *(["--python", python] if python else [])]
         try:
-            done = run_bounded(command, timeout=timeout, env=env)
-        except subprocess.TimeoutExpired as error:
-            message = f"Downloading NovaCode {version} took longer than {timeout:.0f}s."
+            run_command(command, meter, timeout=timeout, env=env)  # type: ignore[arg-type]
+        except CommandFailed as error:
+            output = str(error.output or "")
+            if output.rstrip().endswith(f"Timed out after {timeout:.0f}s"):
+                message = f"Downloading NovaCode {version} took longer than {timeout:.0f}s."
+            else:
+                tail = "\n".join(output.strip().splitlines()[-8:])
+                message = f"Downloading NovaCode {version} failed:\n{tail}"
             raise OSError(message) from error
-    if done.returncode != 0:
-        tail = "\n".join((done.stderr or done.stdout).strip().splitlines()[-8:])
-        message = f"Downloading NovaCode {version} failed:\n{tail}"
-        raise OSError(message)
     return True
 
 

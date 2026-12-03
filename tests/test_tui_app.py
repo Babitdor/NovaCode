@@ -5782,19 +5782,18 @@ def test_tui_update_notice_and_manual_check(monkeypatch: pytest.MonkeyPatch) -> 
             check.assert_not_called()
             notify = Mock()
             monkeypatch.setattr(app, "notify", notify)
-            monkeypatch.setattr(updates, "prefetch_update", lambda _status: True)
+            monkeypatch.setattr(updates, "prefetch_update", lambda _status, **_kw: True)
             monkeypatch.setattr(updates, "release_details", lambda value: value)
             await app._run_update_check("/update")
-            from novacode_cli.tui.screens import PickScreen
-            for _ in range(200):
-                await pilot.pause(0.05)
-                if isinstance(app.screen, PickScreen):
-                    break
-            assert isinstance(app.screen, PickScreen), "downloaded, then asks to restart"
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            panel = app.query_one("#update-download")
+            assert panel.display, "downloaded, then asks to restart"
             check.assert_called_once_with(force=True)
             assert app._notified_nova_update == "new"
-            await pilot.press("escape")  # Later
+            panel.query_one("#update-later").press()
             await pilot.pause()
+            assert not panel.display
             notify.reset_mock()  # /update's own notices; next is the startup check
             monkeypatch.delenv("NOVA_DISABLE_UPDATE_CHECK")
             await app._check_nova_update()
