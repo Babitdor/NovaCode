@@ -224,12 +224,37 @@ async def test_noisy_interactive_terminal_parses_off_the_ui_loop(tmp_path, monke
         # The bash worker finishing does not mean the last off-UI parse chunk
         # has been applied yet; converge on the final row instead of racing it.
         deadline = time.monotonic() + 10.0
-        while (
-            "row-2999" not in app.screen.terminal.snapshot() and time.monotonic() < deadline
-        ):
+        while "row-2999" not in app.screen.terminal.snapshot() and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
         assert "row-2999" in app.screen.terminal.snapshot()
         assert any(thread != ui_thread for thread in parse_threads)
+
+
+async def test_conpty_drain_waits_for_silence_not_a_fixed_window(monkeypatch):
+    """Output still flushing after exit must not be cut off by the drain clock."""
+    from novacode_cli.ui import pty_shell
+
+    clock = [0.0]
+    monkeypatch.setattr(pty_shell.time, "monotonic", lambda: clock[0])
+    # Old behaviour: EOF at the third timeout (0.4 s after exit), before row-2 arrived.
+    reads = iter([TimeoutError, "row-1\n", TimeoutError, "row-2\n", *[TimeoutError] * 3])
+
+    class Exited:
+        pid, exitstatus = 1, 0
+
+        def isalive(self):
+            return False
+
+        def read(self, _size):
+            clock[0] += 0.2  # each read on a slow runner
+            item = next(reads)
+            if item is TimeoutError:
+                raise TimeoutError
+            return item
+
+    shell = pty_shell.PtyShell(Exited())
+    out = [await shell.read() for _ in range(7)]
+    assert out == [None, "row-1\n", None, "row-2\n", None, None, ""]
 
 
 async def test_execute_capture_stays_bounded_while_all_live_output_streams(monkeypatch):

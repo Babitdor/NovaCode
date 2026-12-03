@@ -100,7 +100,7 @@ class PtyShell:
         """Read output; return None while idle and an empty string at EOF."""
         if self._master is None:
             try:
-                return await asyncio.to_thread(self._process.read, size)
+                data = await asyncio.to_thread(self._process.read, size)
             except EOFError:
                 return ""
             except TimeoutError:
@@ -113,6 +113,10 @@ class PtyShell:
                 return (
                     "" if time.monotonic() - self._exit_seen_at >= _PTY_EXIT_DRAIN_SECONDS else None
                 )
+            else:
+                # ConPTY keeps flushing after exit; drain until 0.3 s of silence, not 0.3 s total.
+                self._exit_seen_at = None
+                return data
         try:
             data = await asyncio.to_thread(os.read, self._master, size)
         except OSError as exc:
