@@ -237,7 +237,7 @@ def _heavy_transcript(app: NovaApp, seconds: float, rng: random.Random) -> int:
         logs.append(log)
     # Push past the widget cap: the prune path engages on every refresh.
     for n in range(230):
-        app._post_to_ui(app._log, Text(f"history line {n}: " + "context " * 12), transcript=True)
+        app._post_to_ui(lambda n=n: app._log(Text(f"history line {n}: " + "context " * 12), transcript=True))
     events = 0
     deadline = time.perf_counter() + seconds
     while time.perf_counter() < deadline:
@@ -279,7 +279,7 @@ async def main() -> None:
             ("idle_baseline", None),
             ("home_matrix_rain", None),
             ("job_registry_storm", lambda: _job_storm(registry, 6.0, rng)),
-            ("tool_output_stream", lambda: _tool_output_stream(app, 6.0, rng)),
+            ("tool_output_stream", lambda: _tool_output_storm(app, 6.0, rng)),
             ("subagent_dock_fanout", lambda: _dock_storm(app, 6.0, rng)),
             ("heavy_transcript_over_cap", lambda: _heavy_transcript(app, 6.0, rng)),
             ("tasks_panel_during_storm", None),
