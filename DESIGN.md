@@ -99,9 +99,8 @@ anything: no smooth scroll, no press, no sheen, no clip.
   above 560px.
 - **The emblem coin.** The 3D coin (`.coin-band`) sets the Nova engraving
   (`assets/coin.webp`) in a copper face and a cooler silver reverse. A reeded edge shares
-  its dimensions with the faces as the viewport changes. Dragging, arrow keys, and the
-  reset control change the angle. Reduced motion keeps those controls and drops inertia
-  and hover motion.
+  its dimensions with the faces as the viewport changes. Dragging and arrow keys change
+  the angle. Reduced motion keeps those controls and drops inertia and hover motion.
 - **Nova the mascot** (`assets/mascots/`), the contents companion, stays with its sprite
   behavior.
 - **Retired signatures.** The page dial (keyed P-numbers and the status row), the starfield and

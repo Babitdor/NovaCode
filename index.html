@@ -804,15 +804,6 @@ html.js .coin-stage.dragging{cursor:grabbing}
   translate:-50% 0;scale:calc(.44 + cos(var(--spin,-18deg)) * cos(var(--spin,-18deg)) * .56) 1;
   border-radius:50%;background:radial-gradient(closest-side,rgb(4 4 12 / .92),transparent);pointer-events:none;
 }
-.coin-controls{
-  display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:8px 18px;
-  margin-top:8px;color:#ead0b6;font:400 .72rem/1.5 var(--f-mono);
-}
-.coin-reset{display:none;min-height:44px;padding:8px 13px;border:1px solid rgb(247 185 138 / .4);color:#ffd8a8}
-html.js .coin-reset{display:inline-block}
-.coin-reset:hover,.coin-reset:focus-visible{border-color:#ffd8a8;background:rgb(247 185 138 / .11);outline-color:#ffd8a8}
-html:not(.js) .coin-hint{display:none}
-
 /* ---------------------------------------------- footer: the mark */
 .foot{border-top:1px solid var(--line);padding-block:clamp(2.5rem,5vw,4.5rem)}
 .foot-grid{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(3,minmax(0,.72fr));gap:clamp(20px,3vw,40px)}
@@ -2674,10 +2665,6 @@ e55c392 tui: context compression</div>
         </div>
         <span class="coin-shadow" aria-hidden="true"></span>
       </div>
-      <div class="coin-controls">
-        <p class="coin-hint" id="coin-hint">Drag or use the arrow keys to turn.</p>
-        <button class="coin-reset" type="button">Reset angle</button>
-      </div>
     </div>
   </section>
 
@@ -3039,7 +3026,7 @@ e55c392 tui: context compression</div>
   var stage = $("[data-coin]");
   if (stage) {
     var coin = $(".coin", stage);
-    stage.setAttribute("aria-describedby", "coin-hint");
+    stage.setAttribute("aria-label", "Nova emblem coin. Use Left and Right Arrow to rotate.");
     var segments = 72, i;
     coin.style.setProperty("--rim-chord", Math.sin(Math.PI / segments));
     coin.style.setProperty("--rim-radius", Math.cos(Math.PI / segments) / 2);
@@ -3090,12 +3077,6 @@ e55c392 tui: context compression</div>
         ? requestAnimationFrame(frame) : 0;
     }
     function play() { if (!coinRaf) { last = 0; coinRaf = requestAnimationFrame(frame); } }
-    $(".coin-reset", stage.parentElement).addEventListener("click", function () {
-      rest = spinTo = BASE + 360 * Math.round((spin - BASE) / 360);
-      tiltTo = REST_TILT;
-      spinV = 0;
-      if (rm) { spin = spinTo; tilt = tiltTo; paint(); } else play();
-    });
     stage.addEventListener("keydown", function (e) {
       if (drag || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
       e.preventDefault();
