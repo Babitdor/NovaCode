@@ -174,6 +174,7 @@ async def test_room_markdown_search_pins_threads_drafts_and_multiline(tmp_path, 
         assert not screen.message_widgets[root].display
         assert composer.value == "Unsent channel draft"
         await pilot.resize_terminal(55, 20)
+        await pilot.pause()  # the screen's Resize lands a tick after the app's
         assert not screen.query_one("#room-members").display
         assert not screen.query_one("#room-sidebar").display
         await screen.action_sessions()
