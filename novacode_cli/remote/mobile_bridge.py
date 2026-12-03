@@ -58,11 +58,18 @@ UPLOAD_MAX = 8 * 1024 * 1024
 UPLOADS_KEPT = 8
 UPLOAD_TTL = 600.0
 PUSH_DELAY = 0.25
+JOB_LOG_CHARS = 40_000  # the tail of a background job's output the phone reads
 _TERMINAL = "**You · terminal**\n\n"
 _DIFF_POST = re.compile(r"^✏️ `[^`]+`")
 
 if TYPE_CHECKING:
     from novacode_cli.remote.relay_host import RelayHost
+
+
+def _jobs():
+    from novacode_cli.shell.jobs import get_registry
+
+    return get_registry()
 
 
 def lan_address() -> str:
@@ -353,6 +360,7 @@ class MobileBridge:
                 "items": f.visible(),
                 "rev": f.rev,
                 "main": f.sid == ROOT,
+                "approvals": sum(task == f.task_id for task, _ in self._approvals.values()),
             }
             for f in feeds
         ]
@@ -362,7 +370,50 @@ class MobileBridge:
             "activeId": TASK_ID,
             "liveTaskId": live,
             "commands": len(self._menu),
+            "jobs": sum(j.status == "running" for j in _jobs().list_jobs()),
         }
+
+    # -- background jobs (Ctrl+B, or an agent's background=True command) ---------------------
+
+    @staticmethod
+    def _job(args: dict):
+        job = _jobs().resolve(args.get("id", ""))
+        if job is None:
+            raise ValueError("That background task is gone.")
+        return job
+
+    def _job_tool(self, name: str, args: dict) -> dict:
+        registry = _jobs()
+        if name == "list_jobs":
+            jobs = sorted(registry.list_jobs(), key=lambda j: (j.status != "running", -j.id))
+            return {
+                "jobs": [
+                    {
+                        "id": j.task_id,
+                        "command": j.command[:400],
+                        "status": j.status,
+                        "exitCode": j.exit_code,
+                        "runtime": round(j.runtime(), 1),
+                        "byAgent": j.agent_launched,
+                    }
+                    for j in jobs
+                ]
+            }
+        job = self._job(args)
+        if name == "job_logs":
+            output = job.output
+            return {
+                "id": job.task_id,
+                "status": job.status,
+                "output": output[-JOB_LOG_CHARS:],
+                "truncated": len(output) > JOB_LOG_CHARS,
+            }
+        if name == "stop_job":
+            return {"stopped": registry.terminate(job.id)}
+        restarted = registry.restart(job.id)
+        if restarted is None:
+            raise ValueError("That task cannot be restarted from here.")
+        return {"id": restarted.task_id}
 
     def _legacy_page(self, feed: Feed, offset: object) -> dict:
         """read_task without ``since``: the flat messages older app builds read."""
@@ -447,6 +498,8 @@ class MobileBridge:
             return {"ok": True}
         if name == "send_message":
             return await self._send(args)
+        if name in ("list_jobs", "job_logs", "stop_job", "restart_job"):
+            return self._job_tool(name, args)
         raise ValueError(f"{name} is not available from NovaCode")
 
     def _enqueue(self, message: RemoteMessage) -> None:
@@ -556,7 +609,12 @@ class MobileBridge:
         if call.get("method") == "initialize":
             result = {
                 "serverInfo": {"name": "novacode-cli"},
-                "capabilities": {"tools": {}, "novaconnect": 2, "push": self.relay is not None},
+                "capabilities": {
+                    "tools": {},
+                    "novaconnect": 2,
+                    "push": self.relay is not None,
+                    "jobs": True,
+                },
             }
             return {"jsonrpc": "2.0", "id": cid, "result": result}
         if call.get("method") != "tools/call" or not isinstance(call.get("params"), dict):
