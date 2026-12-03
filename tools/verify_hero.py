@@ -31,7 +31,7 @@ PROBE = """(() => {
     widest: Math.max(...widths),
     ruleScale: rule ? new DOMMatrix(getComputedStyle(rule).transform).a : 0,
     family: cs.fontFamily,
-    chips: document.querySelectorAll('.assay span').length,
+    chips: document.querySelectorAll('.hero .assay span').length,
     overflowX: document.documentElement.scrollWidth - window.innerWidth,
     boot: (() => { const b = document.querySelector('#boot');
       return !!b && getComputedStyle(b).display !== 'none'; })(),

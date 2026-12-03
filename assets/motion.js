@@ -88,27 +88,55 @@
     var tutorialMM = gsap.matchMedia();
     function buildTutorial() {
       if (doc.getAttribute("data-view") === "agent") return;
-      tutorialMM.add("(min-width: 900px) and (min-height: 650px)", function () {
+      tutorialMM.add({
+        desktop: "(min-width: 900px) and (min-height: 650px)",
+        phone: "(max-width: 899px) and (min-height: 540px)"
+      }, function (context) {
+        var phone = context.conditions.phone;
+        var figure = tutorial.querySelector(".tutorial-figure");
+        var screen = tutorial.querySelector(".tutorial-screen");
+        var canvas = screen.querySelector(".tui");
         tutorial.classList.add("tutorial-live");
         var steps = gsap.utils.toArray(".tutorial-steps li", tutorial);
+        function stepLine() {
+          var top = parseFloat(getComputedStyle(figure).top);
+          return (top + (phone ? figure.offsetHeight + 12 : 0)) + "px";
+        }
+        function panToMarks(marks) {
+          var viewport = screen.clientHeight - 2 * canvas.offsetTop;
+          var origin = canvas.getBoundingClientRect().top;
+          var first = marks[0].getBoundingClientRect().top - origin;
+          var last = marks[marks.length - 1].getBoundingClientRect().bottom - origin;
+          var target = Math.min(first - 10, (first + last - viewport) / 2);
+          var pan = gsap.utils.clamp(0, Math.max(0, canvas.offsetHeight - viewport), target);
+          screen.style.setProperty("--tutorial-pan", -pan + "px");
+        }
         var triggers = steps.map(function (step, index) {
+          var marks = canvas.querySelectorAll('[data-tut="' + index + '"]');
           function select() {
             tutorial.setAttribute("data-step", index);
             steps.forEach(function (item, i) {
               if (i === index) item.setAttribute("aria-current", "step");
               else item.removeAttribute("aria-current");
             });
+            if (phone && marks.length) panToMarks(marks);
           }
           if (index === 0) select();
           return ST.create({
-            trigger: step, start: "top 116px", end: "bottom 116px",
-            onEnter: select, onEnterBack: select
+            trigger: step,
+            start: function () { return "top " + stepLine(); },
+            end: function () { return "bottom " + stepLine(); },
+            onEnter: select, onEnterBack: select,
+            onRefresh: function () {
+              if (phone && marks.length && tutorial.dataset.step === String(index)) panToMarks(marks);
+            }
           });
         });
         return function () {
           triggers.forEach(function (trigger) { trigger.kill(); });
           tutorial.classList.remove("tutorial-live");
           tutorial.removeAttribute("data-step");
+          screen.style.removeProperty("--tutorial-pan");
           steps.forEach(function (step) { step.removeAttribute("aria-current"); });
         };
       });

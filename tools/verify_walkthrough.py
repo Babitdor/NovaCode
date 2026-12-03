@@ -8,6 +8,39 @@ from playwright.sync_api import sync_playwright
 from verify_site import Handler, ROOT, check_links
 
 
+def check_steps(page, tutorial_ids, viewport_height, shots, label):
+    for tutorial_id in tutorial_ids:
+        tutorial = page.locator('#' + tutorial_id)
+        for index in (0, 1, 2, 1, 0):
+            page.evaluate("""({tutorial_id, index}) => {
+                const step = document.getElementById(tutorial_id).querySelectorAll('.tutorial-steps li')[index];
+                const trigger = ScrollTrigger.getAll().find(t => t.trigger === step);
+                window.scrollTo({top: trigger.start + 30, behavior: 'instant'});
+                ScrollTrigger.update();
+            }""", {'tutorial_id': tutorial_id, 'index': index})
+            page.wait_for_function("({tutorial_id, index}) => document.getElementById(tutorial_id).dataset.step === String(index)", arg={'tutorial_id': tutorial_id, 'index': index})
+            assert tutorial.locator('[aria-current="step"]').count() == 1
+            assert tutorial.locator(f'[data-tut="{index}"]').count() >= 1
+            page.wait_for_function(
+                "({id, i}) => [...document.getElementById(id).querySelectorAll('[data-tut=\"' + i + '\"]')]"
+                ".every(e => Number(getComputedStyle(e).opacity) > 0.99)",
+                arg={'id': tutorial_id, 'i': index})
+            rect = tutorial.locator('.tutorial-screen').bounding_box()
+            assert rect['y'] >= 80 and rect['y'] + rect['height'] <= viewport_height, (tutorial_id, index, rect)
+            if label == 'mobile':
+                page.wait_for_function('''({id, index}) => {
+                    const e = document.getElementById(id);
+                    const screen = e.querySelector('.tutorial-screen').getBoundingClientRect();
+                    const marks = e.querySelectorAll('[data-tut="' + index + '"]');
+                    return [...marks].some(mark => {
+                        const region = mark.getBoundingClientRect();
+                        return Math.min(screen.bottom, region.bottom) - Math.max(screen.top, region.top)
+                            >= Math.min(region.height, 12);
+                    });
+                }''', arg={'id': tutorial_id, 'index': index})
+            page.screenshot(path=str(shots / f'{tutorial_id}-{label}-{index}.png'))
+
+
 def main():
     check_links()
     server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, directory=str(ROOT)))
@@ -26,36 +59,26 @@ def main():
             page.wait_for_selector('.tutorial-live')
             tutorial_ids = ['walkthrough-start', 'walkthrough', 'walkthrough-agent', 'walkthrough-debug', 'walkthrough-approval']
             assert page.locator('.tutorial-live').count() == len(tutorial_ids)
-            for tutorial_id in tutorial_ids:
-                tutorial = page.locator('#' + tutorial_id)
-                for index in (0, 1, 2, 1, 0):
-                    page.evaluate("""({tutorial_id, index}) => {
-                        const step = document.getElementById(tutorial_id).querySelectorAll('.tutorial-steps li')[index];
-                        const trigger = ScrollTrigger.getAll().find(t => t.trigger === step);
-                        window.scrollTo({top: trigger.start + 30, behavior: 'instant'});
-                        ScrollTrigger.update();
-                    }""", {'tutorial_id': tutorial_id, 'index': index})
-                    page.wait_for_function("({tutorial_id, index}) => document.getElementById(tutorial_id).dataset.step === String(index)", arg={'tutorial_id': tutorial_id, 'index': index})
-                    assert tutorial.locator('[aria-current="step"]').count() == 1
-                    assert tutorial.locator(f'[data-tut="{index}"]').count() >= 1
-                    page.wait_for_function(
-                        "({id, i}) => [...document.getElementById(id).querySelectorAll('[data-tut=\"' + i + '\"]')]"
-                        ".every(e => Number(getComputedStyle(e).opacity) > 0.99)",
-                        arg={'id': tutorial_id, 'i': index})
-                    rect = tutorial.locator('.tutorial-screen').bounding_box()
-                    assert rect['y'] >= 80 and rect['y'] + rect['height'] <= 1000, (tutorial_id, index, rect)
-                    page.screenshot(path=str(shots / f'{tutorial_id}-desktop-{index}.png'))
+            check_steps(page, tutorial_ids, 1000, shots, "desktop")
             page.locator('[data-view-toggle]').first.click()
             page.wait_for_function("!document.querySelector('.tutorial-live')")
             page.locator('[data-view-toggle]').first.click()
             page.wait_for_selector('.tutorial-live')
             assert page.locator('.tutorial-live').count() == len(tutorial_ids)
             page.set_viewport_size({'width': 800, 'height': 1000})
+            page.wait_for_function("getComputedStyle(document.querySelector('.tutorial-figure')).top === '84px'")
+            page.set_viewport_size({'width': 800, 'height': 520})
             page.wait_for_function("!document.querySelector('.tutorial-live')")
             page.set_viewport_size({'width': 1440, 'height': 1000})
             page.wait_for_selector('.tutorial-live')
+            with browser.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True) as context:
+                mobile = context.new_page()
+                mobile.goto(base)
+                mobile.wait_for_function("!document.querySelector('#boot')")
+                mobile.wait_for_selector('.tutorial-live')
+                check_steps(mobile, tutorial_ids, 844, shots, "mobile")
             for options, label in (
-                ({'viewport': {'width': 390, 'height': 844}}, 'mobile'),
+                ({'viewport': {'width': 390, 'height': 520}}, 'short-mobile'),
                 ({'viewport': {'width': 1440, 'height': 1000}, 'reduced_motion': 'reduce'}, 'reduced'),
                 ({'viewport': {'width': 1440, 'height': 1000}, 'java_script_enabled': False}, 'nojs'),
             ):

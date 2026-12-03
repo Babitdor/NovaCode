@@ -63,28 +63,27 @@ warm colour anywhere — the previous brass, cream and iron are retired with the
 mint-green are reserved signals and never decorative. The light theme is the same plate in
 daylight: identical roles on cold paper — a designed pair, not a filter.
 
-**Type.** Instrument Serif 400 (+italic, self-hosted OFL, `assets/fonts/`) is the engraved
-display voice: headlines, chapter titles, the closer. Geist Mono (already self-hosted) is the
-body and every measured string: body `16px/1.6`, metadata at .8rem-.84rem, measure 60-70ch.
-Display tracking tightens per size. Silkscreen retires from index, docs and 404 (the file stays
-on disk); Archivo stays self-hosted for the docs reading surface only.
+**Type.** Self-hosted Instrument Serif sets the cover, chapter titles, and closer. An italic
+accent gives “readable memory” its own voice on the cover. Geist sets long-form landing copy.
+Geist Mono sets terminal text, commands, and metadata.
 
-**Grid & rhythm.** Content column max 1120px with `--pad` gutters (kept). Section rhythm
-varies: full-bleed plates (hero art, coin), inset ledgers (spec, FAQ), a tray (contents), a rail
-(record). Chapters open as die headers: the die number in cyan Geist Mono, the title engraved
-in Instrument Serif. Phones wrap, never clip: below 760px workflows and splits collapse to one
-column, below 720px the spec table stacks to ruled rows (the accessibility tree keeps table
-roles).
+**Grid & rhythm.** The 1560px cover frames the layered illustration beside the headline on
+wide screens. The chapter index sits directly below the cover. Most sections use the 1120px
+content column with `--pad` gutters. The crew pairs specialist portraits on wide screens
+with a full-width Nova profile above them. Each agent has a distinct accent for their role
+and portrait backdrop. On phones, the portrait sits above the profile and quote.
+Workflows and splits collapse to one column below
+760px. The spec table stacks to ruled rows below 720px and keeps its table roles.
 
-**Shape.** Radius 0 everywhere — a phosphor plate has no soft corners. Depth is rule weight
-(1px hairlines, 2px plate edges), never blur; the coin's ground shadow stays the one shadow.
+**Shape.** Square frames surround images and terminal specimens. Chapter bands pair circular
+Instrument Serif numerals with a dotted print texture and a ruled title block.
 
 **Motion language.** One verb, strike and settle: big things press slower than small things,
 nothing floats. Entrances press down at `power4.in` (0.5-0.9s), settle at `power3.out`,
 staggered 30-70ms; big plates press slower than small chips. The clock stays the self-hosted
 GSAP + ScrollTrigger + Lenis stack (`assets/motion.js`) — kept because the regression suite
 binds it and because its gates are right: nothing hides when script, GSAP or motion is
-unavailable. Idle motion is only the coin turning and a slow sheen along the active chapter
+unavailable. Idle motion includes a slow sheen along the active chapter
 headline's engraving hairlines; under `prefers-reduced-motion` the module returns before doing
 anything: no smooth scroll, no press, no sheen, no clip.
 
@@ -95,15 +94,14 @@ anything: no smooth scroll, no press, no sheen, no clip.
   share the coin's illustration style. Each plane has a `--depth`/`--scroll-speed`; `.art`
   gets `layered` only once all four decode, and the flat composite shows until then and under
   reduced motion. The planes start registered at the top, separate on scroll, and ignore touch
-  movement as a pointer effect. Wide screens are a split plate: words on the text cell
-  (`min(48%,720px)`), the picture takes the rest undimmed. At ≤900px the picture leads — pic. 01
-  opens the page as a full-width band, then the words follow under it: 4:3 on phones, 16:9 above
-  560px, lifted with `order:-1` rather than by moving it in the markup. The four-plane mechanism, its classes and
-  its script are carried over exactly as they shipped with the teletext design.
-- **The emblem coin.** The 3D coin (`.coin-band`) is the page's own seal: same engraved faces
-  (`assets/coin.webp`), rim slices, orbiting sparks, drag and arrow-key spin, ring text. Its
-  stage keeps the geometry variables (`--disc/--half/--tilt/--spin/--live`) so the kept script
-  runs unchanged. The band keeps its own darker ground — the ident room inside the page.
+  movement as a pointer effect. On wide screens the text takes 47% of the framed cover.
+  At 900px and below the picture leads in its own band. It is 4:3 on phones and 16:9
+  above 560px.
+- **The emblem coin.** The 3D coin (`.coin-band`) sets the Nova engraving
+  (`assets/coin.webp`) in a copper face and a cooler silver reverse. A reeded edge shares
+  its dimensions with the faces as the viewport changes. Dragging, arrow keys, and the
+  reset control change the angle. Reduced motion keeps those controls and drops inertia
+  and hover motion.
 - **Nova the mascot** (`assets/mascots/`), the contents companion, stays with its sprite
   behavior.
 - **Retired signatures.** The page dial (keyed P-numbers and the status row), the starfield and
@@ -140,11 +138,23 @@ edge-lettered record rail, and one cyan that marks the page's own voice.
 ## Sections (the striking plan)
 
 Hero split plate (die press, headline, assay chips, actions, picture) · contents tray of struck
-chips · die 01 delegation · die 02 memory · die 03 verification · die 04 control (each a die
-header over engraved plate panels) · five **specimen screens built in CSS** · spec assay table ·
-the record as an edge-lettered die rail (native horizontal scroller) · install as stamped
-command rows · FAQ hallmark book (`<details>`) · closer and start · the emblem coin · coin mark
-footer.
+chips · chapters for delegation, the crew, memory, verification, control, and the release
+record · five specimen screens built in CSS · spec table · install commands · FAQ · closer ·
+the emblem coin · footer.
+
+The memory chapter pairs the Markdown explanation with a copper-and-indigo engraving of
+translucent index cards threaded together. The browser chooses between the 768px and 1536px
+`assets/memory-plates*.webp` exports and loads the artwork as the reader approaches the section.
+
+The NovaDesk section stages a real workspace capture inside a monitor with a beveled frame
+and pedestal. NovaConnect pairs three real mobile captures with an engraved orbital chart
+and gives the approval screen the center position. On narrow screens the phones scroll and
+snap within the showcase. All four captures link to their full-size originals.
+
+The walkthroughs keep their terminal specimen in view as the reader scrolls through the
+steps. On narrow screens the specimen uses a shorter window that pans to the highlighted
+line. Very short viewports, reduced motion, and pages without JavaScript show the full
+specimen alongside the written steps in the normal page flow.
 
 **The screens are drawn, not photographed.** Each walkthrough's terminal state (`.tui`: title
 bar, panes, prompt row) is HTML and CSS in the phosphor palette, staged under a cyan-cornered mount
