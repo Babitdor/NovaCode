@@ -93,6 +93,18 @@ async def test_the_details_panel_follows_the_highlight_and_narrow_terminals_drop
         await cm.__aexit__(None, None, None)
 
 
+async def test_the_team_portrait_is_a_grid_of_the_whole_crew():
+    app, pilot, cm, _ = await _open((160, 46))
+    try:
+        await pilot.press("end")
+        await pilot.pause()
+        for where in ("#agent-card-team", "#details-portrait"):
+            crew = app.screen.query(f"{where} CrewGrid Portrait")
+            assert [p.profile for p in crew] == [p for p in ORDER if p != "team"]
+    finally:
+        await cm.__aexit__(None, None, None)
+
+
 def test_without_terminal_graphics_portraits_fall_back_to_half_blocks(monkeypatch):
     monkeypatch.setattr(agent_select, "graphics_image", lambda: None)
     text = agent_select.half_blocks("bambi", 12, 6)

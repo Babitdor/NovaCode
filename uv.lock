@@ -3943,7 +3943,7 @@ wheels = [
 
 [[package]]
 name = "novacode-cli"
-version = "1.2.116"
+version = "1.2.117"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

@@ -196,10 +196,27 @@ class Portrait(Widget):
         self._shown = (self.profile, columns, rows)
         image_type = graphics_image()
         self.remove_children()
-        if image_type is not None:
+        if self.profile == "team":
+            self.mount(CrewGrid())
+        elif image_type is not None:
             self.mount(image_type(fitted(self.profile, columns, rows)))
         else:
             self.mount(_HalfBlocks(self.profile))
+
+
+class CrewGrid(Grid):
+    """The Team portrait: every agent it leads, side by side."""
+
+    DEFAULT_CSS = """
+    CrewGrid { grid-size: 3; grid-gutter: 0 1; }
+    CrewGrid > Portrait { width: 1fr; height: 1fr; }
+    """
+
+    def compose(self) -> ComposeResult:
+        """One portrait per crew member."""
+        for profile in ORDER:
+            if profile != "team":
+                yield Portrait(profile)
 
 
 class _HalfBlocks(Static):
