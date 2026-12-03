@@ -3029,6 +3029,16 @@ class NovaApp(App):
                 apply_markdown_theme(console, theme)
 
     async def on_mount(self) -> None:
+        # On Windows every Textual timer sleeps in a default-executor thread for
+        # its whole interval (textual._win_sleep), so a dozen idle 1-3600 s
+        # timers plus to_thread work filled the 16-thread default pool, and 60 Hz
+        # repaints queued behind them: frames late with the UI loop idle.
+        # ponytail: a wider pool, not fewer timers; blocked waits cost no CPU.
+        from concurrent.futures import ThreadPoolExecutor
+
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(max_workers=64, thread_name_prefix="nova-loop")
+        )
         self._mcp_failure_notices = set()
         self.set_interval(1, self._poll_mcp_connections)
         self.call_after_refresh(self._poll_mcp_connections)
