@@ -1689,6 +1689,127 @@ class ChatMessage(Vertical):
             pass
 
 
+def task_log_lines(output: str, limit: int = 400) -> list[str]:
+    """The last ``limit`` lines of a task's output as a terminal would show them.
+
+    Progress bars redraw a line with carriage returns; only what follows the
+    last ``\\r`` stays on screen, so the preview keeps just that.
+    """
+    lines = output.replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line.rsplit("\r", 1)[-1].rstrip() for line in lines[-limit:]]
+
+
+class TaskLogCard(ChatMessage):
+    """A background task's logs in the transcript: a fold header over a
+    scrollable tail that follows the task while it runs."""
+
+    DEFAULT_CSS = """
+    TaskLogCard { margin: 0 0 1 0; padding: 0 1; }
+    TaskLogCard OutputLog { max-height: 16; margin-top: 1; background: $boost; padding: 0 1; }
+    """
+    #: Live repaints at most this often; output can arrive per line.
+    PAINT_INTERVAL = 0.2
+
+    def __init__(self, job: Any, registry: Any = None, *, output: str | None = None) -> None:
+        """``output`` fixes the text (a child pane's snapshot); otherwise the
+        card reads ``job.output`` and follows ``registry`` while the job runs."""
+        self._job = job
+        self._registry = registry
+        self._fixed_output = output
+        self._shown: list[str] = []
+        self._paint_timer: Any = None
+        self._clock: Any = None
+        self._log_view = OutputLog(max_lines=400, max_chars=200_000)
+        super().__init__(self._title(None), "task-log", collapsible=True)
+        self._pending_body = self._log_view
+
+    def _output(self) -> str | None:
+        return self._fixed_output if self._fixed_output is not None else self._job.output
+
+    def _title(self, line_count: int | None) -> Text:
+        from novacode_cli.shell.jobs import fmt_runtime
+
+        job = self._job
+        status = getattr(job, "status", "running")
+        tone = {"running": "cyan", "done": "green", "failed": "red", "terminated": "yellow"}
+        title = Text()
+        title.append(f"{job.status_glyph()} ", style=tone.get(status, "white"))
+        title.append(f"{job.task_id} logs", style="bold")
+        exit_code = getattr(job, "exit_code", None)
+        details = [status + (f" · exit {exit_code}" if exit_code is not None else "")]
+        if hasattr(job, "runtime"):
+            details.append(fmt_runtime(job.runtime()))
+        if line_count is not None:
+            details.append(
+                f"{line_count} line{'s' if line_count != 1 else ''}" if line_count else "no output yet"
+            )
+        title.append("  " + " · ".join(details), style="dim")
+        title.append(f"\n$ {job.command[:200]}", style="dim")
+        return title
+
+    @property
+    def _live(self) -> bool:
+        return (
+            self._fixed_output is None
+            and getattr(self._job, "status", "") == "running"
+            and hasattr(self._registry, "add_observer")
+        )
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        self._paint()
+        if self._live:
+            self._registry.add_observer(self._on_job_event)
+            # The header's runtime moves even when the task prints nothing.
+            self._clock = self.set_interval(1.0, self._schedule_paint)
+
+    def on_unmount(self) -> None:
+        self._detach()
+        super().on_unmount()
+
+    def _detach(self) -> None:
+        if hasattr(self._registry, "remove_observer"):
+            self._registry.remove_observer(self._on_job_event)
+        if self._clock is not None:
+            self._clock.stop()
+            self._clock = None
+
+    def _on_job_event(self, _event: str, job: Any) -> None:
+        """Registry events arrive on the job's thread; repaint on the UI loop."""
+        if job is not self._job:
+            return
+        post = getattr(self.app, "_post_to_ui", None)
+        if post is not None:
+            post(self._schedule_paint)
+
+    def _schedule_paint(self) -> None:
+        if self._paint_timer is None and not self._closing:
+            self._paint_timer = self.set_timer(self.PAINT_INTERVAL, self._paint)
+
+    def _paint(self) -> None:
+        self._paint_timer = None
+        if self._closing or self._pruning:
+            return
+        output = self._output()
+        lines = ["(logs unavailable)"] if output is None else task_log_lines(output)
+        # Append while the shown tail is still a prefix; rewrite when the
+        # bounded log rolled over or a progress line was redrawn in place.
+        if lines[: len(self._shown)] == self._shown:
+            new = lines[len(self._shown) :]
+        else:
+            self._log_view.clear()
+            new = lines
+        if new:
+            self._log_view.write(Text("\n".join(new)))
+        self._shown = lines
+        self.raw_text = output or ""
+        self.update_header(self._title(None if output is None else len(lines)))
+        if getattr(self._job, "status", "") != "running":
+            self._detach()
+
+
 class ComposerActions(Horizontal):
     """Wrap composer controls using their actual width, including centered layouts."""
 

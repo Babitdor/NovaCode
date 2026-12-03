@@ -10616,11 +10616,20 @@ class NovaApp(App):
                 None,
             )
             if job is not None:
-                output = (
-                    await self._child_job_logs(pane, task_id)
-                    if pane is not None and pane.kind == "child"
-                    else job.output
-                )
+                child = pane is not None and pane.kind == "child"
+                output = await self._child_job_logs(pane, task_id) if child else job.output
+                if pane is None or pane is getattr(self, "_active_pane", None):
+                    # Folds, and follows a local task until it ends; a child
+                    # pane's logs are a snapshot fetched from its worker.
+                    from novacode_cli.tui.widgets import TaskLogCard
+
+                    card = (
+                        TaskLogCard(job, output=output if output is not None else "(logs unavailable)")
+                        if child
+                        else TaskLogCard(job, registry)
+                    )
+                    await self._mount(card)
+                    return
                 tail = (
                     "(logs unavailable)"
                     if output is None
