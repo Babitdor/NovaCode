@@ -6584,6 +6584,9 @@ class BackgroundTasksScreen(ModalScreen[dict | None]):
             self._row_option_ids = ["_"]
         else:
             style = {"running": "cyan", "done": "green", "failed": "red", "terminated": "yellow"}
+            # A rebuild adds every row in one call: per-row add_option re-ran
+            # the list's line cache and scroll-size update once per row.
+            rebuilt: list[Option] = []
             for index, t in enumerate(self._tasks):
                 line = Text()
                 line.append(f"{t.status_glyph()} ", style=style.get(t.status, "white"))
@@ -6602,7 +6605,9 @@ class BackgroundTasksScreen(ModalScreen[dict | None]):
                     ol.replace_option_prompt_at_index(index, line)
                 else:
                     self._row_signatures[index] = line.plain
-                    ol.add_option(Option(line))
+                    rebuilt.append(Option(line))
+            if rebuilt:
+                ol.add_options(rebuilt)
             self._row_option_ids = list(new_ids)
         if self._tasks and keep is not None:
             ol.highlighted = next(
