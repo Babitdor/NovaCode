@@ -1909,8 +1909,15 @@ def _build_middleware_stack(
             scorer=_verdict_scorer,
             # Context collapse saves the results it folds away here (/cleared/).
             offload_dir=cleared_dir(agent_dir) if agent_dir else None,
+            # Freehand's model manages its own context; no threshold compaction.
+            yield_to_freehand=True,
         )
     )
+    # Freehand (toggle): one bash tool, an editable transcript, a meter. Dormant
+    # while the toggle is off.
+    from novacode_cli.agents.freehand import FreehandMiddleware
+
+    agent_middleware.append(FreehandMiddleware(str(workspace_root), context_window))
 
     return agent_middleware
 

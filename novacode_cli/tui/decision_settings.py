@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 #: Hosted decision endpoints and the key each needs: (env var, provider name).
 _HOSTED_KEYS = {
     NovaConfig.TOOL_VERDICT_OPENAI_ENDPOINT: ("OPENAI_API_KEY", "an OpenAI"),
+    NovaConfig.TOOL_VERDICT_GOOGLE_ENDPOINT: ("GOOGLE_API_KEY", "a Google (Gemini)"),
     NovaConfig.TOOL_VERDICT_JEV_ENDPOINT: ("TYPESAFE_API_KEY", "a Jev (TypeSafe)"),
     NovaConfig.TOOL_VERDICT_OPENCODE_ENDPOINT: ("OPENCODE_ZEN_API_KEY", "an OpenCode Zen"),
     NovaConfig.TOOL_VERDICT_COMMANDCODE_ENDPOINT: ("COMMANDCODE_API_KEY", "a Command Code"),
@@ -34,6 +35,8 @@ def missing_key_hint(endpoint: str) -> str | None:
     from novacode_cli.config.credentials import credential_value
 
     needed = _HOSTED_KEYS.get(endpoint)
+    if needed and needed[0] == "GOOGLE_API_KEY" and credential_value("GEMINI_API_KEY"):
+        return None
     if needed and not credential_value(needed[0]):
         return f"Add {needed[1]} API key through /auth before turning decision pruning on."
     return None
@@ -78,6 +81,7 @@ class DecisionSettings(VerticalScroll):
         yield Select(
             [
                 ("OpenAI · Decisions API", "openai"),
+                ("Google · Decisions API (gemini-decision-1)", "google"),
                 ("Custom · OpenAI Decisions-compatible", "openai_custom"),
                 ("Jev · TypeSafe API", "jev"),
                 ("Jev · OpenCode Zen", "opencode_zen"),
@@ -135,6 +139,8 @@ class DecisionSettings(VerticalScroll):
         preset = "custom"
         if endpoint == NovaConfig.TOOL_VERDICT_OPENAI_ENDPOINT:
             preset = "openai"
+        elif endpoint == NovaConfig.TOOL_VERDICT_GOOGLE_ENDPOINT:
+            preset = "google"
         elif speaks_openai_decisions(endpoint):
             preset = "openai_custom"
         elif endpoint == NovaConfig.TOOL_VERDICT_JEV_ENDPOINT:
@@ -173,6 +179,12 @@ class DecisionSettings(VerticalScroll):
                 "#decision-endpoint", Input
             ).value = NovaConfig.TOOL_VERDICT_OPENAI_ENDPOINT
             self.query_one("#decision-model", Input).value = NovaConfig.TOOL_VERDICT_OPENAI_MODEL
+        elif event.value == "google":
+            self.query_one(
+                "#decision-endpoint", Input
+            ).value = NovaConfig.TOOL_VERDICT_GOOGLE_ENDPOINT
+            self.query_one("#decision-model", Input).value = NovaConfig.TOOL_VERDICT_GOOGLE_MODEL
+            self._hint("Uses your Google (Gemini) API key. Add it with Manage API key or /auth.")
         elif event.value == "openai_custom":
             # Your own host; the path must end in /decisions to use this protocol.
             endpoint = self.query_one("#decision-endpoint", Input)
@@ -234,6 +246,8 @@ class DecisionSettings(VerticalScroll):
         provider = "jev" if endpoint == NovaConfig.TOOL_VERDICT_JEV_ENDPOINT else "systemone"
         if endpoint == NovaConfig.TOOL_VERDICT_OPENAI_ENDPOINT:
             provider = "openai"
+        elif endpoint == NovaConfig.TOOL_VERDICT_GOOGLE_ENDPOINT:
+            provider = "google"
         elif endpoint == NovaConfig.TOOL_VERDICT_OPENCODE_ENDPOINT:
             provider = "opencode_zen"
         elif endpoint == NovaConfig.TOOL_VERDICT_COMMANDCODE_ENDPOINT:

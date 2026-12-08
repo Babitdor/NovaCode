@@ -802,7 +802,7 @@ async def execute_task(  # type: ignore
 
                 console.print("[dim]⟳ Context compacted — old messages replaced with summary[/dim]")
 
-            elif isinstance(event, ev.ContextMessage):
+            elif isinstance(event, ev.ContextMessage) and event.message:
                 flush_tool_previews()
 
                 if spinner_active:

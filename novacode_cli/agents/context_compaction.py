@@ -610,9 +610,12 @@ class ContextCompactionMiddleware(AgentMiddleware):
         prune_edit: Any = None,  # noqa: ANN401 - a ContextEdit
         scorer: Any = None,  # noqa: ANN401 - a VerdictScorer
         offload_dir: Any = None,  # noqa: ANN401 - a Path; where collapsed results go
+        yield_to_freehand: bool = False,
     ) -> None:
         """Configure the stages; see the class docstring."""
         super().__init__()
+        #: The main agent's compactor stands aside while Freehand is on.
+        self._yield_to_freehand = yield_to_freehand
         from novacode_cli.agents.tool_offload import OffloadingToolUsesEdit
         from novacode_cli.config.nova_config import NovaConfig
 
@@ -1258,12 +1261,21 @@ class ContextCompactionMiddleware(AgentMiddleware):
             })
         return request.override(system_message=system)
 
-    async def awrap_model_call(
+    def _freehand(self) -> bool:
+        if not self._yield_to_freehand:
+            return False
+        from novacode_cli.agents.freehand import freehand_active
+
+        return freehand_active()
+
+    async def awrap_model_call(  # noqa: PLR0912 -- Freehand yields first
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse | ExtendedModelResponse:
         """Shrink the request as far as needed, then make the call."""
+        if self._freehand():
+            return await handler(request)
         request = await asyncio.to_thread(self._context_request, request)
         # Off the loop the UI shares: the first pruning pass writes every
         # cleared result to disk (1.4 s for 600 of them), and even a warm
@@ -1322,6 +1334,8 @@ class ContextCompactionMiddleware(AgentMiddleware):
         handler: Callable[[ModelRequest], ModelResponse],
     ) -> ModelResponse | ExtendedModelResponse:
         """Synchronous twin of :meth:`awrap_model_call`."""
+        if self._freehand():
+            return handler(request)
         request = self._context_request(request)
         plan = self._plan(request)
         learned = None

@@ -8,6 +8,21 @@ from typing import Any
 
 OPENAI_DECISIONS_ENDPOINT = "https://api.openai.com/v1/decisions"
 OPENAI_DECISIONS_MODEL = "gpt-6-luna"
+#: Google's Decisions API (Gemini Developer API). Same idea, its own wire shape:
+#: questions and answers keyed by name, ``noul`` for yes/no, ``criteria`` maps.
+GOOGLE_DECISIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
+GOOGLE_DECISIONS_MODEL = "gemini-decision-1"
+_GOOGLE_HOST = "generativelanguage.googleapis.com"
+
+
+def is_google_decisions(endpoint: str) -> bool:
+    """Whether *endpoint* is Google's Decisions API rather than OpenAI's shape."""
+    from urllib.parse import urlsplit
+
+    try:
+        return urlsplit(endpoint.strip()).hostname == _GOOGLE_HOST
+    except ValueError:
+        return False
 
 
 def speaks_openai_decisions(endpoint: str) -> bool:
@@ -38,6 +53,8 @@ def decisions_client(endpoint: str, model: str) -> OpenAIDecisionsClient:
 
     if endpoint.strip() == OPENAI_DECISIONS_ENDPOINT:
         api_key = credential_value("OPENAI_API_KEY")
+    elif is_google_decisions(endpoint):
+        api_key = credential_value("GOOGLE_API_KEY") or credential_value("GEMINI_API_KEY")
     else:
         api_key = credential_value("SYSTEM_ONE_API_KEY") or "nova"
     return OpenAIDecisionsClient(model=model, api_key=api_key, endpoint=endpoint.strip())
@@ -49,6 +66,38 @@ def _probability(value: Any) -> float:
     if not math.isfinite(value) or not 0 <= value <= 1:
         raise ValueError("Decision probability must be finite and between zero and one")
     return float(value)
+
+
+def _google_questions(questions: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """OpenAI-shaped questions as Google's map: predicate -> noul, choices -> criteria."""
+    out: dict[str, dict[str, Any]] = {}
+    for question in questions:
+        entry: dict[str, Any] = {"instructions": question["instructions"]}
+        if question["type"] == "predicate":
+            entry["type"] = "noul"
+        else:
+            entry["type"] = "choice"
+            entry["criteria"] = {c["value"]: c["description"] for c in question["choices"]}
+        out[question["name"]] = entry
+    return out
+
+
+def _from_google_answers(answers: Any) -> list[dict[str, Any]] | None:  # noqa: ANN401
+    """Google's answer map in the OpenAI list shape the validation below expects."""
+    if not isinstance(answers, dict):
+        return None
+    out = []
+    for name, answer in answers.items():
+        if not isinstance(answer, dict):
+            return None
+        kind = answer.get("type")
+        out.append({
+            **answer,
+            "name": name,
+            "type": "predicate" if kind == "noul" else kind,
+            **({"probability": answer.get("noul")} if kind == "noul" else {}),
+        })
+    return out
 
 
 class OpenAIDecisionsClient:
@@ -81,14 +130,19 @@ class OpenAIDecisionsClient:
         owned = self._client is None
         client = self._client or httpx.Client(timeout=15.0, follow_redirects=False)
         try:
+            google = is_google_decisions(self.endpoint)
             response = client.post(
                 self.endpoint,
                 json={
                     "model": self.model,
                     "input": json.dumps(state, ensure_ascii=False),
-                    "questions": questions,
+                    "questions": _google_questions(questions) if google else questions,
                 },
-                headers={"Authorization": f"Bearer {self.api_key}"},
+                headers=(
+                    {"x-goog-api-key": self.api_key}
+                    if google
+                    else {"Authorization": f"Bearer {self.api_key}"}
+                ),
                 follow_redirects=False,
             )
             if response.status_code != 200:
@@ -98,6 +152,8 @@ class OpenAIDecisionsClient:
             if owned:
                 client.close()
         answers = payload.get("answers") if isinstance(payload, dict) else None
+        if google:
+            answers = _from_google_answers(answers)
         if not isinstance(answers, list):
             raise ValueError("Invalid OpenAI Decisions answers")
         expected = {q["name"]: q["type"] for q in questions}

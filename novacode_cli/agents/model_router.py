@@ -361,6 +361,21 @@ def build_route_model(route: dict[str, Any]) -> BaseChatModel | None:
     return built
 
 
+def _announce_route(decision: RouteDecision) -> None:
+    """Tell the UI which route this turn took, as soon as it is chosen."""
+    try:
+        from langgraph.config import get_stream_writer
+
+        get_stream_writer()({
+            "type": "nova_route",
+            "route": decision.route_id,
+            "confidence": decision.confidence,
+            "reason": decision.reason,
+        })
+    except Exception:  # outside a graph run there is no stream
+        logger.debug("No stream for the route event", exc_info=True)
+
+
 class RouterState(AgentState):
     """Persist the selected route in the compiled graph's checkpoint schema."""
 
@@ -392,6 +407,7 @@ class ModelRouterMiddleware(AgentMiddleware):
         messages = state.get("messages", []) if isinstance(state, dict) else []
         decision = self._router.decide(messages)
         self._current = decision
+        _announce_route(decision)
         return {"model_route": decision.route_id}
 
     def _model_for_current_route(self) -> BaseChatModel | None:

@@ -918,6 +918,17 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
                             data=prime_run.progress(),
                         )
                         continue
+                    if isinstance(data, dict) and data.get("type") == "nova_route":
+                        yield ev.ContextMessage(
+                            message=(
+                                f"Router used the default route: {data['reason']}"
+                                if data.get("reason")
+                                else ""
+                            ),
+                            event_type="nova_route",
+                            data=data,
+                        )
+                        continue
                     if isinstance(data, dict) and data.get("type") == "nova_model_retry":
                         phase = data.get("phase")
                         if phase == "retry":

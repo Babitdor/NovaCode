@@ -160,3 +160,10 @@ def test_the_setter_writes_a_real_boolean(config) -> None:
     assert config._config["tool_verdicts_enabled"] is True
     config.set_tool_verdicts_enabled(False)
     assert config._config["tool_verdicts_enabled"] is False
+
+
+def test_a_measured_model_brings_its_own_default_threshold(config) -> None:
+    config.set_tool_verdict_model("typesafe/jev")
+    assert config.get_tool_verdict_keep_threshold() == 0.25
+    config.set_tool_verdict_keep_threshold(0.6)  # an explicit choice still wins
+    assert config.get_tool_verdict_keep_threshold() == 0.6

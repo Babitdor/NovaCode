@@ -738,8 +738,15 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
         # it so its later checkpoints stop paying for it too.
         if "skills_metadata" in state and state.get("skills_metadata") != []:
             update["skills_metadata"] = []
+        from novacode_cli.agents.freehand import freehand_active
+
         try:
-            note = self._suggestions(state, self._skills) if self._skills else None
+            # Freehand has no skills_load to act on a suggestion.
+            note = (
+                self._suggestions(state, self._skills)
+                if self._skills and not freehand_active()
+                else None
+            )
         except Exception:  # noqa: BLE001 — retrieval must never break a turn
             logger.debug("skill suggestion failed", exc_info=True)
             note = None

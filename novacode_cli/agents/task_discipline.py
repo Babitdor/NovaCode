@@ -302,6 +302,10 @@ class TaskDisciplineMiddleware(AgentMiddleware):
     @hook_config(can_jump_to=["model"])
     def after_model(self, state: AgentState, runtime: Runtime[Any]) -> dict[str, Any] | None:  # noqa: ARG002
         """Send the agent back when a turn was cut off, or stopped with todos open."""
+        from novacode_cli.agents.freehand import freehand_active
+
+        if freehand_active():
+            return None  # Freehand: a reply without a tool call ends the task
         messages = state.get("messages") or []
         last = messages[-1] if messages else None
         if not isinstance(last, AIMessage) or last.tool_calls:

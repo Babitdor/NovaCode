@@ -69,8 +69,15 @@ def _parse_verdict(answer: dict[str, Any]) -> dict[str, str]:
     if not math.isfinite(confidence) or not 0 <= confidence <= 1:
         return _unresolved("invalid confidence")
     if confidence < MIN_APPROVAL_CONFIDENCE:
-        return _unresolved("low confidence")
-    return {"decision": choice, "source": "decision_model", "reason": "model verdict"}
+        return _unresolved(
+            f"decision model unsure ({choice} at {confidence:.2f}, "
+            f"needs {MIN_APPROVAL_CONFIDENCE:.2f})"
+        )
+    return {
+        "decision": choice,
+        "source": "decision_model",
+        "reason": f"decision model chose {choice} ({confidence:.2f} confidence)",
+    }
 
 
 def decide_tool_approval(
@@ -143,4 +150,4 @@ def decide_tool_approval(
         return _parse_verdict(answer)
     except Exception as exc:  # noqa: BLE001 -- An unavailable reviewer grants no authority.
         logger.warning("Auto-approve review unavailable: %s", type(exc).__name__)
-        return _unresolved("model unavailable")
+        return _unresolved(f"decision model unavailable ({type(exc).__name__})")

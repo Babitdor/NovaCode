@@ -304,3 +304,26 @@ async def test_headless_uncertainty_requires_human_without_rejudging(judge: Judg
     assert await _resolve_interrupt(event, SimpleNamespace(auto_approve=True), deny_tools=False)
     assert event.future.result()["decisions"][0]["type"] == "reject"
     judge[0].ask.assert_not_called()
+
+
+def test_an_unsure_review_says_why_wherever_it_lands(judge: Judge) -> None:
+    """TUI prompt, headless rejection and subagent denial all carry the reason."""
+    from novacode_cli.headless.runner import _unanswered
+    from novacode_cli.security.delegated_approval import DelegatedApprovalMiddleware
+
+    judge[0].ask.return_value = {"answers": {"approval": {"choice": "approve", "confidence": 0.6}}}
+    action = {"name": "execute", "args": {"command": "npm install"}}
+    decisions = evaluate_tool_actions(
+        {"action_requests": [action]}, SimpleNamespace(auto_approve=True)
+    )
+    assert decisions == [None]
+    assert "unsure" in action["approval_review"] and "0.60" in action["approval_review"]
+    assert "unsure" in _unanswered(action)["message"]
+    assert "--auto-approve" in _unanswered({"name": "execute"})["message"]
+
+    request = SimpleNamespace(
+        tool_call={"name": "execute", "args": {"command": "npm install"}, "id": "d"},
+        state={"messages": []},
+    )
+    denial = DelegatedApprovalMiddleware().wrap_tool_call(request, Mock())
+    assert "unsure" in denial.content

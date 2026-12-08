@@ -93,6 +93,10 @@ def _looks_like_shell_rejection(result: "ToolMessage | str") -> bool:
     return bool(text) and bool(_SHELL_REJECTION.search(text))
 
 
+#: Longest foreground wait a caller may ask for (one day, as in Freehand).
+MAX_TIMEOUT_S = 86_400
+
+
 class ShellMiddleware(AgentMiddleware[AgentState, Any]):
     """Give basic shell access to agents via the shell.
 
@@ -283,6 +287,7 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
                 runtime: ToolRuntime[None, AgentState],
                 interactive: bool = False,  # noqa: FBT001, FBT002
                 background: bool = False,  # noqa: FBT001, FBT002
+                timeout_s: int | None = None,
             ) -> ToolMessage | str:
                 """Execute a command (see the tool description for which shell + syntax)."""
                 # `bash` with no bash on the host (and no sandbox to run it in) —
@@ -297,7 +302,7 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
                         name="bash",
                         status="error",
                     )
-                return self._dispatch_local(
+                return self._timed(timeout_s)._dispatch_local(
                     command,
                     tool_call_id=runtime.tool_call_id,
                     prog=prog,
@@ -310,11 +315,12 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
                 runtime: ToolRuntime[None, AgentState],
                 interactive: bool = False,  # noqa: FBT001, FBT002
                 background: bool = False,  # noqa: FBT001, FBT002
+                timeout_s: int | None = None,
             ) -> ToolMessage | str:
                 """Execute a command (see the tool description for which shell + syntax)."""
                 if is_bash and prog is None and not self._supports_sandbox_execution():
-                    return _impl(command, runtime, interactive, background)
-                return await self._adispatch_local(
+                    return _impl(command, runtime, interactive, background, timeout_s)
+                return await self._timed(timeout_s)._adispatch_local(
                     command,
                     tool_call_id=runtime.tool_call_id,
                     prog=prog,
@@ -344,6 +350,19 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
             self.tools.append(self._bash_alias)
         for alias in self.tools:
             alias.metadata = {**(alias.metadata or {}), ALIAS_MARKER: True}
+
+    def _timed(self, timeout_s: int | None) -> ShellMiddleware:
+        """This shell with a caller-chosen foreground deadline (Freehand's ``timeout_s``).
+
+        A model that sets its own wait has decided how long the command deserves,
+        so the one-time "wait-only" advice is not added either.
+        """
+        if timeout_s is None:
+            return self
+        engine = copy.copy(self)
+        engine._timeout = float(max(1, min(int(timeout_s), MAX_TIMEOUT_S)))
+        engine._warned_wait_only = True
+        return engine
 
     def wrap_model_call(self, request: Any, handler: Callable) -> Any:
         """Advertise one executor; leave aliases registered for existing calls."""

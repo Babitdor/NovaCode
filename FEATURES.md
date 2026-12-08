@@ -56,6 +56,8 @@ Do not use the Classic screenshot as evidence of new styles or VM operation.
 
 | Capability | Status | Setup / documentation | Claim boundary |
 | --- | --- | --- | --- |
+| Freehand mode | Experimental in v1.2.121 | Composer toggle (Freehand) | One `bash` tool and a self-edited `transcript.json` (arXiv:2612.02442); evaluated on one free model, 8 tasks. Needs bash (Git Bash on Windows); local workspaces only. |
+| Google Decisions API | Released in v1.2.121 | `/model` → Decision, `/router` | `gemini-decision-1`; unit-tested and endpoint-probed, not yet called with a real key. |
 | Standard directory plugins | On main after v1.1.3; no separate release | `/plugin`, `nova plugin`, `/reload-plugins`, `--plugin-dir` | Core directory format support; Claude-specific host capabilities remain unsupported and diagnosed. Manual updates. |
 | Ponytail compression | Included in v1.1.3 | Composer selector; `/ponytail lite\|full\|ultra\|off` and helper commands | Core rules, levels and helpers; no Claude-specific band/board UI or universal savings claim. |
 | Native + MCP Code Mode | Released in v1.0.97 | Composer toggle; [Code Mode](docs/mcp-code-mode.md) | Eligible tools only; interactive and graph-control calls remain direct. |

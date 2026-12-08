@@ -762,6 +762,18 @@ _LIVE_UI_COMMANDS = frozenset(
 _TUI_SLASH_COMMANDS = [f"/{name}" for name in TUI_COMMANDS]
 
 _HOME_RIGHT_MIN_WIDTH = 120
+#: The slash commands behind those modes, refused while Freehand is on.
+FREEHAND_EXCLUSIVE_COMMANDS = frozenset({"plan", "prime", "oracle-mode", "passing", "lite-mode"})
+#: Composer modes greyed out while Freehand runs the agent.
+FREEHAND_EXCLUSIVE = (
+    "#agent-toggle",
+    "#prime-toggle",
+    "#passing-toggle",
+    "#plan-toggle",
+    "#caveman-toggle",
+    "#code-mode-toggle",
+    "#oracle-toggle",
+)
 # /nova's avatar hides below this terminal size (columns, rows).
 _AVATAR_MIN_WIDTH = 100
 _AVATAR_MIN_HEIGHT = 32
@@ -1819,8 +1831,8 @@ class NovaApp(App):
     }
     #composer-actions {
         layout: grid;
-        grid-size: 7 1;
-        grid-columns: 16 8 11 8 8 13 10;
+        grid-size: 8 1;
+        grid-columns: 16 8 11 8 8 13 10 10;
         grid-rows: 1;
         grid-gutter: 0 1;
         height: 1;
@@ -1855,6 +1867,14 @@ class NovaApp(App):
     }
     #composer-actions > #caveman-toggle.mode-caveman.enabled { background: $warning 18%; color: $warning; }
     #composer-actions > #caveman-toggle.mode-ponytail.enabled { background: $success 18%; color: $success; }
+    #composer-actions > Button:disabled, #composer-actions > Button:disabled:hover,
+    #composer-actions > #caveman-toggle.mode-caveman.enabled:disabled,
+    #composer-actions > #caveman-toggle.mode-ponytail.enabled:disabled {
+        background: $surface-lighten-1;
+        color: $text-muted;
+        text-style: none;
+        opacity: 50%;
+    }
     #composer-actions > Button:focus, #composer-actions > Button:hover {
         background: $accent 32%;
         color: $accent;
@@ -2867,6 +2887,14 @@ class NovaApp(App):
                     tooltip="Compose Nova and MCP tool calls with JavaScript.",
                 )
                 yield Button(
+                    "Freehand",
+                    id="freehand-toggle",
+                    tooltip=(
+                        "Freehand: the model gets one bash tool, edits its own context "
+                        "and sees a cost meter. Approvals stay on."
+                    ),
+                )
+                yield Button(
                     "Oracle",
                     id="oracle-toggle",
                     tooltip="Independent scored reviews for subsequent requests",
@@ -3047,6 +3075,7 @@ class NovaApp(App):
         await asyncio.to_thread(self._load_ui_preferences)
         self._refresh_caveman_toggle()
         self._refresh_code_mode_toggle()
+        self._refresh_freehand_toggle()
         self.set_interval(2, self._check_oracle_freshness)
         self.screen_change_signal.subscribe(self, self._on_interface_screen_changed, immediate=True)
         self._thread_id = threading.get_ident()
@@ -8720,6 +8749,9 @@ class NovaApp(App):
             await self._run_plan("/plan off")
         elif getattr(state, "auto_approve", False):
             await self._apply_auto_approve(state, False, pane=child)
+            if getattr(self, "_freehand_enabled", False):  # plan mode is off-limits
+                repaint()
+                return
             state.plan_mode_enabled = True
             await self._run_plan("/plan")
         else:
@@ -8953,7 +8985,9 @@ class NovaApp(App):
         handoff_toggle.label = "Passing"
         handoff_toggle.set_class(handoff, "enabled")
         pane = getattr(self, "_active_pane", None)
-        handoff_toggle.disabled = pane is not None and pane.kind == "child"
+        handoff_toggle.disabled = (pane is not None and pane.kind == "child") or getattr(
+            self, "_freehand_enabled", False
+        )
         if self._last_mode_state == (plan, bash, bool(goal), auto, prime, handoff, browser, serena):
             return
         self._last_mode_state = (plan, bash, bool(goal), auto, prime, handoff, browser, serena)
@@ -11412,6 +11446,12 @@ class NovaApp(App):
             saved["collapsed_turns"] = report.turns
         return messages, saved
 
+    def _apply_route_event(self, data: dict[str, Any]) -> None:
+        """Show this turn's routed model when it is chosen, not after the turn."""
+        self._refresh_router_model_from_state({"model_route": data.get("route")})
+        if data.get("reason"):
+            self.notify(f"Router used the default route: {data['reason']}", timeout=4)
+
     def _refresh_router_model_from_state(self, state_values: dict[str, Any]) -> None:
         """Show the destination model selected by the latest router decision."""
         try:
@@ -13097,6 +13137,11 @@ class NovaApp(App):
             return
 
         spec = TUI_COMMANDS.get(cmd) or TUI_COMMANDS.get(_TUI_COMMAND_ALIASES.get(cmd, ""))
+        if spec is not None and getattr(self, "_freehand_enabled", False):
+            name = _TUI_COMMAND_ALIASES.get(cmd, cmd)
+            if name in FREEHAND_EXCLUSIVE_COMMANDS:
+                self.notify(f"Freehand is on; turn it off to use /{name}.", severity="warning")
+                return
         if spec is not None:
             handler = getattr(self, spec.handler)
             result = handler(text) if spec.wants_text else handler()
@@ -13333,6 +13378,7 @@ class NovaApp(App):
         self._caveman_enabled = config.get_caveman_enabled()
         self._compression_mode = config.get_compression_mode()
         self._code_mode_enabled = config.get_code_mode_enabled()
+        self._freehand_enabled = config.get_freehand_enabled()
         self._home_style = home_style(
             config.get("home_style"), legacy_dashboard=config.get("home_dashboard_enabled", True)
         )
@@ -13433,6 +13479,30 @@ class NovaApp(App):
             return
         self._code_mode_enabled = enabled
         self._refresh_code_mode_toggle()
+        self.query_one("#prompt", PromptInput).focus()
+
+    def _refresh_freehand_toggle(self) -> None:
+        self.query_one("#freehand-toggle", Button).set_class(self._freehand_enabled, "enabled")
+        # Freehand replaces the whole harness, so the other modes have nothing to act on.
+        for toggle in FREEHAND_EXCLUSIVE:
+            self.query_one(toggle, Button).disabled = self._freehand_enabled
+        if not self._freehand_enabled:
+            self._update_mode_badge()  # Passing stays off in a child session
+
+    @on(Button.Pressed, "#freehand-toggle")
+    async def _freehand_toggle_pressed(self, event: Button.Pressed) -> None:
+        from novacode_cli.config.nova_config import NovaConfig
+
+        event.stop()
+        enabled = not self._freehand_enabled
+        try:
+            await asyncio.to_thread(lambda: NovaConfig().set_freehand_enabled(enabled))
+        except OSError as exc:
+            self.notify(f"Could not save Freehand preference: {exc}", severity="error")
+            return
+        self._freehand_enabled = enabled
+        self._refresh_freehand_toggle()
+        self.notify("Freehand on: one bash tool, self-managed context." if enabled else "Freehand off.")
         self.query_one("#prompt", PromptInput).focus()
 
     def _refresh_caveman_toggle(self) -> None:
@@ -20367,6 +20437,9 @@ class NovaApp(App):
                 ):
                     self._prime_storage_noticed = e.record_id
                     self.notify(str(e.data["storage_error"]), severity="warning")
+            if e.event_type == "nova_route":
+                self._apply_route_event(e.data or {})
+                return
             if e.event_type == "nova_compaction_start":
                 self._start_compaction_indicator()
                 return
@@ -20969,9 +21042,15 @@ class NovaApp(App):
                     await NovaApp._ask_remote_approval(self, "tool", req, origin, pane)
                 )
                 return
+            review = next(
+                (ar["approval_review"] for ar in action_requests if ar.get("approval_review")),
+                None,
+            )
             choice = await self.push_screen_wait(
                 ApprovalModal(
-                    "Tool action requires approval",
+                    f"Tool action requires approval · {review}"
+                    if review
+                    else "Tool action requires approval",
                     _approval_details(action_requests),
                 )
             )

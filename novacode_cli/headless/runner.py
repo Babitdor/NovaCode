@@ -120,6 +120,17 @@ def _diagnostic(message):
         console.print(message, markup=False)
 
 
+def _unanswered(action: object) -> dict[str, str]:
+    """The rejection for an action that needed a person, saying why."""
+    review = action.get("approval_review") if isinstance(action, dict) else None
+    message = (
+        f"Not approved: {review}, and there is no one here to confirm it."
+        if review
+        else "Approval requires an interactive session or explicit --auto-approve."
+    )
+    return {"type": "reject", "message": message}
+
+
 async def _resolve_interrupt(
     event: ev.InterruptRequest, session_state, *, deny_tools: bool
 ) -> bool:
@@ -146,15 +157,11 @@ async def _resolve_interrupt(
                 )
             )
             needs_human = any(d is None for d in decisions)
+            actions = payload.get("action_requests", [])
             # No human can answer: an unresolved verdict grants nothing.
             decisions = [
-                d
-                if d is not None
-                else {
-                    "type": "reject",
-                    "message": "Approval requires an interactive session or explicit --auto-approve.",
-                }
-                for d in decisions
+                d if d is not None else _unanswered(actions[i] if i < len(actions) else {})
+                for i, d in enumerate(decisions)
             ]
             any_rejected = any((d or {}).get("type") == "reject" for d in decisions)
             if not event.future.done():

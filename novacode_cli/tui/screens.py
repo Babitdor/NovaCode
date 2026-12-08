@@ -6956,6 +6956,7 @@ class RouterScreen(ModalScreen[dict | None]):
     #: Decision-model presets, mirroring the System One panel in ``/model``.
     _PRESETS: tuple[tuple[str, str], ...] = (
         ("OpenAI · Decisions API", "openai"),
+        ("Google · Decisions API (gemini-decision-1)", "google"),
         ("Jev · TypeSafe API", "jev"),
         ("Jev · OpenCode Zen", "opencode_zen"),
         ("Jev Free · OpenCode Zen", "opencode_zen_free"),
@@ -7058,6 +7059,8 @@ class RouterScreen(ModalScreen[dict | None]):
         preset = "custom"
         if self._endpoint == self._config.TOOL_VERDICT_OPENAI_ENDPOINT:
             preset = "openai"
+        elif self._endpoint == self._config.TOOL_VERDICT_GOOGLE_ENDPOINT:
+            preset = "google"
         elif self._endpoint == self._config.TOOL_VERDICT_JEV_ENDPOINT:
             preset = "jev"
         elif self._endpoint == self._config.TOOL_VERDICT_OPENCODE_ENDPOINT:
@@ -7223,6 +7226,13 @@ class RouterScreen(ModalScreen[dict | None]):
             self.query_one(
                 "#router-decision-model", Input
             ).value = self._config.TOOL_VERDICT_OPENAI_MODEL
+        elif event.value == "google":
+            self.query_one(
+                "#router-endpoint", Input
+            ).value = self._config.TOOL_VERDICT_GOOGLE_ENDPOINT
+            self.query_one(
+                "#router-decision-model", Input
+            ).value = self._config.TOOL_VERDICT_GOOGLE_MODEL
         elif event.value == "jev":
             self.query_one("#router-endpoint", Input).value = self._config.TOOL_VERDICT_JEV_ENDPOINT
             self.query_one(

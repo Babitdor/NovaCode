@@ -672,3 +672,22 @@ def test_router_screen_add_route_appends_even_when_existing_route_is_selected():
             return [route["id"] for route in screen._routes]
 
     assert asyncio.run(run()) == ["quick", "coding"]
+
+
+def test_the_route_is_announced_when_it_is_chosen(monkeypatch):
+    """The UI shows this turn's model at once, and why when it fell back."""
+    from novacode_cli.agents.model_router import ModelRouterMiddleware
+
+    sent = []
+    monkeypatch.setattr("langgraph.config.get_stream_writer", lambda: sent.append)
+    for answer, route, reason in [(_answer("deep", 0.91), "deep", None),
+                                  (_answer("deep", 0.3), "fast", "below")]:
+        middleware = ModelRouterMiddleware(
+            ModelRouter(_configured(), client=FakeDecisionClient(answer))
+        )
+        assert middleware.before_agent({"messages": [HumanMessage("x")]}, None) == {
+            "model_route": route
+        }
+        event = sent.pop()
+        assert event["type"] == "nova_route" and event["route"] == route
+        assert (reason is None and event["reason"] is None) or reason in event["reason"]

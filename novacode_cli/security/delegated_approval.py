@@ -24,8 +24,9 @@ class DelegatedApprovalMiddleware(AgentMiddleware):
         from novacode_cli.security.approval_context import request_user_text
         from novacode_cli.ui.hitl_approval import evaluate_tool_actions
 
+        action = {"name": name, "args": call.get("args") or {}}
         decisions = evaluate_tool_actions(
-            {"action_requests": [{"name": name, "args": call.get("args") or {}}]},
+            {"action_requests": [action]},
             SimpleNamespace(auto_approve=True),
             user_request=request_user_text(request, delegated=True),
             policy=policy,
@@ -35,7 +36,13 @@ class DelegatedApprovalMiddleware(AgentMiddleware):
             return None
         reason = (
             decision.get("reason", "approval rejected") if decision is not None
-            else "Owner approval required; return this action to the parent without executing it."
+            else (
+                f"{action['approval_review']}; owner approval required. Return this action "
+                "to the parent without executing it."
+                if action.get("approval_review")
+                else "Owner approval required; return this action to the parent without "
+                "executing it."
+            )
         )
         return ToolMessage(
             content=f"Delegated action {name} denied by approval policy: {reason}",

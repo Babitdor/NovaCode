@@ -177,3 +177,55 @@ def test_a_system_one_error_carries_the_servers_reason():
     )
     with pytest.raises(ValueError, match=r"\(400\)\. model 'x' not found"):
         client.ask({}, {"k": {"type": "noul", "instructions": "Keep?"}})
+
+
+def test_google_decisions_dialect():
+    """Google's Decisions API: keyed questions, noul and criteria, x-goog-api-key."""
+    from novacode_cli.agents.openai_decisions import (
+        GOOGLE_DECISIONS_ENDPOINT,
+        GOOGLE_DECISIONS_MODEL,
+        speaks_openai_decisions,
+    )
+
+    calls = []
+    answers = {
+        "keep": {"type": "noul", "noul": 0.8, "confidence": 0.8},
+        "route": {"type": "choice", "choice": "coding", "confidence": 0.9,
+                  "probabilities": {"coding": 0.9, "general": 0.1}},
+    }
+
+    def respond(request):
+        import json
+
+        body = json.loads(request.content)
+        calls.append((request, body))
+        return httpx.Response(200, json={"answers": {k: answers[k] for k in body["questions"]}})
+
+    assert speaks_openai_decisions(GOOGLE_DECISIONS_ENDPOINT)
+    client = OpenAIDecisionsClient(
+        api_key="g-key",
+        model=GOOGLE_DECISIONS_MODEL,
+        endpoint=GOOGLE_DECISIONS_ENDPOINT,
+        client=httpx.Client(transport=httpx.MockTransport(respond)),
+    )
+    assert client.ask({"m": []}, {"keep": {"instructions": "Keep output?"}}) == {"keep": 0.8}
+    request, body = calls[0]
+    assert request.headers["x-goog-api-key"] == "g-key"
+    assert "authorization" not in request.headers
+    assert body["model"] == "gemini-decision-1"
+    assert body["questions"] == {"keep": {"type": "noul", "instructions": "Keep output?"}}
+
+    route = client.ask_route({"m": []}, {"coding": "Code", "general": "Other"})
+    assert route["answers"]["route"] == {"choice": "coding", "confidence": 0.9}
+    assert calls[1][1]["questions"]["route"]["criteria"] == {"coding": "Code", "general": "Other"}
+
+
+def test_google_key_goes_to_google_only(monkeypatch):
+    from novacode_cli.agents import openai_decisions as od
+
+    keys = {"GOOGLE_API_KEY": "g-key", "SYSTEM_ONE_API_KEY": ""}
+    monkeypatch.setattr(
+        "novacode_cli.config.credentials.credential_value", lambda name: keys.get(name, "")
+    )
+    assert od.decisions_client(od.GOOGLE_DECISIONS_ENDPOINT, "m").api_key == "g-key"
+    assert od.decisions_client("https://proxy.example/v1/decisions", "m").api_key == "nova"

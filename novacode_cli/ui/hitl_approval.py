@@ -208,6 +208,9 @@ def evaluate_tool_actions(
                     tool_name, args, config=config, user_request=user_request
                 )
                 if verdict["decision"] == "ask":
+                    # Whoever answers instead (a prompt, or a host with no one
+                    # to ask) can say why the review did not settle it.
+                    ar["approval_review"] = verdict["reason"]
                     decisions.append(None)
                     continue
                 result = {

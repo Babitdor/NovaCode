@@ -10,7 +10,7 @@ import json
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from novacode_cli.config.config import Settings, console
 
@@ -70,27 +70,40 @@ def _config_bool(value: Any, *, default: bool = False) -> bool:
 
 
 @lru_cache(maxsize=16)
-def _read_code_mode(path: Path, _version: tuple[int, ...]) -> bool:
+def _read_flag(path: Path, key: str, default: bool, _version: tuple[int, ...]) -> bool:  # noqa: FBT001
     values = json.loads(path.read_text(encoding="utf-8"))
     return (
-        _config_bool(values.get("code_mode_enabled", True), default=True)
+        _config_bool(values.get(key, default), default=default)
         if isinstance(values, dict)
-        else True
+        else default
     )
 
 
-def live_code_mode_enabled() -> bool:
-    """Read the live preference, reloading only when the profile file changes."""
+def _live_flag(key: str, *, default: bool) -> bool:
+    """Read a live preference, reloading only when the profile file changes."""
     from novacode_cli.config.config import HOME_DIR
 
     path = HOME_DIR / "Nova.config.json"
     try:
         stat = path.stat()
-        return _read_code_mode(
-            path, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        return _read_flag(
+            path,
+            key,
+            default,
+            (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns),
         )
     except (OSError, ValueError):
-        return True
+        return default
+
+
+def live_code_mode_enabled() -> bool:
+    """Read the live Code Mode preference."""
+    return _live_flag("code_mode_enabled", default=True)
+
+
+def live_freehand_enabled() -> bool:
+    """Read the live Freehand preference (off by default)."""
+    return _live_flag("freehand_enabled", default=False)
 
 
 def _browser_server_names(value: object) -> list[str] | None:
@@ -682,10 +695,16 @@ class NovaConfig:
     TOOL_VERDICT_COMMANDCODE_MODEL = "typesafe/jev"
     TOOL_VERDICT_OPENAI_ENDPOINT = "https://api.openai.com/v1/decisions"
     TOOL_VERDICT_OPENAI_MODEL = "gpt-6-luna"
+    TOOL_VERDICT_GOOGLE_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
+    TOOL_VERDICT_GOOGLE_MODEL = "gemini-decision-1"
     #: ``llama serve`` speaks System One at its default address. In router mode
     #: (the llama.cpp app) the model must be an id it lists at /v1/models.
     TOOL_VERDICT_LLAMACPP_ENDPOINT = "http://127.0.0.1:9931/v1/systemone"
     TOOL_VERDICT_LLAMACPP_MODEL = "ggml-org/Kev-4B-GGUF"
+    #: Keep thresholds measured per model; others use DEFAULT_KEEP_THRESHOLD.
+    # ponytail: Jev's 0.25 comes from one live mid-task transcript (results still
+    # needed scored 0.29-0.37, the rest 0.12-0.20); re-measure on real sessions.
+    TOOL_VERDICT_KEEP_THRESHOLDS: ClassVar[dict[str, float]] = {"typesafe/jev": 0.25}
 
     def set_tool_verdict_settings(self, *, enabled: bool, endpoint: str, model: str) -> None:
         """Persist a complete decision configuration in one write."""
@@ -773,12 +792,15 @@ class NovaConfig:
         """
         from novacode_cli.agents.tool_verdicts import DEFAULT_KEEP_THRESHOLD
 
+        default = self.TOOL_VERDICT_KEEP_THRESHOLDS.get(
+            self.get_tool_verdict_model(), DEFAULT_KEEP_THRESHOLD
+        )
         raw = self._config.get("tool_verdict_keep_threshold")
         try:
             value = float(raw)  # type: ignore[arg-type]
         except (TypeError, ValueError):
-            return DEFAULT_KEEP_THRESHOLD
-        return value if 0.0 < value < 1.0 else DEFAULT_KEEP_THRESHOLD
+            return default
+        return value if 0.0 < value < 1.0 else default
 
     def set_tool_verdict_keep_threshold(self, threshold: float) -> None:
         """Persist the keep threshold."""
@@ -1163,6 +1185,14 @@ class NovaConfig:
     def set_code_mode_enabled(self, enabled: bool) -> None:  # noqa: FBT001 -- config setter API.
         """Persist the live Code Mode preference."""
         self.set("code_mode_enabled", bool(enabled))
+
+    def get_freehand_enabled(self) -> bool:
+        """Whether the main agent runs as Freehand: one bash tool, its own memory, a meter."""
+        return _config_bool(self.get("freehand_enabled", False), default=False)
+
+    def set_freehand_enabled(self, enabled: bool) -> None:  # noqa: FBT001 -- config setter API.
+        """Persist the live Freehand preference."""
+        self.set("freehand_enabled", bool(enabled))
 
     def get_browser_mode_servers(self) -> list[str]:
         """Explicit browser MCP selections; malformed stored grants fail closed."""
