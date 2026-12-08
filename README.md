@@ -1,4 +1,4 @@
-![NovaCode](assets/Nova.png)
+<p align="center"><img src="assets/Nova.png" alt="NovaCode" width="200"></p>
 
 # NovaCode
 
