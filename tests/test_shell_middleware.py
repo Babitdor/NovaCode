@@ -77,3 +77,29 @@ def test_runaway_command_is_terminated_at_timeout():
     )
     assert r.status == "error"
     assert "terminated" in r.content
+
+
+def test_windows_prefers_git_bash_over_the_wsl_launcher(tmp_path, monkeypatch):
+    """System32 is first on PATH, and its bash.exe is WSL: C:/ paths break there."""
+    import shutil
+    import sys
+
+    from novacode_cli.shell import middleware
+
+    git_bash = tmp_path / "Git" / "bin" / "bash.exe"
+    git_bash.parent.mkdir(parents=True)
+    git_bash.write_text("")
+    git_exe = tmp_path / "Git" / "cmd" / "git.exe"
+    git_exe.parent.mkdir(parents=True)
+    git_exe.write_text("")
+    wsl = r"C:\Windows\System32\bash.exe"
+    monkeypatch.setattr(sys, "platform", "win32")
+    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        monkeypatch.delenv(env, raising=False)
+    monkeypatch.setattr(
+        shutil, "which", lambda name: {"bash": wsl, "git": str(git_exe)}.get(name)
+    )
+    assert middleware.find_bash() == str(git_bash)
+
+    git_bash.unlink()  # no Git Bash at all: WSL is better than no bash
+    assert middleware.find_bash() == wsl

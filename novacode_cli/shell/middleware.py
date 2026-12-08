@@ -97,6 +97,36 @@ def _looks_like_shell_rejection(result: "ToolMessage | str") -> bool:
 MAX_TIMEOUT_S = 86_400
 
 
+def find_bash() -> str | None:
+    """The bash to run commands with.
+
+    On Windows, Git Bash comes before anything else on ``PATH``. System32 is
+    usually first there, and its ``bash.exe`` is the WSL launcher: a Linux VM
+    where ``C:/Users/...`` is a relative path and Windows files live under
+    ``/mnt/c``, so a command that writes to a Windows path creates a folder
+    named ``C:`` instead. WSL is used only when no Git Bash is installed.
+    """
+    import shutil
+
+    found = shutil.which("bash")
+    if sys.platform != "win32":
+        return found
+    roots: list[Path] = []
+    git = shutil.which("git")
+    if git:
+        roots += Path(git).resolve().parents  # ...\Git\cmd\git.exe -> ...\Git
+    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        if os.environ.get(env):
+            roots.append(Path(os.environ[env]) / "Git")
+    if os.environ.get("LOCALAPPDATA"):
+        roots.append(Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Git")
+    for root in roots:
+        candidate = root / "bin" / "bash.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return found
+
+
 class ShellMiddleware(AgentMiddleware[AgentState, Any]):
     """Give basic shell access to agents via the shell.
 
@@ -262,7 +292,7 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
             _pwsh = shutil.which("pwsh") or shutil.which("powershell")
             if _pwsh:
                 self._native_prog = [_pwsh, "-NoProfile", "-Command"]
-        _bash_exe = shutil.which("bash")
+        _bash_exe = find_bash()
         self._bash_prog: list[str] | None = [_bash_exe, "-c"] if _bash_exe else None
         # Auto-routing is only meaningful on Windows, where the native `shell`
         # (PowerShell) and `bash` are genuinely different dialects. Elsewhere the
