@@ -1,6 +1,8 @@
-# v1.2.121 — Freehand mode, Google Decisions, clearer decision reviews
+# v1.2.122 — Freehand mode, Google Decisions, clearer decision reviews
 
-**Released 2026-12-08** · PyPI `novacode-cli==1.2.121` · tag `v1.2.121`
+**Released 2026-12-08** · PyPI `novacode-cli==1.2.122` · tag `v1.2.122`
+
+v1.2.121 was tagged but never published: CI caught a test that still expected Oracle right after Code Mode. This release is the same code with that test updated.
 
 ## Freehand (composer toggle, off by default)
 
