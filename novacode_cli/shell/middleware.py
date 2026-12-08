@@ -97,6 +97,38 @@ def _looks_like_shell_rejection(result: "ToolMessage | str") -> bool:
 MAX_TIMEOUT_S = 86_400
 
 
+#: Longest command passed to Git Bash as a ``-c`` argument. Longer ones are cut
+#: off silently near 8,200 characters (exit 0, "here-document ... delimited by
+#: end-of-file"), so a heredoc writing a file lost its tail. They run from a
+#: script file instead.
+MAX_BASH_ARG_CHARS = 4_000
+
+
+def _argv_for(prog: list[str], command: str) -> tuple[list[str], Path | None]:
+    """The argv to run *command* with, and the script file to delete afterwards."""
+    if sys.platform != "win32" or prog[-1:] != ["-c"] or len(command) <= MAX_BASH_ARG_CHARS:
+        return [*prog, command], None
+    import tempfile
+
+    fd, name = tempfile.mkstemp(prefix="nova-cmd-", suffix=".sh")
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(command)
+    script = Path(name)
+    return [*prog[:-1], script.as_posix()], script
+
+
+def _remove_when_done(proc: asyncio.subprocess.Process, script: Path) -> None:
+    """Delete a command's script file once its process has exited."""
+
+    async def _cleanup() -> None:
+        try:
+            await proc.wait()
+        finally:
+            script.unlink(missing_ok=True)  # noqa: ASYNC240 - one small temp file
+
+    asyncio.ensure_future(_cleanup())  # noqa: RUF006 - fire and forget; the file is temp
+
+
 def find_bash() -> str | None:
     """The bash to run commands with.
 
@@ -136,6 +168,10 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
     When a sandbox backend is provided, commands will be executed in the sandbox
     instead of locally, enabling remote execution in isolated environments.
     """
+
+    #: Send commands that look like dev servers to the background on their own.
+    #: Off on a copy made by :meth:`_timed`: the caller chose how long to wait.
+    _auto_background: bool = True
 
     def __init__(
         self,
@@ -385,13 +421,16 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
         """This shell with a caller-chosen foreground deadline (Freehand's ``timeout_s``).
 
         A model that sets its own wait has decided how long the command deserves,
-        so the one-time "wait-only" advice is not added either.
+        so the one-time "wait-only" advice is not added either, and a command that
+        looks like a server is not moved to the background behind its back: it
+        runs until it exits or the wait is up, unless it asks for background=True.
         """
         if timeout_s is None:
             return self
         engine = copy.copy(self)
         engine._timeout = float(max(1, min(int(timeout_s), MAX_TIMEOUT_S)))
         engine._warned_wait_only = True
+        engine._auto_background = False
         return engine
 
     def wrap_model_call(self, request: Any, handler: Callable) -> Any:
@@ -521,7 +560,7 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
         Shared by the ``shell``/``bash`` tools and the intercepted ``execute``."""
         if not interactive and is_interactive_command(command):
             interactive = True
-        if background or is_long_running_command(command):
+        if background or (self._auto_background and is_long_running_command(command)):
             return self._run_background_shell_command(command, tool_call_id=tool_call_id, prog=prog)
         if interactive:
             return self._run_interactive_shell_command(
@@ -899,7 +938,8 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
         foreground command runs (it drains on the shared background loop)."""
         if not interactive and is_interactive_command(command):
             interactive = True
-        if background or is_long_running_command(command) or self._supports_sandbox_execution():
+        long_running = self._auto_background and is_long_running_command(command)
+        if background or long_running or self._supports_sandbox_execution():
             # Short, bounded waits (<=8s startup poll) or a sandbox round-trip.
             return await asyncio.to_thread(
                 self._dispatch_local,
@@ -1232,12 +1272,18 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
         else:
             kwargs["start_new_session"] = True
         if prog is not None:
+            argv, script = _argv_for(prog, command)
             try:
-                return await asyncio.create_subprocess_exec(*prog, command, **kwargs)
+                proc = await asyncio.create_subprocess_exec(*argv, **kwargs)
             except OSError as exc:
+                if script is not None:
+                    script.unlink(missing_ok=True)
                 raise OSError(
                     f"Could not start the command in cwd {self._workspace_root!r}: {exc}"
                 ) from exc
+            if script is not None:
+                _remove_when_done(proc, script)
+            return proc
         try:
             return await asyncio.create_subprocess_shell(command, **kwargs)
         except OSError as exc:

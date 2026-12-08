@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import re
+import sys
 import tempfile
 import time
 from collections import defaultdict
@@ -55,7 +56,7 @@ decided for you. How you approach the task, how you use your context, and so on 
 manage. We do not restrict how you complete the task; your goal is to complete it as efficiently \
 and accurately as possible, giving it your best effort.
 
-Tool: bash. The working directory is {cwd}.
+Tool: bash{shell}. The working directory is {cwd}.
 
 Your editable context is stored in {transcript}. The framework writes it after every turn. You \
 can edit it to remove, shorten or reorganize anything; if the file changes, your version is what \
@@ -67,6 +68,10 @@ user message in {transcript}; you will see it on the next turn.
 After each turn the framework appends one line with the turn number, the current context size, \
 tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: \
 that reply ends the task, so say what was produced and where."""
+
+#: Said on Windows, where the model otherwise assumes Linux: python3, a /tmp that
+#: node and python share, /mnt/c paths. A fact about the machine, not a rule.
+SHELL_NOTE = " (Git Bash on Windows)" if sys.platform == "win32" else ""
 
 BASH_SCHEMA = {
     "type": "function",
@@ -280,7 +285,9 @@ class FreehandMiddleware(AgentMiddleware):
         history = request.state.get("messages") or []
         if history and isinstance(history[-1], HumanMessage):
             self._meters[thread] = _Meter()  # a new request starts a new task
-        prompt = PROMPT.format(cwd=self._cwd, transcript=transcript_path(thread).as_posix())
+        prompt = PROMPT.format(
+            shell=SHELL_NOTE, cwd=self._cwd, transcript=transcript_path(thread).as_posix()
+        )
         return request.override(
             system_message=SystemMessage(prompt),
             tools=[BASH_SCHEMA],

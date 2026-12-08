@@ -2775,6 +2775,16 @@ This file stores your preferences and context that persist across sessions.
     # Before StrictToolMiddleware, which then validates the repaired arguments.
     from novacode_cli.agents.arg_repair import ToolArgRepairMiddleware
 
+    # Freehand replaces the prompt and tools, so it goes inside everything that
+    # adds to them (skills, Caveman, plan mode, ...): from outside, the skills
+    # listing was appended after it and the model went looking for
+    # /project-skills-1/... paths that its bash cannot see. Arg repair and
+    # strict schemas still apply to its one tool.
+    from novacode_cli.agents.freehand import FreehandMiddleware
+
+    freehand = [m for m in agent_middleware if isinstance(m, FreehandMiddleware)]
+    agent_middleware = [m for m in agent_middleware if not isinstance(m, FreehandMiddleware)]
+    agent_middleware.extend(freehand)
     agent_middleware.append(ToolArgRepairMiddleware())
     agent_middleware.append(StrictToolMiddleware())
     agent_middleware.extend(compactors)

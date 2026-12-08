@@ -217,3 +217,52 @@ def test_done_and_verify_gates_stand_aside(monkeypatch):
     assert gate.after_model(state, None)["jump_to"] == "model"
     monkeypatch.setattr("novacode_cli.config.nova_config.live_freehand_enabled", lambda: True)
     assert gate.after_model(state, None) is None
+
+
+def test_freehand_has_the_last_word_on_prompt_and_tools(tmp_path, monkeypatch):
+    """Freehand sits inside every middleware that adds prompt text or tools.
+
+    Outside the skills middleware, the skills listing was appended after its
+    prompt, and the model went looking for /project-skills-1/... paths.
+    """
+    from unittest.mock import Mock
+
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from novacode_cli.agents import core_agent
+    from novacode_cli.agents.arg_repair import ToolArgRepairMiddleware
+    from novacode_cli.agents.caveman import CavemanMiddleware
+    from novacode_cli.agents.strict_tools import StrictToolMiddleware
+    from novacode_cli.mcp.config import MCPConfig
+    from novacode_cli.skills.refreshing_middleware import RefreshingSkillsMiddleware
+
+    monkeypatch.setattr(MCPConfig, "load", lambda _self: {})
+    monkeypatch.setattr(core_agent.settings, "project_root", tmp_path)
+    monkeypatch.setattr(
+        core_agent, "_build_skill_sources", lambda: ([], tmp_path, tmp_path, [], [])
+    )
+    monkeypatch.setattr(
+        core_agent, "_build_middleware_stack", lambda **_kw: [FreehandMiddleware(str(tmp_path))]
+    )
+    monkeypatch.setattr(core_agent, "_build_subagent_roster", lambda **_kw: [])
+    monkeypatch.setattr("novacode_cli.context.ContextManager.window_size", lambda _self: 32768)
+    monkeypatch.setattr("novacode_cli.plugins.loader.discover_enabled_plugins", list)
+    monkeypatch.setattr("novacode_cli.agents.invocation.definition_signature", lambda: "test")
+    build = Mock(wraps=core_agent.create_deep_agent)
+    monkeypatch.setattr(core_agent, "create_deep_agent", build)
+    core_agent.create_agent_with_config(
+        FakeListChatModel(responses=["unused"]),
+        "freehand-order",
+        [],
+        system_prompt="Offline",
+        workspace_root=str(tmp_path),
+    )
+    stack = build.call_args.kwargs["middleware"]
+
+    def at(kind: type) -> int:
+        return next(i for i, m in enumerate(stack) if isinstance(m, kind))
+
+    freehand = at(FreehandMiddleware)
+    assert at(RefreshingSkillsMiddleware) < freehand
+    assert at(CavemanMiddleware) < freehand
+    assert freehand < at(ToolArgRepairMiddleware) < at(StrictToolMiddleware)

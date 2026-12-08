@@ -8,6 +8,10 @@ mode falsely failed. These lock in the rewrite: commands run to the full
 
 from __future__ import annotations
 
+import sys
+
+import pytest
+
 from novacode_cli.shell.middleware import ShellMiddleware
 
 # Calling the sync entry point (which bridges to asyncio in a worker thread / fresh
@@ -103,3 +107,58 @@ def test_windows_prefers_git_bash_over_the_wsl_launcher(tmp_path, monkeypatch):
 
     git_bash.unlink()  # no Git Bash at all: WSL is better than no bash
     assert middleware.find_bash() == wsl
+
+
+def test_server_detection_reads_commands_not_file_contents():
+    """A page that said "invites" was written in the background as a vite server."""
+    from novacode_cli.shell.utils import is_interactive_command, is_long_running_command
+
+    for server in ("npm run dev", "npx vite --port 3000", "cd app && vite dev", "uvicorn app:app"):
+        assert is_long_running_command(server), server
+    page = "cat > index.html << 'HTML'\n<p>npm run dev, vite and uvicorn invites</p>\nHTML"
+    for ordinary in ("echo invites", "ls vite.config.ts", "cargo build", page):
+        assert not is_long_running_command(ordinary), ordinary
+    assert is_long_running_command(page + "\nvite")  # a real command after the body
+    assert not is_interactive_command("cat > notes.md << EOF\nrun npm init first\nEOF")
+
+
+def test_a_chosen_wait_is_not_moved_to_the_background(tmp_path):
+    from novacode_cli.shell.middleware import ShellMiddleware
+
+    shell = ShellMiddleware(workspace_root=str(tmp_path))
+    assert shell._auto_background
+    assert not shell._timed(30)._auto_background
+
+
+def test_long_windows_bash_commands_run_from_a_script(monkeypatch):
+    """Git Bash cuts a ``-c`` argument off near 8,200 characters and exits 0."""
+    import sys
+
+    from novacode_cli.shell import middleware
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    prog = ["bash.exe", "-c"]
+    assert middleware._argv_for(prog, "echo hi") == ([*prog, "echo hi"], None)
+    long = "cat > page.html << 'HTML'\n" + "<p>x</p>\n" * 2000 + "HTML"
+    pwsh = ["pwsh", "-NoProfile", "-Command"]
+    assert middleware._argv_for(pwsh, long) == ([*pwsh, long], None)
+    argv, script = middleware._argv_for(prog, long)
+    try:
+        assert argv == ["bash.exe", script.as_posix()]
+        assert script.read_bytes() == long.encode()
+    finally:
+        script.unlink()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Git Bash argument limit")
+def test_a_long_heredoc_reaches_the_file_whole(tmp_path):
+    from novacode_cli.shell.middleware import ShellMiddleware
+
+    shell = ShellMiddleware(workspace_root=str(tmp_path))
+    if shell._bash_prog is None:
+        pytest.skip("no bash on this host")
+    body = "".join(f"  .rule-{i} {{ margin: 0; }}\n" for i in range(600))
+    command = f"cat > page.css << 'CSS'\n{body}CSS"
+    result = shell._timed(60)._dispatch_local(command, tool_call_id="t", prog=shell._bash_prog)
+    assert "here-document" not in str(result.content)
+    assert (tmp_path / "page.css").read_text() == body

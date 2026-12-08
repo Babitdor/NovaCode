@@ -193,6 +193,36 @@ def is_server_ready(line: str) -> bool:
     return any(pattern.search(stripped) for pattern in _COMPILED_SERVER_READY)
 
 
+#: A heredoc start, not a ``<<<`` here-string: ``<<EOF``, ``<< 'EOF'``, ``<<-"EOF"``.
+_HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w-]*)\1")
+
+
+def _command_lines(command: str) -> str:
+    """The command without its heredoc bodies: they are file contents, not commands."""
+    kept: list[str] = []
+    ends: list[str] = []
+    for line in command.splitlines():
+        if ends:
+            if line.strip() == ends[0]:
+                ends.pop(0)
+            continue
+        kept.append(line)
+        ends = [m.group(2) for m in _HEREDOC.finditer(line)]
+    return "\n".join(kept)
+
+
+def _mentions(command: str, patterns: list[str]) -> bool:
+    """Whether the command runs one of *patterns*, as whole words.
+
+    A substring test matched "vite" inside "invites", so a heredoc writing a page
+    that said "invites listeners" was started as a background dev server.
+    """
+    text = _command_lines(command).lower()
+    return any(
+        re.search(rf"(?<![\w.-]){re.escape(pattern)}(?![\w.-])", text) for pattern in patterns
+    )
+
+
 def is_long_running_command(command: str) -> bool:
     """Detect if a command is a known long-running server command.
 
@@ -202,8 +232,7 @@ def is_long_running_command(command: str) -> bool:
     Returns:
         True if this is a known long-running command.
     """
-    command_lower = command.lower()
-    return any(pattern in command_lower for pattern in LONG_RUNNING_COMMANDS)
+    return _mentions(command, LONG_RUNNING_COMMANDS)
 
 
 def is_interactive_command(command: str) -> bool:
@@ -218,8 +247,7 @@ def is_interactive_command(command: str) -> bool:
     Returns:
         True if this is a known interactive command.
     """
-    command_lower = command.lower()
-    return any(pattern in command_lower for pattern in INTERACTIVE_COMMANDS)
+    return _mentions(command, INTERACTIVE_COMMANDS)
 
 
 __all__ = [
