@@ -121,6 +121,8 @@ Provider integrations include OpenAI, Anthropic, Google, OpenRouter, CommandCode
 
 Use `/model` and `/auth` for configuration rather than editing credentials into project files. Nova supports independent model roles, including a vision companion for text-only models. Cache statistics reflect provider-reported usage; unavailable counts are not evidence of zero usage or guaranteed savings.
 
+**Decision models.** An optional small model can make quick yes/no and multiple-choice calls for Nova: per-turn model routing (`/router`), reviewing tool calls under auto-approve, and deciding which old tool results to clear from context. Choose one in `/model` → Decision: a local Ollama model, OpenAI's Decisions API, or Google's Decisions API (`gemini-decision-1`, using `GOOGLE_API_KEY` or `GEMINI_API_KEY`). A review that is unsure or unavailable never approves: it asks you (headless runs reject the call) and says why.
+
 User preferences live in `~/.nova/Nova.config.json`. Project instructions can be supplied through supported `AGENTS.md`, `CLAUDE.md`, and `NOVA.md` files. Use `/settings` for interactive preferences and `nova config --help` for configuration commands.
 
 ## Project knowledge and long sessions
@@ -132,6 +134,8 @@ User preferences live in `~/.nova/Nova.config.json`. Project instructions can be
 **Context compression.** Enabled by default, model-controlled compression summarizes completed work while retaining searchable originals in the session archive. The agent can inspect, search, compress, and recover archived ranges; saved sessions retain those blocks. `/compact` remains available for manual compaction. This reduces active model context, not stored conversation size. [Compression guide](docs/context-compression.md).
 
 **Response modes.** The composer cycles **Off → Caveman → Ponytail**. Caveman compresses prose and optional tool views; Ponytail emphasizes complete solutions with minimal new code. Both offer intensity controls and preserve tool permissions. They are separate from history compression. [Controls and validation](docs/response-modes.md).
+
+**Freehand mode (experimental).** A composer toggle that gives the model one `bash` tool and its own conversation as an editable `transcript.json`: it decides what to keep, shorten or drop, and each tool result ends with a line showing turn, context size, tokens, cost and elapsed time. Nova steps in only if the context nears the model's limit, saving the oldest turns to a file instead of dropping them. Plan mode, Oracle, Prime and Lite Mode are unavailable while it is on. It needs bash (Git Bash on Windows) and a local workspace.
 
 ## Integrations and automation
 
