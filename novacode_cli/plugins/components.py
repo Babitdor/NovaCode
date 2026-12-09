@@ -11,7 +11,9 @@ from typing import Any
 
 import yaml
 
-MAX_HOOK_TIMEOUT = 60
+MAX_HOOK_TIMEOUT = 600  # Claude Code's default; its own security-guidance asks for 180
+#: ``${CLAUDE_PLUGIN_DATA}``: one folder per plugin that survives updates.
+DATA_DIR = Path.home() / ".nova" / "plugins" / "data"
 
 
 def object_file(path: Path, *, optional: bool = False) -> dict[str, Any]:
@@ -46,6 +48,15 @@ def safe_name(name: str) -> str:
     return name
 
 
+def component_name(name: object) -> str:
+    """A display name ("Mintlify Search") as a safe component name ("Mintlify-Search").
+
+    Claude Code accepts such names for MCP servers and agents; rejecting them
+    failed the whole plugin.
+    """
+    return safe_name(re.sub(r"[^A-Za-z0-9._-]+", "-", str(name)).strip("-."))
+
+
 def contained(root: Path, value: str, *, exists: bool = True) -> Path:
     """Resolve only relative paths that remain inside their owning bundle."""
     if not isinstance(value, str) or Path(value).is_absolute() or PureWindowsPath(value).drive:
@@ -71,9 +82,15 @@ def frontmatter(text: str) -> tuple[dict[str, Any], str]:
         return {}, text
     try:
         data = yaml.safe_load(match[1]) or {}
-    except yaml.YAMLError as exc:
-        message = "Invalid YAML in plugin frontmatter"
-        raise ValueError(message) from exc
+    except yaml.YAMLError:
+        # Claude Code reads "key: value" lines even when they are not strict YAML,
+        # e.g. an unquoted description containing ": ". Read them the same way.
+        data = dict(
+            line.split(":", 1)
+            for line in match[1].splitlines()
+            if re.match(r"[A-Za-z][\w-]*:", line)
+        )
+        data = {key.strip(): value.strip() for key, value in data.items()}
     if not isinstance(data, dict):
         msg = "Plugin frontmatter must be a YAML object"
         raise ValueError(msg)
@@ -270,16 +287,17 @@ class Plugin:
                 msg = "mcpServers must be an object"
                 raise ValueError(msg)
             for name, value in servers.items():
-                safe_name(name)
                 if not isinstance(value, dict):
                     msg = "MCP server must be an object"
                     raise ValueError(msg)
-                out[name] = self.expand(value)
+                out[component_name(name)] = self.expand(value)
         return out
 
     def hook_configs(self) -> list[dict[str, Any]]:
         """Read standard command hooks without dropping matchers or options."""
-        configurations = self.configs("hooks", "hooks/hooks.json")
+        configurations = [
+            _events(c) for c in self.configs("hooks", "hooks/hooks.json") if not _is_mods(c)
+        ]
         if "hooks" not in self.entry:
             return configurations
         if not isinstance(self.entry["hooks"], dict):
@@ -289,7 +307,7 @@ class Plugin:
         for config in configurations:
             for event, entries in config.get("hooks", {}).items():
                 events.setdefault(event, []).extend(entries)
-        events.update(self.entry["hooks"].get("hooks", {}))
+        events.update(_events(self.entry["hooks"]).get("hooks", {}))
         return [{"hooks": events}]
 
     def agents(self) -> list[dict[str, Any]]:
@@ -300,7 +318,7 @@ class Plugin:
                 contained(self.root, str(file.relative_to(self.root)))
                 text = file.read_text(encoding="utf-8")
                 fm, body = frontmatter(text)
-                name = safe_name(fm.get("name", file.stem))
+                name = component_name(fm.get("name", file.stem))
                 from novacode_cli.agents.agent_file import ALWAYS_INCLUDED, agent_tools
 
                 declared_tools = fm.get("tools")
@@ -332,10 +350,31 @@ class Plugin:
                 )
         return result
 
+    def data_dir(self) -> Path:
+        """The plugin's persistent folder, created on first use, as in Claude Code."""
+        # ponytail: keyed by name, not name@marketplace; two enabled plugins cannot share a name.
+        path = DATA_DIR / re.sub(r"[^A-Za-z0-9_-]", "-", self.name)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def variables(self) -> dict[str, str]:
+        """The values of Claude Code's plugin variables for this bundle."""
+        from novacode_cli.plugins.claude_plugins import project_root
+
+        return {
+            "CLAUDE_PLUGIN_ROOT": str(self.root),
+            "CLAUDE_PLUGIN_DATA": str(self.data_dir()),
+            "CLAUDE_PROJECT_DIR": str(project_root()),
+        }
+
     def expand(self, value: Any) -> Any:
-        """Replace plugin-root references structurally, never through a shell."""
+        """Replace plugin variables structurally, never through a shell."""
         if isinstance(value, str):
-            return value.replace("${CLAUDE_PLUGIN_ROOT}", str(self.root))
+            if "${CLAUDE_" not in value:
+                return value
+            for name, replacement in self.variables().items():
+                value = value.replace("${" + name + "}", replacement)
+            return value
         if isinstance(value, list):
             return [self.expand(v) for v in value]
         if isinstance(value, dict):
@@ -363,7 +402,29 @@ class Plugin:
             unsupported.append(".lsp.json")
         if (self.root / "hooks/hooks.js").exists():
             unsupported.append("JavaScript hooks module")
+        if any(_is_mods(c) for c in self.configs("hooks", "hooks/hooks.json")):
+            unsupported.append("JavaScript mods")
+        kinds = {
+            hook.get("type")
+            for configuration in self.hook_configs()
+            for entries in configuration["hooks"].values()
+            for entry in entries
+            for hook in entry["hooks"]
+        } - {"command"}
+        unsupported += [f"{kind} hooks (skipped)" for kind in sorted(map(str, kinds))]
         return [f"Unsupported in Nova: {key}" for key in unsupported]
+
+
+def _is_mods(configuration: dict[str, Any]) -> bool:
+    """A Claude Code mods file (``{"modules": [...]}``): JavaScript Nova does not run."""
+    return "modules" in configuration and "hooks" not in configuration
+
+
+def _events(configuration: dict[str, Any]) -> dict[str, Any]:
+    """Hooks inline in plugin.json are a bare events map; files wrap it in "hooks"."""
+    if "hooks" in configuration:
+        return configuration
+    return {"hooks": configuration}
 
 
 def _validate_hooks(configuration: dict[str, Any]) -> None:  # noqa: PLR0912 -- validate each protocol field before publication.
@@ -391,9 +452,11 @@ def _validate_hooks(configuration: dict[str, Any]) -> None:  # noqa: PLR0912 -- 
                     msg = "Invalid plugin hook matcher"
                     raise ValueError(msg) from exc
             for hook in entry["hooks"]:
-                if not isinstance(hook, dict) or hook.get("type") != "command":
-                    msg = "Nova currently supports command hooks only"
+                if not isinstance(hook, dict):
+                    msg = "Hook must be an object"
                     raise ValueError(msg)
+                if hook.get("type") != "command":
+                    continue  # prompt/http/agent hooks: skipped, and listed in validate()
                 if not isinstance(hook.get("command"), str):
                     msg = "Hook command must be a string"
                     raise ValueError(msg)
@@ -409,5 +472,5 @@ def _validate_hooks(configuration: dict[str, Any]) -> None:  # noqa: PLR0912 -- 
                     or not isinstance(timeout, (int, float))
                     or not 0 < timeout <= MAX_HOOK_TIMEOUT
                 ):
-                    msg = "Hook timeout must be between 0 and 60 seconds"
+                    msg = f"Hook timeout must be between 0 and {MAX_HOOK_TIMEOUT} seconds"
                     raise ValueError(msg)

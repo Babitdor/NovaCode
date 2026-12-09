@@ -180,8 +180,35 @@ def _lookup(identity: str) -> dict:
     return matches[0]
 
 
-def fetch(source: str, dest: Path, *, ref: str | None = None) -> str:
-    """Copy or clone only; no install scripts, recursive submodules or hooks."""
+#: Hooks off; long paths on, because Windows otherwise stops at 260 characters and
+#: the official catalog has deeper files than that.
+_GIT = ["git", "-c", "core.hooksPath=", "-c", "core.longpaths=true"]
+
+
+def _git(*arguments: str) -> None:
+    """Run Git without prompts: a private repo without credentials fails at once."""
+    environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": ""}
+    try:
+        process = subprocess.run(  # noqa: S603 -- Git argv; no shell or install scripts.
+            [*_GIT, *arguments],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,  # large plugin repos took longer than 120 s
+            env=environment,
+        )
+    except subprocess.TimeoutExpired as exc:
+        message = "Plugin Git fetch timed out; the previous installation was preserved"
+        raise RuntimeError(message) from exc
+    if process.returncode:
+        raise RuntimeError("Plugin Git fetch failed: " + process.stderr.strip())
+
+
+def fetch(source: str, dest: Path, *, ref: str | None = None, sha: str | None = None) -> str:
+    """Copy or clone only; no install scripts, recursive submodules or hooks.
+
+    *sha* pins an exact commit and wins over *ref*, as in Claude Code catalogs.
+    """
     kind, resolved = _resolve_source(source)
     if kind == "local":
         origin = Path(resolved).resolve()
@@ -190,25 +217,27 @@ def fetch(source: str, dest: Path, *, ref: str | None = None) -> str:
             raise ValueError(msg)
         shutil.copytree(origin, dest, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     else:
-        command = ["git", "-c", "core.hooksPath=", "clone", "--depth", "1"]
-        if ref:
-            if ref.startswith("-"):
-                msg = "Invalid Git ref"
+        if ref and ref.startswith("-"):
+            msg = "Invalid Git ref"
+            raise ValueError(msg)
+        if sha:
+            if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                msg = "A pinned sha must be a full 40-character commit"
                 raise ValueError(msg)
-            command += ["--branch", ref]
-        try:
-            process = subprocess.run(  # noqa: S603 -- Git argv; no shell or install scripts.
-                [*command, "--", resolved, str(dest)],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=120,
+            dest.mkdir(parents=True)
+            _git("init", "-q", str(dest))
+            _git("-C", str(dest), "fetch", "-q", "--depth", "1", "--", resolved, sha)
+            _git("-C", str(dest), "checkout", "-q", "FETCH_HEAD")
+        else:
+            _git(
+                "clone",
+                "--depth",
+                "1",
+                *(["--branch", ref] if ref else []),
+                "--",
+                resolved,
+                str(dest),
             )
-        except subprocess.TimeoutExpired as exc:
-            message = "Plugin Git fetch timed out; the previous installation was preserved"
-            raise RuntimeError(message) from exc
-        if process.returncode:
-            raise RuntimeError("Plugin Git fetch failed: " + process.stderr.strip())
         _force_rmtree(dest / ".git")
     for path in dest.rglob("*"):
         if path.is_symlink() and not path.resolve().is_relative_to(dest.resolve()):
@@ -244,6 +273,7 @@ def install(
     marketplace: str | None = None,
     expected_name: str | None = None,
     ref: str | None = None,
+    sha: str | None = None,
     subdirectory: str | None = None,
     enable: bool | None = None,
     entry: dict | None = None,
@@ -255,7 +285,7 @@ def install(
     PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=PLUGINS_DIR) as temporary:
         stage = Path(temporary) / "bundle"
-        resolved = fetch(source, stage, ref=ref)
+        resolved = fetch(source, stage, ref=ref, sha=sha)
         root = contained(stage, subdirectory) if subdirectory else stage
         fallback = expected_name or Path(resolved.rstrip("/")).name.removesuffix(".git")
         plugin = Plugin(root, fallback, entry)
@@ -299,6 +329,7 @@ def install(
                 "entry": entry,
                 "marketplace": marketplace,
                 "ref": ref,
+                "sha": sha,
                 "subdirectory": subdirectory,
                 "diagnostics": diagnostics,
                 "installations": [*records, record],
@@ -353,6 +384,7 @@ def update(identity: str, *, scope: str | None = None) -> str:
         marketplace=item.get("marketplace"),
         expected_name=item["name"],
         ref=item.get("ref"),
+        sha=item.get("sha"),
         subdirectory=item.get("subdirectory"),
     )
 

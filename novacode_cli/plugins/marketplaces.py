@@ -19,6 +19,7 @@ clones marketplaces and resolves a plugin's ``source`` to something
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from novacode_cli.plugins import claude_plugins as cp
@@ -27,6 +28,31 @@ from novacode_cli.plugins.storage import locked, write_json
 
 MARKETPLACES_DIR = Path.home() / ".nova" / "marketplaces"
 MANIFEST = MARKETPLACES_DIR / "marketplaces.json"
+
+#: Names Claude Code reserves for Anthropic's own catalogs; only a source under
+#: github.com/anthropics/ may use them (or the claude-/anthropic- prefixes).
+RESERVED_NAMES = frozenset(
+    {
+        "claude-plugins-official",
+        "claude-code-plugins",
+        "claude-code-marketplace",
+        "anthropic-marketplace",
+        "anthropic-plugins",
+        "agent-skills",
+        "anthropic-agent-skills",
+        "life-sciences",
+        "knowledge-work-plugins",
+        "claude-for-legal",
+        "claude-for-financial-services",
+        "financial-services-plugins",
+        "first-party-plugins",
+        "claude-tag-plugins",
+        "claude-community",
+        "claude-plugins-community",
+        "healthcare",
+    }
+)
+_SHORTHAND = re.compile(r"([\w.-]+/[\w.-]+)(?:[#@](.+))?")
 
 
 # ── manifest ────────────────────────────────────────────────────────────────
@@ -58,6 +84,39 @@ def _marketplace_json(directory: Path) -> dict:
     return data
 
 
+def _fetch_catalog(source: str, stage: Path) -> None:
+    """Fetch a catalog in any form ``claude plugin marketplace add`` accepts.
+
+    ``owner/repo``, ``owner/repo#ref`` or ``@ref``, a Git URL (``#ref`` allowed),
+    a local folder, a local ``marketplace.json`` or an https link to one.
+    """
+    import shutil
+    import urllib.request
+
+    local = Path(source).expanduser()
+    if local.is_file():
+        if local.parent.name == ".claude-plugin":  # the folder's own catalog
+            cp.fetch(str(local.parent.parent), stage)
+            return
+        (stage / ".claude-plugin").mkdir(parents=True)
+        shutil.copyfile(local, stage / ".claude-plugin/marketplace.json")
+        return
+    if local.is_dir():
+        cp.fetch(source, stage)
+        return
+    if source.startswith("https://") and source.split("?", 1)[0].endswith(".json"):
+        (stage / ".claude-plugin").mkdir(parents=True)
+        with urllib.request.urlopen(source, timeout=60) as response:  # noqa: S310 -- https only.
+            (stage / ".claude-plugin/marketplace.json").write_bytes(response.read(10_000_000))
+        return
+    shorthand = _SHORTHAND.fullmatch(source)
+    if shorthand:
+        cp.fetch(shorthand[1], stage, ref=shorthand[2])
+        return
+    url, _, ref = source.partition("#")
+    cp.fetch(url, stage, ref=ref or None)
+
+
 def add(source: str) -> str:
     """Fetch and atomically publish a validated marketplace snapshot."""
     import tempfile
@@ -65,11 +124,12 @@ def add(source: str) -> str:
     MARKETPLACES_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=MARKETPLACES_DIR) as temporary:
         stage = Path(temporary) / "catalog"
-        cp.fetch(source, stage)
+        _fetch_catalog(source, stage)
         data = _marketplace_json(stage)
         name = data["name"]
         # A catalog's label cannot grant it an official trust tier.
-        if name.startswith(("claude-", "anthropic-")) and not source.startswith(
+        official = name in RESERVED_NAMES or name.startswith(("claude-", "anthropic-"))
+        if official and not source.startswith(
             (
                 "anthropics/",
                 "https://github.com/anthropics/",
@@ -106,21 +166,23 @@ def _directory(name: str) -> Path:
     )
 
 
-def update_marketplace(name: str) -> str:
-    """Refresh one catalog while preserving its prior snapshot."""
-    return add(_load()[name]["source"])
+def update_marketplace(name: str = "") -> list[str]:
+    """Refresh one catalog, or every catalog when no name is given."""
+    names = [name] if name else list(_load())
+    return [add(_load()[each]["source"]) for each in names]
 
 
 def remove_marketplace(name: str) -> bool:
-    """Remove a catalog only after its installed plugins are unregistered."""
+    """Remove a catalog and uninstall its plugins, as Claude Code does."""
+    if name not in _load():
+        return False
+    for plugin in cp.list_plugins():
+        if plugin.get("marketplace") == name:
+            cp.remove(plugin["id"], scope=plugin["scope"])
     with locked(MARKETPLACES_DIR):
         data = _load()
         if name not in data:
             return False
-        installed = [p for p in cp.list_plugins() if p.get("marketplace") == name]
-        if installed:
-            msg = "Uninstall this marketplace's plugins before removing its catalog"
-            raise ValueError(msg)
         del data[name]
         _save(data)
     return True
@@ -142,21 +204,46 @@ def list_marketplace_plugins() -> list[dict]:
     return out
 
 
-def _resolve_entry_source(entry: dict, mkt_dir: Path) -> str:
-    """Resolve only documented source forms; relative paths stay in the catalog."""
+def _git_url(value: object) -> str:
+    if not isinstance(value, str) or not value or value.startswith("-"):
+        msg = "Marketplace source needs a Git URL or owner/repo"
+        raise ValueError(msg)
+    return "https://github.com/" + value if re.fullmatch(r"[\w.-]+/[\w.-]+", value) else value
+
+
+def _resolve_entry_source(entry: dict, mkt_dir: Path, catalog: dict | None = None) -> dict:
+    """Where to fetch a plugin: ``{source, ref, sha, subdirectory}``.
+
+    The source forms Claude Code documents: a relative path (or a bare name under
+    ``metadata.pluginRoot``), ``github``, ``url`` and ``git-subdir``. ``git`` is
+    kept for catalogs written for earlier Nova versions.
+    """
     source = entry.get("source")
     if isinstance(source, dict):
         kind = source.get("source")
-        if kind == "github" and isinstance(source.get("repo"), str):
-            return "https://github.com/" + source["repo"]
-        if kind == "git" and isinstance(source.get("url"), str):
-            return source["url"]
-        msg = "Unsupported marketplace source type"
-        raise ValueError(msg)
+        if kind == "github":
+            url = _git_url(source.get("repo"))
+        elif kind in {"url", "git", "git-subdir"}:
+            url = _git_url(source.get("url"))
+        else:
+            msg = f"Plugin source type {kind!r} is not supported in Nova yet"
+            raise ValueError(msg)
+        if kind == "git-subdir" and not source.get("path"):
+            msg = "A git-subdir source needs a path"
+            raise ValueError(msg)
+        return {
+            "source": url,
+            "ref": source.get("ref"),
+            "sha": source.get("sha"),
+            "subdirectory": source.get("path"),
+        }
+    root = ((catalog or {}).get("metadata") or {}).get("pluginRoot")
+    if isinstance(source, str) and isinstance(root, str) and not source.startswith("./"):
+        source = "./" + "/".join(part.strip("/") for part in (root.removeprefix("./"), source))
     if not isinstance(source, str) or (not source.startswith("./") and source != "."):
         msg = "Relative marketplace source must start with ./"
         raise ValueError(msg)
-    return str(contained(mkt_dir, source))
+    return {"source": str(contained(mkt_dir, source))}
 
 
 def install_plugin(spec: str, *, scope: str = "user") -> str:
@@ -183,17 +270,16 @@ def install_plugin(spec: str, *, scope: str = "user") -> str:
 
     hit = matches[0]
     mkt_dir = _directory(hit["marketplace"])
-    entry = next(
-        e for e in _marketplace_json(mkt_dir).get("plugins", []) if e.get("name") == plugin
-    )
-    source = entry.get("source")
-    options = source if isinstance(source, dict) else {}
+    catalog = _marketplace_json(mkt_dir)
+    entry = next(e for e in catalog.get("plugins", []) if e.get("name") == plugin)
+    where = _resolve_entry_source(entry, mkt_dir, catalog)
     return cp.install(
-        _resolve_entry_source(entry, mkt_dir),
+        where["source"],
         scope=scope,
         marketplace=hit["marketplace"],
         expected_name=plugin,
-        ref=options.get("ref"),
-        subdirectory=options.get("path"),
+        ref=where.get("ref"),
+        sha=where.get("sha"),
+        subdirectory=where.get("subdirectory"),
         entry=entry,
     )

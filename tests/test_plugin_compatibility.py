@@ -1028,3 +1028,229 @@ def test_snapshot_identity_preserves_filename_content_boundaries(store: Store):
     assert after != before
     assert (Path(after) / "ab").read_text() == "c"
     assert (Path(before) / "a").read_text() == "bc"
+
+
+# ── Installing the way Claude Code does ──────────────────────────────────────
+def _fake_git(repository: Path, calls: list[list[str]]) -> object:
+    """Git that serves *repository*: clone, or init + fetch <sha> + checkout."""
+    import shutil
+    from types import SimpleNamespace
+
+    def run(command: list[str], **kwargs: object) -> SimpleNamespace:
+        calls.append(command)
+        assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"  # never waits on a password
+        if "clone" in command:
+            shutil.copytree(repository, command[-1])
+        elif "checkout" in command:
+            shutil.copytree(repository, command[command.index("-C") + 1], dirs_exist_ok=True)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    return run
+
+
+def _catalog(root: Path, plugins: list[dict], **extra: object) -> Path:
+    (root / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+    (root / ".claude-plugin/marketplace.json").write_text(
+        json.dumps({"name": "example", "owner": {"name": "o"}, "plugins": plugins, **extra})
+    )
+    return root
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"source": "git-subdir", "url": "owner/repo", "path": "packages/demo"},
+        {"source": "url", "url": "https://example.com/r.git", "path": "packages/demo"},
+        {"source": "github", "repo": "owner/repo", "path": "packages/demo"},
+    ],
+)
+def test_catalog_git_sources_install_at_their_pinned_commit(
+    store: Store, monkeypatch: pytest.MonkeyPatch, source: dict
+):
+    """The official catalog lists 161 url and 99 git-subdir plugins; Nova had neither."""
+    sha = "a" * 40
+    repository = store[0] / "repository"
+    bundle(repository / "packages")
+    calls: list[list[str]] = []
+    mp.add(
+        str(
+            _catalog(
+                store[0] / "catalog",
+                [{"name": "demo", "source": {**source, "sha": sha, "ref": "v1"}}],
+            )
+        )
+    )
+    monkeypatch.setattr(cp.subprocess, "run", _fake_git(repository, calls))
+    assert mp.install_plugin("demo@example") == "demo@example"
+    fetch = next(c for c in calls if "fetch" in c)
+    assert fetch[-1] == sha  # the sha wins over the ref
+    item = cp.list_plugins()[0]
+    assert (item["sha"], item["subdirectory"]) == (sha, "packages/demo")
+    assert cp.plugin_commands()[0][0] == "demo:check"
+
+
+def test_unsupported_source_types_say_so(store: Store):
+    with pytest.raises(ValueError, match="'npm' is not supported"):
+        mp._resolve_entry_source(
+            {"name": "x", "source": {"source": "npm", "package": "x"}}, store[0]
+        )
+    with pytest.raises(ValueError, match="40-character"):
+        cp.fetch("owner/repo", store[0] / "dest", sha="abc")
+
+
+def test_bare_names_resolve_under_the_plugin_root(store: Store):
+    catalog = _catalog(
+        store[0] / "catalog",
+        [{"name": "demo", "source": "demo"}],
+        metadata={"pluginRoot": "./plugins"},
+    )
+    bundle(catalog / "plugins")
+    mp.add(str(catalog))
+    assert mp.install_plugin("demo@example") == "demo@example"
+
+
+def test_marketplace_add_accepts_claude_code_source_forms(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+):
+    calls: list[list[str]] = []
+    repository = _catalog(store[0] / "remote", [])
+    monkeypatch.setattr(cp.subprocess, "run", _fake_git(repository, calls))
+    assert mp.add("owner/catalog#v2") == "example"
+    assert calls[-1][-4:] == ["v2", "--", "https://github.com/owner/catalog", calls[-1][-1]]
+    mp.remove_marketplace("example")
+    assert mp.add("owner/catalog@v3") == "example"
+    assert "v3" in calls[-1]
+    mp.remove_marketplace("example")
+    loose = store[0] / "loose.json"  # a catalog file outside any .claude-plugin folder
+    loose.write_text((repository / ".claude-plugin/marketplace.json").read_text())
+    assert mp.add(str(loose)) == "example"
+
+
+def test_reserved_names_need_an_anthropic_source(store: Store):
+    catalog = _catalog(store[0] / "catalog", [])
+    data = json.loads((catalog / ".claude-plugin/marketplace.json").read_text())
+    (catalog / ".claude-plugin/marketplace.json").write_text(
+        json.dumps({**data, "name": "agent-skills"})
+    )
+    with pytest.raises(ValueError, match="Official"):
+        mp.add(str(catalog))
+
+
+def test_removing_a_marketplace_uninstalls_its_plugins(store: Store):
+    catalog = _catalog(store[0] / "catalog", [{"name": "demo", "source": "./demo"}])
+    bundle(catalog)
+    mp.add(str(catalog))
+    mp.install_plugin("demo@example")
+    assert mp.update_marketplace() == ["example"]  # no name: every marketplace
+    assert mp.remove_marketplace("example")
+    assert cp.list_plugins() == []
+    assert mp.list_marketplaces() == []
+
+
+def test_plugin_variables_resolve_like_claude_code(store: Store, monkeypatch: pytest.MonkeyPatch):
+    from novacode_cli.plugins import components
+
+    monkeypatch.setattr(components, "DATA_DIR", store[1] / "plugins" / "data")
+    source = bundle(store[0])
+    (source / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "db": {
+                        "command": "${CLAUDE_PLUGIN_ROOT}/server",
+                        "args": [
+                            "--data",
+                            "${CLAUDE_PLUGIN_DATA}",
+                            "--project",
+                            "${CLAUDE_PROJECT_DIR}",
+                        ],
+                    }
+                }
+            }
+        )
+    )
+    cp.install(str(source))
+    server = cp.plugin_mcp_servers()["demo__db"]
+    data = store[1] / "plugins" / "data" / "demo"
+    assert server["args"] == ["--data", str(data), "--project", str(store[2])]
+    assert data.is_dir()
+
+
+def test_plugin_hooks_use_git_bash_not_the_wsl_launcher(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+):
+    from novacode_cli.plugins import hooks
+    from novacode_cli.plugins.components import Plugin
+    from novacode_cli.shell import middleware
+
+    monkeypatch.setattr(middleware, "find_bash", lambda: "C:/Git/bin/bash.exe")
+    plugin = Plugin(bundle(store[0]), "demo")
+    assert (
+        hooks._command(plugin, {"type": "command", "command": "echo hi"})[0]
+        == "C:/Git/bin/bash.exe"
+    )
+
+
+def test_claude_code_command_aliases(store: Store):
+    from novacode_cli.plugins.cli import execute
+
+    source = bundle(store[0])
+    assert "Installed demo" in execute(["i", str(source)]).lines[0]
+    assert "demo" in execute(["ls"]).lines[0]
+    assert execute(["rm", "demo"]).changed
+    assert execute(["market", "list"]).lines == ("No marketplaces.",)
+
+
+def test_real_catalog_shapes_install_like_claude_code(store: Store):
+    """Shapes from official plugins that Nova rejected while Claude Code installs them."""
+    from novacode_cli.plugins.hooks import _run
+
+    source = bundle(
+        store[0],
+        hooks={
+            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]}]
+        },
+    )  # clay: inline hooks are a bare events map
+    (source / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"Mintlify Search": {"url": "https://x"}}})  # mintlify
+    )
+    (source / "agents/researcher.md").write_text(  # stripe
+        "---\nname: Company Researcher\ndescription: Researches companies\n---\nRead."
+    )
+    (source / "agents/hunter.md").write_text(  # pr-review-toolkit: not strict YAML
+        "---\nname: silent-failure-hunter\n"
+        "description: Use this agent when reviewing. Context: a PR\n---\nHunt."
+    )
+    (source / "hooks").mkdir()
+    (source / "hooks/hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {"hooks": [{"type": "command", "command": "true", "timeout": 180}]}
+                    ],
+                    "PreToolUse": [
+                        {"hooks": [{"type": "prompt", "prompt": "Informational"}]}
+                    ],  # paypal
+                }
+            }
+        )
+    )
+    cp.install(str(source))
+    components = cp.plugin_components("demo")
+    assert components["mcp"] == ["Mintlify-Search"]
+    assert {"demo:Company-Researcher", "demo:silent-failure-hunter"} <= set(components["agents"])
+    assert set(components["hooks"]) == {"PreToolUse", "SessionStart"}
+    assert "Unsupported in Nova: prompt hooks (skipped)" in components["diagnostics"]
+    prompt_hook = {"type": "prompt", "prompt": "Informational"}
+    from novacode_cli.plugins.components import Plugin
+
+    assert _run(Plugin(source, "demo"), prompt_hook, "PreToolUse", {}).denial == ""
+
+
+def test_mods_are_a_warning_not_a_failed_install(store: Store):
+    source = bundle(store[0])
+    (source / "hooks").mkdir()
+    (source / "hooks/hooks.json").write_text(json.dumps({"modules": ["./register.tsx"]}))
+    cp.install(str(source))
+    assert "Unsupported in Nova: JavaScript mods" in cp.plugin_components("demo")["diagnostics"]

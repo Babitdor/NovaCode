@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Literal, cast
 from deepagents.middleware._utils import append_to_system_message
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest
 from langchain.tools import tool as agent_tool
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, SystemMessage
 
 from novacode_cli.config.plan_mode import active_plan_session
 from novacode_cli.prompts import render_template
@@ -92,6 +92,27 @@ def speaker_identity(profile: AgentProfile) -> tuple[str, str | None]:
     return profile_identity("nova" if profile == "team" else profile)
 
 
+#: The base prompt's first sentence. Left as is, a selected agent was told it is
+#: Nova 28,000 characters before being told it is Nora, and answered as Nova.
+_BASE_IDENTITY = "You are **Nova**,"
+
+
+def _renamed(message: SystemMessage, name: str) -> SystemMessage:
+    """The system message with its opening identity given to the selected agent."""
+    new = f"You are **{name}**,"
+    content = message.content
+    if isinstance(content, str):
+        return SystemMessage(content.replace(_BASE_IDENTITY, new, 1))
+    return SystemMessage(
+        [
+            {**block, "text": block["text"].replace(_BASE_IDENTITY, new, 1)}
+            if isinstance(block, dict) and isinstance(block.get("text"), str)
+            else block
+            for block in content
+        ]
+    )
+
+
 class AgentProfileMiddleware(AgentMiddleware):
     """Give each agent its own personality and approach; the tools are the same for all.
 
@@ -130,9 +151,10 @@ class AgentProfileMiddleware(AgentMiddleware):
             elif can_summon:
                 sections.append(render_template("agent_profile_handoff.jinja"))
         text = "\n\n".join(section.strip() for section in sections)
-        return request.override(
-            system_message=append_to_system_message(request.system_message, text)
-        )
+        system_message = append_to_system_message(request.system_message, text)
+        if profile in TEAMMATES:
+            system_message = _renamed(system_message, profile_identity(profile)[0])
+        return request.override(system_message=system_message)
 
     def wrap_model_call(
         self,

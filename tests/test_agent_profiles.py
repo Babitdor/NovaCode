@@ -1317,3 +1317,26 @@ def test_code_mode_keeps_the_team_on_its_direct_tools(profile, member, expected)
     else:
         assert expected in prompt
         assert prompt.index("Code Mode in Team mode") > prompt.index("primary control surface")
+
+
+@pytest.mark.parametrize("profile", ["serena", "ralph", "nora", "bambi"])
+def test_a_selected_agent_is_not_told_it_is_nova_first(profile):
+    """The base prompt opened "You are **Nova**", so a selected Nora answered as Nova."""
+    from novacode_cli.agents.profiles import _BASE_IDENTITY, _renamed
+    from novacode_cli.prompts import render_template
+
+    assert _BASE_IDENTITY in render_template("nova_standing_instructions.jinja")
+    token = active_plan_session.set(SimpleNamespace(agent_profile=profile, plan_mode_enabled=False))
+    base = f"{_BASE_IDENTITY} a concise engineering partner."
+    try:
+        for message in (SystemMessage(base), SystemMessage([{"type": "text", "text": base}])):
+            request = ModelRequest(
+                model=None, tools=[], messages=[], system_message=message, state={}
+            )
+            prompt = AgentProfileMiddleware("nova")._prepare(request).system_message.text
+            assert prompt.startswith(f"You are **{profile.title()}**,")
+            assert "**Nova**" not in prompt
+    finally:
+        active_plan_session.reset(token)
+    # Nova, and Team mode's Nova lead, keep the base identity.
+    assert _renamed(SystemMessage(base), "Nova").text == base

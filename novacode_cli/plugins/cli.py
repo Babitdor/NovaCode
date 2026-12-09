@@ -42,17 +42,19 @@ def parser() -> Parser:
     """Build the shared shell/slash-command grammar."""
     root = Parser(prog="nova plugin", description="Manage standard directory plugins")
     commands = root.add_subparsers(dest="action")
+    # Claude Code's aliases: install i, uninstall remove/rm, list ls.
+    aliases = {"install": ["i"], "uninstall": ["rm"], "list": ["ls"]}
     for action in ("install", "uninstall", "remove", "enable", "disable", "update"):
-        command = commands.add_parser(action)
+        command = commands.add_parser(action, aliases=aliases.get(action, []))
         command.add_argument("plugin")
         command.add_argument("--scope", "-s", choices=("user", "project", "local"))
     for action in ("list", "search"):
-        command = commands.add_parser(action)
+        command = commands.add_parser(action, aliases=aliases.get(action, []))
         command.add_argument("query", nargs="?", default="")
     validate = commands.add_parser("validate")
     validate.add_argument("path")
-    marketplace = commands.add_parser("marketplace")
-    marketplace.add_argument("operation", choices=("add", "remove", "list", "update"))
+    marketplace = commands.add_parser("marketplace", aliases=["market"])
+    marketplace.add_argument("operation", choices=("add", "remove", "rm", "list", "update"))
     marketplace.add_argument("source", nargs="?", default="")
     return root
 
@@ -63,7 +65,9 @@ def execute(arguments: list[str]) -> Result:  # noqa: PLR0911, PLR0912 -- one br
         args = parser().parse_args(arguments)
     except _HelpRequestedError as help_requested:
         return Result((str(help_requested),), report=True)
-    action = args.action or "list"
+    action = {"i": "install", "rm": "uninstall", "ls": "list", "market": "marketplace"}.get(
+        args.action, args.action or "list"
+    )
     if action == "install":
         source = args.plugin
         if ("@" in source and not source.startswith(("git@", "ssh://"))) or (
@@ -120,19 +124,27 @@ def execute(arguments: list[str]) -> Result:  # noqa: PLR0911, PLR0912 -- one br
                 or ("No marketplaces.",),
                 report=True,
             )
-        if not source:
+        if not source and operation != "update":
             msg = "Marketplace operation requires a source or name"
             raise ValueError(msg)
         if operation == "add":
             name = mp.add(source)
             return Result((f"Added marketplace {name}.",), changed=True)
-        if operation == "remove":
+        if operation in {"remove", "rm"}:
             removed = mp.remove_marketplace(source)
             return Result(
-                ("Marketplace removed." if removed else "Marketplace not found.",), changed=removed
+                (
+                    "Marketplace removed, with its plugins."
+                    if removed
+                    else "Marketplace not found.",
+                ),
+                changed=removed,
             )
-        name = mp.update_marketplace(source)
-        return Result((f"Updated marketplace {name}.",), changed=True)
+        names = mp.update_marketplace(source)
+        return Result(
+            (f"Updated marketplace {', '.join(names)}." if names else "No marketplaces.",),
+            changed=bool(names),
+        )
     if action == "search":
         query = args.query.lower()
         matches = [
@@ -158,6 +170,9 @@ def execute(arguments: list[str]) -> Result:  # noqa: PLR0911, PLR0912 -- one br
 
 def main(arguments: list[str]) -> int:
     """Run without an agent or provider; use the same ownership and scope rules."""
+    for stream in (sys.stdout, sys.stderr):  # catalogs use "→" and "—"; cp1252 stops at them
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         result = execute(arguments)
         for line in result.lines:

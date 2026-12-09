@@ -67,15 +67,16 @@ def _command(plugin: Plugin, hook: dict) -> list[str]:
         return [plugin.expand(command), *plugin.expand(args)]
     if os.name == "nt" and hook.get("commandWindows"):
         return ["powershell", "-NoProfile", "-Command", hook["commandWindows"]]
-    return ["bash", "-c", command]
+    from novacode_cli.shell.middleware import find_bash
+
+    # On Windows the first bash on PATH is often WSL's launcher, where C:/ paths break.
+    return [find_bash() or "bash", "-c", command]
 
 
 def _run(plugin: Plugin, hook: dict, event: str, payload: dict) -> HookResult:
-    environment = os.environ.copy()
-    environment["CLAUDE_PLUGIN_ROOT"] = str(plugin.root)
-    environment["CLAUDE_PROJECT_DIR"] = str(registry.project_root())
+    environment = {**os.environ, **plugin.variables()}
     if hook.get("type") != "command":
-        return HookResult(denial="Unsupported plugin hook type")
+        return HookResult()  # skipped, not a denial: validate() reports these at install
     try:
         argv = _command(plugin, hook)
     except ValueError as exc:
@@ -83,7 +84,9 @@ def _run(plugin: Plugin, hook: dict, event: str, payload: dict) -> HookResult:
     try:
         timeout = float(hook.get("timeout", 10))
         if not 0 < timeout <= MAX_HOOK_TIMEOUT:
-            return HookResult(denial="Plugin hook timeout must be between 0 and 60 seconds")
+            return HookResult(
+                denial=f"Plugin hook timeout must be between 0 and {MAX_HOOK_TIMEOUT} seconds"
+            )
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             process = subprocess.run(  # noqa: S603 -- explicitly installed command hooks.
                 argv,
