@@ -6,14 +6,15 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import os
 import re
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 from novacode_cli.computer.runtime import Computer, ComputerError, _prepare_qemu_path
 from novacode_cli.security.secret_files import write_secret_json
 
-if TYPE_CHECKING:
-    from pathlib import Path
+WAKE_WAIT_SECONDS = 20
 
 
 class PersistentComputer(Computer):
@@ -25,6 +26,7 @@ class PersistentComputer(Computer):
         self.manifest, self.owner = manifest, owner
         self._manual = False
         self._deleting = False
+        self._waking: asyncio.Future | None = None
         if manifest.exists():
             record = json.loads(manifest.read_text(encoding="utf-8"))
             if record.get("owner") != owner:
@@ -55,6 +57,31 @@ class PersistentComputer(Computer):
         ):
             raise ComputerError("Retained computer identity does not match its owner")
 
+    async def _retained_exists(self) -> bool:
+        """Whether Cua still knows, or still holds files for, this manifest's guest.
+
+        A guest whose creation was interrupted is "not found" by Cua yet keeps its
+        disk and maybe a running QEMU, so only a guest with no files is gone.
+        """
+        _prepare_qemu_path()
+        self._sdk = importlib.import_module("cua")
+        self._client = self._sdk.embedded()
+        try:
+            await self._client.sandboxes().get("local:" + self._name)
+        except self._sdk.CuaError.NotFound:
+            home = Path(os.environ.get("CUA_HOME", str(Path.home() / ".cua")))
+            return (home / "vmm" / "qemu" / self._name).exists()
+        return True
+
+    async def _was_killed(self) -> bool:
+        """Whether Cua lists the guest as stopped, which a QEMU guest never starts from."""
+        try:
+            info = await self._client.sandboxes().get("local:" + self._name)
+        except self._sdk.CuaError.NotFound:
+            return False
+        self._verify_info(info)
+        return getattr(info.status, "name", "") == "STOPPED"
+
     async def _connect_owned(self) -> Any:
         _prepare_qemu_path()
         self._sdk = importlib.import_module("cua")
@@ -76,6 +103,23 @@ class PersistentComputer(Computer):
             return self._status()
         if self._starting is not None:
             raise ComputerError("Computer is already starting")
+        if self._name is not None and not await self._retained_exists():
+            # A first start that failed before Cua created the guest (no disk
+            # space, no hypervisor) leaves a name with nothing behind it, and
+            # reconnecting to it would fail on every later start.
+            self.manifest.unlink(missing_ok=True)
+            self._name = None
+        if self._name is not None and await self._was_killed():
+            # Cua 0.9 resumes a QEMU guest only from suspend, which keeps it in
+            # memory: one that ended with its Nova process (NovaDesk quit or
+            # crashed, a reboot) cannot boot again, so it is replaced.
+            # ponytail: its files go with it; keep QEMU alive past Nova to keep them.
+            await self._client.sandboxes().delete("local:" + self._name)
+            self.manifest.unlink(missing_ok=True)
+            self._name = None
+            await super()._start()
+            self._stage = "A new computer: the last one could not resume after Nova closed"
+            return self._status()
         if self._name is None:
             return await super()._start()
         self._phase = "starting"
@@ -93,6 +137,14 @@ class PersistentComputer(Computer):
             await self._capture(observe=False)
             self._phase, self._stage, self._error = "ready", "Retained desktop ready", ""
             return self._status()
+        except self._sdk.CuaError.NotFound:
+            # Its creation never finished (Nova quit while it was being made),
+            # so Cua cannot start it: it holds nothing, so make a new one.
+            self._guest = None
+            await super()._cleanup_guest()
+            self.manifest.unlink(missing_ok=True)
+            self._name, self._starting = None, None
+            return await super()._start()
         except BaseException as exc:
             self._phase, self._error = "error", str(exc)
             self._desktop = None
@@ -172,11 +224,33 @@ class PersistentComputer(Computer):
                 self._guest = None
                 self._name = None
             self.manifest.unlink(missing_ok=True)
+            self._deleting = False
             self._desktop = self._observation = None
             self._manual = False
             self._frame = b""
-            self._phase, self._stage = "stopped", "Computer deleted"
+            self._phase, self._stage, self._error = "stopped", "Computer deleted", ""
             return self._status()
+
+    async def _wake(self) -> None:
+        """Wake the agent's own retained computer on use (a routine after the app restarted).
+
+        Making a first one stays the user's call. A replacement takes about a
+        minute, longer than one tool call may wait, so the wake runs on and the
+        agent is told to try again.
+        """
+        waking = self._waking is not None and not self._waking.done()
+        if not waking and (
+            self._name is None
+            or self._phase not in {"stopped", "suspended"}
+            or self._starting is not None
+        ):
+            return
+        if not waking:
+            self._waking = asyncio.ensure_future(self._start())
+        done, _ = await asyncio.wait({self._waking}, timeout=WAKE_WAIT_SECONDS)
+        if not done:
+            raise ComputerError("The computer is waking up (about a minute); try again shortly.")
+        self._waking.result()
 
     async def _dispatch(self, operation: str, arguments: dict) -> Any:
         operation = {
@@ -184,6 +258,8 @@ class PersistentComputer(Computer):
             "return_control": "release_control",
             "manual_action": "owner_action",
         }.get(operation, operation)
+        if operation in {"screenshot", "action", "read_file"}:
+            await self._wake()
         if operation == "resume" and self._manual:
             raise ComputerError("Return Control explicitly before resuming agent input")
         if operation == "approval_frame":

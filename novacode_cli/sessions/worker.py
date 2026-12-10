@@ -31,6 +31,7 @@ from collections import deque
 from typing import TYPE_CHECKING, Any
 
 from novacode_cli import ui_events as ev
+from novacode_cli.commands.computer_handler import concurrent_command
 from novacode_cli.core.agent_loop import default_interrupt_response, iterate_agent_events
 from novacode_cli.sessions import protocol
 
@@ -607,7 +608,7 @@ class SessionWorker:
                     # Public command frame: registry dispatch, never a turn.
                     pid = str(msg.get("id") or "c")
                     text = str(msg.get("text") or "")
-                    if self._turn_running():
+                    if self._turn_running() and not concurrent_command(text):
                         self._emit(
                             {
                                 "t": "command_done",

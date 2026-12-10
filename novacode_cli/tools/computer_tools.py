@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import re
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, ConfigDict, Field
 
-from novacode_cli.computer.runtime import ComputerError, get_computer
+from novacode_cli.computer.runtime import Computer, ComputerError, get_computer
 
 
 class ComputerActionInput(BaseModel):
@@ -74,4 +78,47 @@ def build_computer_tools(session_id: str) -> list[BaseTool]:
         except ComputerError as exc:
             return [{"type": "text", "text": str(exc)}]
 
-    return [computer_status, computer_screenshot, computer_action]
+    tools: list[BaseTool] = [computer_status, computer_screenshot, computer_action]
+    library = os.environ.get("NOVA_BOT_LIBRARY", "").strip()
+    if library:
+        tools.append(_build_save_file_tool(computer, Path(library)))
+    return tools
+
+
+def library_name(guest_path: str, library: Path) -> Path:
+    """Pick a fresh Library path for a guest file; the name can never leave the Library."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", PurePosixPath(guest_path).name).strip(" .")
+    if not name:
+        message = "Give the full path of a file in the computer."
+        raise ComputerError(message)
+    target = library / name
+    stem, suffix, n = target.stem, target.suffix, 1
+    while target.exists():
+        n += 1
+        target = library / f"{stem} ({n}){suffix}"
+    return target
+
+
+def _write_to_library(guest_path: str, library: Path, data: bytes) -> Path:
+    library.mkdir(parents=True, exist_ok=True)
+    target = library_name(guest_path, library)
+    target.write_bytes(data)
+    return target
+
+
+def _build_save_file_tool(computer: Computer, library: Path) -> BaseTool:
+    @tool
+    async def computer_save_file(path: str) -> str:
+        """Copy a file from your computer into your Library, where the user can open it.
+
+        path is the absolute path of the file inside the Linux VM (25 MiB at most).
+        Use it for deliverables you made or downloaded on the computer.
+        """
+        try:
+            data = await computer.call("read_file", path=path)
+            target = await asyncio.to_thread(_write_to_library, path, library, data)
+        except (ComputerError, OSError) as exc:
+            return f"Could not save {path}: {exc}"
+        return f"Saved to the Library as {target.name} ({len(data)} bytes)."
+
+    return computer_save_file

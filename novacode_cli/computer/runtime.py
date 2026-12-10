@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 MAX_SCREENSHOT_BYTES = 10_000_000
+MAX_SAVED_FILE_BYTES = 25 * 1024 * 1024
 INSTALL_HINT = (
     "Install computer support with: uv tool install --force "
     '"novacode-cli[computer] @ git+https://github.com/Babitdor/NovaCode.git"'
@@ -147,7 +148,7 @@ class Computer:
             ),
         }
 
-    async def _dispatch(self, operation: str, arguments: dict) -> Any:  # noqa: PLR0911
+    async def _dispatch(self, operation: str, arguments: dict) -> Any:  # noqa: PLR0911, PLR0912
         if operation == "status":
             return self._status()
         if operation == "start":
@@ -177,6 +178,16 @@ class Computer:
             if operation == "action":
                 await self._act(**arguments)
                 return await self._capture(observe=True)
+            if operation == "read_file":
+                path = arguments["path"]
+                entry = await self._desktop.stat(path)
+                # ponytail: Cua 0.9 doesn't document kind values; reject anything dir-like.
+                if "dir" in str(entry.kind).lower():
+                    message = f"{path} is not a file in the computer."
+                    raise ComputerError(message)
+                if entry.size > MAX_SAVED_FILE_BYTES:
+                    raise ComputerError("Files larger than 25 MiB cannot be saved.")
+                return bytes(await self._desktop.download(path))
             raise ComputerError("Unknown computer operation.")
 
     async def _start(self) -> dict:  # noqa: PLR0915 - One explicit startup/cleanup lifecycle.
@@ -262,8 +273,23 @@ class Computer:
     async def _create_guest(self, options: Any) -> Any:
         """Create normally, with one version-pinned recovery for the WHPX boot bug."""
         boxes = self._client.sandboxes()
+        abandoned = None
         try:
-            return await boxes.create(options)
+            create = asyncio.ensure_future(boxes.create(options))
+            try:
+                # A guest WHPX crashed sits paused until Cua's ready timeout (ten
+                # minutes); its QEMU log says so at once, so recover from that.
+                while not self._whpx_recovery_attempted and sys.platform == "win32":
+                    done, _ = await asyncio.wait({create}, timeout=2)
+                    if done:
+                        break
+                    if self._whpx_crashed():
+                        abandoned = create
+                        raise RuntimeError("QEMU's WHPX backend failed; VM status is 'paused'")
+                return await create
+            except asyncio.CancelledError:
+                create.cancel()
+                raise
         except Exception as exc:
             if (
                 sys.platform != "win32"
@@ -273,6 +299,8 @@ class Computer:
                 or "VM status is 'paused'" not in str(exc)
                 or "WHPX" not in self._startup_error(exc)
             ):
+                if abandoned is not None:
+                    abandoned.cancel()
                 raise
             from novacode_cli.computer.windows_qemu import recover_whpx
 
@@ -280,28 +308,39 @@ class Computer:
             self._whpx_recovery_attempted = True
             self._stage = "Applying Windows WHPX compatibility setting and restarting the guest"
             await recover_whpx(name)
+            if abandoned is not None:
+                # Its QEMU is gone; let the first create end before retrying.
+                await asyncio.wait({abandoned}, timeout=60)
+                abandoned.cancel()
             return await boxes.create(options)
+
+    def _qemu_log_tail(self) -> bytes:
+        """The end of this guest's QEMU log, or nothing."""
+        if self._name is None:
+            return b""
+        home = Path(os.environ.get("CUA_HOME", str(Path.home() / ".cua")))
+        log = home / "vmm" / "qemu" / self._name / "qemu.log"
+        try:
+            with log.open("rb") as stream:
+                stream.seek(max(0, log.stat().st_size - 8192))
+                return stream.read(8192)
+        except OSError:
+            return b""
+
+    def _whpx_crashed(self) -> bool:
+        return b"WHPX: Unexpected VP exit code" in self._qemu_log_tail()
 
     def _startup_error(self, exc: BaseException) -> str:
         """Keep the failure visible, including a recognized Windows boot failure."""
         message = str(exc) or "Computer startup was cancelled."
         if self._whpx_recovery_attempted:
             return "Windows WHPX compatibility recovery failed: " + message
-        if self._name is not None:
-            home = Path(os.environ.get("CUA_HOME", str(Path.home() / ".cua")))
-            log = home / "vmm" / "qemu" / self._name / "qemu.log"
-            try:
-                with log.open("rb") as stream:
-                    stream.seek(max(0, log.stat().st_size - 8192))
-                    tail = stream.read(8192)
-                if b"WHPX: Unexpected VP exit code" in tail:
-                    message += (
-                        " QEMU's Windows Hypervisor Platform (WHPX) backend failed during boot "
-                        "(Unexpected VP exit code). This is not an image download or Nova's "
-                        "input pause. Check QEMU/WHPX compatibility before retrying."
-                    )
-            except OSError:
-                pass
+        if self._whpx_crashed():
+            message += (
+                " QEMU's Windows Hypervisor Platform (WHPX) backend failed during boot "
+                "(Unexpected VP exit code). This is not an image download or Nova's "
+                "input pause. Check QEMU/WHPX compatibility before retrying."
+            )
         return message
 
     async def _cleanup_guest(self) -> None:
@@ -451,13 +490,35 @@ _registry_lock = threading.Lock()
 
 
 def get_computer(session_id: str) -> Computer:
-    """Keep desktop access scoped to a concrete Nova session, across graph rebuilds."""
+    """Keep desktop access scoped to a concrete Nova session, across graph rebuilds.
+
+    A host that sets ``NOVA_COMPUTER_ID`` (NovaDesk bots) binds the process to
+    one retained VM instead, so the bot keeps its desktop across restarts.
+    """
+    retained = os.environ.get("NOVA_COMPUTER_ID", "").strip()
+    if retained:
+        return _retained_computer(retained)
     if not session_id:
         raise ComputerError("A computer requires an active Nova session.")
     with _registry_lock:
         if session_id not in _computers:
             _computers[session_id] = Computer()
         return _computers[session_id]
+
+
+def _retained_computer(owner: str) -> Computer:
+    import re
+
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", owner):
+        raise ComputerError("NOVA_COMPUTER_ID must be lowercase letters, digits and dashes.")
+    from novacode_cli.computer.persistent import PersistentComputer
+    from novacode_cli.config.config import HOME_DIR
+
+    key = f"retained:{owner}"
+    with _registry_lock:
+        if key not in _computers:
+            _computers[key] = PersistentComputer(HOME_DIR / "computers" / f"{owner}.json", owner)
+        return _computers[key]
 
 
 def close_computers() -> None:

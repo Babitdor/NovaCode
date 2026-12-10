@@ -2318,6 +2318,14 @@ def cli_main() -> None:
             # already closed sys.stdout during a headless run, so a closed-stream
             # error here must not stop os._exit() from running (which would let
             # non-daemon threads hang the process).
+            #
+            # os._exit() also skips atexit, where computers are cleaned up: a
+            # retained (NovaDesk bot) VM must be suspended, since Cua cannot
+            # restart a QEMU guest that dies with this process, and a session's
+            # temporary VM deleted.
+            runtime = sys.modules.get("novacode_cli.computer.runtime")
+            if runtime is not None:
+                runtime.close_computers()
             for _std in (sys.stdout, sys.stderr):
                 try:
                     _std.flush()

@@ -17,6 +17,7 @@ from collections import OrderedDict
 from dataclasses import asdict
 
 from novacode_cli import ui_events as ev
+from novacode_cli.commands.computer_handler import concurrent_command
 from novacode_cli.core.agent_loop import default_interrupt_response
 from novacode_cli.headless.input import MAX_PROMPT_SIZE
 from novacode_cli.headless.output import HeadlessOutput
@@ -143,6 +144,11 @@ class PipeSession(SessionWorker):
                 self.publish("text_delta", content=event.text, **fields)
             elif isinstance(event, ev.TextDiscard):
                 self.publish("text_discard", **fields)
+            elif isinstance(event, ev.ReasoningDelta):
+                self.publish("reasoning_delta", content=event.text, **fields)
+            elif isinstance(event, ev.StatusUpdate):
+                # message=None means the activity indicator is idle.
+                self.publish("status", message=event.message, **fields)
             elif isinstance(event, ev.AssistantMessage):
                 self.publish(
                     "text",
@@ -385,7 +391,8 @@ class PipeSession(SessionWorker):
         if not isinstance(content, str) or not content.strip():
             self._reject("invalid_request", "Command requires non-empty UTF-8 content", pid)
             return {}
-        if self._turn_running():
+        # /computer drives a VM the turn may be using; taking control mid-turn is the point.
+        if self._turn_running() and not concurrent_command(content):
             self._reject("turn_running", "A prompt is running; cancel it before commands", pid)
             return {}
         return {"t": "command", "id": pid, "text": content}

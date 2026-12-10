@@ -136,6 +136,9 @@ def build_command_registry() -> CommandRegistry:
     from novacode_cli.commands.lite_mode_handler import register_commands as register_lite_mode
 
     register_lite_mode(registry)
+    from novacode_cli.commands.computer_handler import register_commands as register_computer
+
+    register_computer(registry)
 
     # Module-based handlers ##################################################
     # Import each handler module's register_commands and call it.

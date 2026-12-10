@@ -116,6 +116,43 @@ async def test_windows_recovers_once_then_observes_desktop(
     sdk.guest.delete.assert_awaited_once()
 
 
+async def test_a_logged_whpx_crash_recovers_without_waiting_for_cua(
+    sdk: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    # Cua keeps a WHPX-crashed guest "starting" until its ten-minute ready
+    # timeout; the QEMU log already names the crash.
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("CUA_HOME", str(tmp_path))
+    sdk.__version__ = "0.9.0"
+    first: list = []
+    stopped: list = []
+
+    async def create(options: SimpleNamespace) -> SimpleNamespace:
+        if not first:
+            first.append(options)
+            log = tmp_path / "vmm" / "qemu" / options.name / "qemu.log"
+            log.parent.mkdir(parents=True)
+            log.write_bytes(b"WHPX: Unexpected VP exit code 4\n")
+            # Polled: the computer runs on its own loop thread, not the test's.
+            while not stopped:  # noqa: ASYNC110 -- hangs like Cua until recovery
+                await asyncio.sleep(0.05)
+            message = "qemu exited"
+            raise RuntimeError(message)
+        return sdk.guest
+
+    sdk.boxes.create = AsyncMock(side_effect=create)
+    computer = runtime.get_computer("whpx-early")
+    recover = AsyncMock(side_effect=lambda _name: stopped.append(True))
+    monkeypatch.setattr("novacode_cli.computer.windows_qemu.recover_whpx", recover)
+    try:
+        status = await asyncio.wait_for(computer.call("start"), 20)
+        assert status["phase"] == "ready"
+        recover.assert_awaited_once_with(first[0].name)
+        assert sdk.boxes.create.await_count == 2
+    finally:
+        await computer.call("stop")
+
+
 @pytest.mark.parametrize(
     ("platform", "version", "diagnostic"),
     [

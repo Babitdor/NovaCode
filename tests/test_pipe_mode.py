@@ -373,6 +373,26 @@ async def test_subagent_observability_frames(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_reasoning_and_status_frames(monkeypatch):
+    async def events(text, *args, **kwargs):
+        yield ev.StatusUpdate("Reading files")
+        yield ev.ReasoningDelta("Checking the config")
+        yield ev.StatusUpdate(None)
+        yield ev.Done(True)
+
+    worker, records = make(monkeypatch, events)
+    task = asyncio.create_task(worker.run())
+    await worker.inbox.put({"type": "prompt", "id": "p", "content": "go"})
+    await wait_for(lambda: any(r["type"] == "done" for r in records))
+    assert [r["message"] for r in records if r["type"] == "status"] == ["Reading files", None]
+    reasoning = [r for r in records if r["type"] == "reasoning_delta"]
+    assert reasoning[0]["content"] == "Checking the config"
+    assert reasoning[0]["request_id"] == "p"
+    await worker.inbox.put({"type": "shutdown"})
+    assert await task == 0
+
+
+@pytest.mark.asyncio
 async def test_request_deadline_then_next_prompt(monkeypatch):
     async def events(text, *args, **kwargs):
         if text == "slow":
