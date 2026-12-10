@@ -8,6 +8,7 @@ import importlib
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -103,54 +104,59 @@ class PersistentComputer(Computer):
             return self._status()
         if self._starting is not None:
             raise ComputerError("Computer is already starting")
-        if self._name is not None and not await self._retained_exists():
-            # A first start that failed before Cua created the guest (no disk
-            # space, no hypervisor) leaves a name with nothing behind it, and
-            # reconnecting to it would fail on every later start.
-            self.manifest.unlink(missing_ok=True)
-            self._name = None
-        if self._name is not None and await self._was_killed():
-            # Cua 0.9 resumes a QEMU guest only from suspend, which keeps it in
-            # memory: one that ended with its Nova process (NovaDesk quit or
-            # crashed, a reboot) cannot boot again, so it is replaced.
-            # ponytail: its files go with it; keep QEMU alive past Nova to keep them.
-            await self._client.sandboxes().delete("local:" + self._name)
-            self.manifest.unlink(missing_ok=True)
-            self._name = None
-            await super()._start()
-            self._stage = "A new computer: the last one could not resume after Nova closed"
-            return self._status()
         if self._name is None:
             return await super()._start()
-        self._phase = "starting"
+        # Starting from here, before the slow checks below: status says so at
+        # once, and a second start is refused instead of racing this one.
+        self._phase, self._stage, self._error = "starting", "Checking the computer", ""
+        self._started_at = time.monotonic()
         self._starting = asyncio.current_task()
+        replace = None
         try:
-            from novacode_cli.computer.windows_console import background_guest
+            if not await self._retained_exists():
+                # A first start that failed before Cua created the guest (no disk
+                # space, no hypervisor) leaves a name with nothing behind it.
+                replace = ""
+            elif await self._was_killed():
+                # Cua 0.9 resumes a QEMU guest only from suspend, which keeps it in
+                # memory: one that ended with its Nova process (NovaDesk quit or
+                # crashed, a reboot) cannot boot again, so it is replaced.
+                # ponytail: its files go with it; keep QEMU alive past Nova to keep them.
+                self._stage = "Replacing the computer, which stopped when Nova closed"
+                await self._client.sandboxes().delete("local:" + self._name)
+                replace = "A new computer: the last one could not resume after Nova closed"
+            else:
+                from novacode_cli.computer.windows_console import background_guest
 
-            async with background_guest(self._name):
-                self._guest = guest = await self._connect_owned()
-                await guest.resume()
-            self._desktop = await guest.spacesd(30_000)
-            self._paused = False
-            self._manual = False
-            self._observation = None
-            await self._capture(observe=False)
-            self._phase, self._stage, self._error = "ready", "Retained desktop ready", ""
-            return self._status()
+                self._stage = "Resuming the computer"
+                async with background_guest(self._name):
+                    self._guest = guest = await self._connect_owned()
+                    await guest.resume()
+                self._desktop = await guest.spacesd(30_000)
+                self._paused = False
+                self._manual = False
+                self._observation = None
+                await self._capture(observe=False)
+                self._phase, self._stage, self._error = "ready", "Retained desktop ready", ""
+                return self._status()
         except self._sdk.CuaError.NotFound:
             # Its creation never finished (Nova quit while it was being made),
             # so Cua cannot start it: it holds nothing, so make a new one.
             self._guest = None
             await super()._cleanup_guest()
-            self.manifest.unlink(missing_ok=True)
-            self._name, self._starting = None, None
-            return await super()._start()
+            replace = ""
         except BaseException as exc:
             self._phase, self._error = "error", str(exc)
             self._desktop = None
             raise
         finally:
             self._starting = None
+        self.manifest.unlink(missing_ok=True)
+        self._guest, self._name, self._phase = None, None, "stopped"
+        await super()._start()
+        if replace:
+            self._stage = replace
+        return self._status()
 
     async def _stop(self) -> dict:
         self._paused = True

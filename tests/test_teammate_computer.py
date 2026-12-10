@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -153,6 +154,38 @@ async def test_a_guest_killed_with_its_process_is_replaced(tmp_path: Path, sdk: 
         assert "new computer" in status["stage"]
     finally:
         computer.close()
+
+async def test_a_retained_start_reports_starting_before_its_slow_checks(
+    tmp_path: Path, sdk: SimpleNamespace
+):
+    manifest = tmp_path / "computer.json"
+    name = "nova-0123456789abcdef"
+    manifest.write_text(json.dumps({"owner": "mine", "name": name}))
+    info = SimpleNamespace(name=name, location="local", kind="vm", runtime="qemu")
+    info.status = SimpleNamespace(name="STOPPED")
+    gate = threading.Event()  # the computer runs on its own loop thread
+
+    async def slow_get(_ref: str) -> SimpleNamespace:
+        await asyncio.to_thread(gate.wait, 5)
+        return info
+
+    sdk.boxes.get = slow_get
+    computer = PersistentComputer(manifest, "mine")
+    try:
+        first = asyncio.ensure_future(computer.call("start"))
+        for _ in range(50):
+            if (await computer.call("status"))["phase"] == "starting":
+                break
+            await asyncio.sleep(0.01)
+        assert (await computer.call("status"))["phase"] == "starting"
+        with pytest.raises(ComputerError, match="already starting"):
+            await computer.call("start")
+        gate.set()
+        assert (await first)["phase"] == "ready"
+        sdk.boxes.create.assert_awaited_once()
+    finally:
+        computer.close()
+
 
 async def test_cold_suspended_guest_uses_power_api_without_replacement(
     tmp_path: Path, sdk: SimpleNamespace
