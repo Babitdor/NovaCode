@@ -109,3 +109,30 @@ def test_only_computer_commands_run_beside_a_turn():
     assert concurrent_command("  /computer")
     assert not concurrent_command("/computers")
     assert not concurrent_command("/clear")
+
+
+async def test_a_bot_may_start_its_own_computer(monkeypatch):
+    class Startable:
+        def __init__(self):
+            self.phase, self.calls = "stopped", []
+
+        async def call(self, operation, **_):
+            self.calls.append(operation)
+            if operation == "start":
+                self.phase = "ready"
+            return {"phase": self.phase}
+
+    fake = Startable()
+    monkeypatch.setattr("novacode_cli.tools.computer_tools.get_computer", lambda _sid: fake)
+    monkeypatch.delenv("NOVA_COMPUTER_ID", raising=False)
+    assert "computer_start" not in {t.name for t in build_computer_tools("s")}
+    monkeypatch.setenv("NOVA_COMPUTER_ID", "bot-7")
+    start = next(t for t in build_computer_tools("s") if t.name == "computer_start")
+    assert json.loads(await start.ainvoke({}))["phase"] == "ready"
+    assert fake.calls == ["status", "start"]
+    # A running computer is left alone.
+    assert json.loads(await start.ainvoke({}))["phase"] == "ready"
+    assert fake.calls == ["status", "start", "status"]
+    from novacode_cli.security.policy import get_policy
+
+    assert get_policy().evaluate("computer_start", {}).tier == "allow"

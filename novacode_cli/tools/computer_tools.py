@@ -39,7 +39,7 @@ def build_computer_tools(session_id: str) -> list[BaseTool]:
 
     @tool
     async def computer_status() -> str:
-        """Inspect this session's separate Linux VM. User starts it with /computer start.
+        """Inspect this session's separate Linux VM. User starts it with /computer start (a bot with computer_start may start its own).
 
         This never starts a VM or accesses the user's host desktop. Computer
         screenshots need a vision model or Nova's VISION tool.
@@ -79,10 +79,45 @@ def build_computer_tools(session_id: str) -> list[BaseTool]:
             return [{"type": "text", "text": str(exc)}]
 
     tools: list[BaseTool] = [computer_status, computer_screenshot, computer_action]
+    if os.environ.get("NOVA_COMPUTER_ID", "").strip():
+        tools.append(_build_start_tool(computer))
     library = os.environ.get("NOVA_BOT_LIBRARY", "").strip()
     if library:
         tools.append(_build_save_file_tool(computer, Path(library)))
     return tools
+
+
+#: Start tasks outlive the tool call that began them (a first start takes minutes).
+_starting: set[asyncio.Task] = set()
+START_WAIT_SECONDS = 60
+
+
+def _build_start_tool(computer: Computer) -> BaseTool:
+    """A NovaDesk bot owns its retained computer, so it may start it itself."""
+
+    @tool
+    async def computer_start() -> str:
+        """Start or resume your own Linux computer when computer_status says it is not ready.
+
+        Waits up to a minute. The first start downloads the Linux image (about
+        2.6 GiB) and can take several minutes; if it is still starting, check
+        computer_status again before taking a screenshot.
+        """
+        status = await computer.call("status")
+        if status.get("phase") in {"ready", "starting"}:
+            return json.dumps(status)
+        task = asyncio.ensure_future(computer.call("start"))
+        _starting.add(task)
+        task.add_done_callback(_starting.discard)
+        done, _ = await asyncio.wait({task}, timeout=START_WAIT_SECONDS)
+        if not done:
+            return json.dumps({**await computer.call("status"), "note": "Still starting; check computer_status shortly."})
+        try:
+            return json.dumps(task.result())
+        except ComputerError as exc:
+            return json.dumps({"error": str(exc)})
+
+    return computer_start
 
 
 def library_name(guest_path: str, library: Path) -> Path:

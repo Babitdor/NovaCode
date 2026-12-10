@@ -116,6 +116,7 @@ CORE_TOOLS = frozenset(
         "create_artifact",
         # Surface the opt-in guest and its readiness without loading input schemas.
         "computer_status",
+        "computer_start",
         "knowledge_lookup",
     }
 )

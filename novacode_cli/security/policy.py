@@ -124,6 +124,7 @@ _DEFAULT_TOOL_TIERS: dict[str, Tier] = {
     "team_message": "allow",  # A note to a teammate in this turn's in-memory mailbox; no outside effect.
     "TerminalCaptureTool": "allow",
     "computer_status": "allow",
+    "computer_start": "allow",  # Only bots get it: their own retained VM, started on request.
     "computer_screenshot": "allow",
     "computer_action": "ask",
     "shell": "ask",
