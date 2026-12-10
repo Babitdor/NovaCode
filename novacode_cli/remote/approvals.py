@@ -166,6 +166,9 @@ class RemoteApprovalBroker:
         label: str = "",
     ) -> dict[str, Any]:
         """Display every action, then await one scoped nonce response or reject."""
+        if getattr(msg, "guest", False):  # only the owner approves actions
+            await self._reply(msg, "Only the owner can approve actions, so this one was skipped.")
+            return _reject(kind)
         details = _details(kind, payload)
         approval_check = getattr(msg, "approval_check", None)
         owner = _owner(msg)

@@ -22,11 +22,15 @@ def build_cron_tools(session_state) -> list:
         return scheduler
 
     @tool("CronCreateTool")
-    async def create(cron_expr: str, task: str) -> dict:
+    async def create(cron_expr: str, task: str, deliver: str = "") -> dict:
         """Schedule a recurring agent task using five-field cron in local time.
 
-        Jobs persist across restarts and run while an interactive Nova session is
-        open. Creation follows Nova's approval policy for recurring work.
+        Jobs persist across restarts and run while an interactive Nova session or
+        the gateway is open. Creation follows Nova's approval policy for recurring work.
+        ``deliver`` is where the gateway sends each answer: "all" connected chats,
+        "none", or "<platform>:<chat id>". Left empty, a job created from a chat
+        answers in that chat; otherwise in all chats. A run with nothing to report
+        answers NO_REPLY and sends nothing.
         """
         from novacode_cli.remote.scheduler import parse_cron
 
@@ -38,12 +42,19 @@ def build_cron_tools(session_state) -> list:
             parse_cron(cron_expr)
         except ValueError as exc:
             return {"error": str(exc)}
+        if not deliver:
+            origin = getattr(session_state, "_remote_origin", None) or ""
+            deliver = origin if origin.split(":")[0] not in {"", "cron", "webhook"} else "all"
         scheduler = await get_scheduler()
-        job_id = await scheduler.add_job(cron_expr, task.strip())
+        try:
+            job_id = await scheduler.add_job(cron_expr, task.strip(), deliver=deliver)
+        except ValueError as exc:
+            return {"error": str(exc)}
         return {
             "job_id": job_id,
             "cron_expr": cron_expr,
             "task": task.strip(),
+            "deliver": deliver,
             "timezone": "local",
             "running": scheduler.running,
         }

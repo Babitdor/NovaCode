@@ -25,11 +25,13 @@ Required Setup
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
+from novacode_cli.remote import pairing
 from novacode_cli.remote.bridge import (
     BridgeConfig,
     RemoteMessage,
@@ -92,6 +94,22 @@ class DiscordBridge(DiscordSessionThreads):
                 await self._on_status(msg)
             except Exception:
                 pass
+
+    async def _offer_pairing(self, message, client) -> None:
+        """Answer a stranger's DM with a pairing code and tell the owner (rate-limited)."""
+        import discord
+
+        offered = pairing.offer("discord", message.author.id, str(message.author))
+        if offered is None:
+            return
+        reply, code = offered
+        with contextlib.suppress(Exception):
+            await message.channel.send(reply)
+        owner = client.get_channel(int(self._config.chat_id)) if code else None
+        if owner is not None:
+            notice = pairing.owner_notice("discord", message.author.id, str(message.author), code)
+            with contextlib.suppress(Exception):
+                await owner.send(notice, allowed_mentions=discord.AllowedMentions.none())
 
     def _remember_owner(self, message, route: dict) -> None:
         mid = getattr(message, "id", None)
@@ -317,8 +335,15 @@ class DiscordBridge(DiscordSessionThreads):
             # Parent authorization does not grant access to arbitrary sibling
             # threads: accept only threads registered to this Nova process.
             destination = self._incoming_destination(message.channel)
+            guest = False
             if destination is None:
-                return
+                # The gateway also takes DMs from paired people, as guests.
+                if getattr(message, "guild", None) is not None or not pairing.enabled():
+                    return
+                if not pairing.is_paired("discord", message.author.id):
+                    await self._offer_pairing(message, client)
+                    return
+                destination, guest = (message.channel.id, None), True
             chat_id, thread_id = destination
             route = {"thread": thread_id}
             if thread_id is not None:
@@ -431,6 +456,7 @@ class DiscordBridge(DiscordSessionThreads):
                     thread_id=thread_id,
                     reply_to_owner=reply_owner,
                     route=route,
+                    guest=guest,
                 )
             except Exception as _e:
                 logger.error(f"Failed to create RemoteMessage: {_e}")
@@ -456,6 +482,7 @@ class DiscordBridge(DiscordSessionThreads):
                     thread_id=thread_id,
                     reply_to_owner=reply_owner,
                     route=route,
+                    guest=guest,
                 )
 
             await self._queue.put(remote_msg)

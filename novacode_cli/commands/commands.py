@@ -710,6 +710,16 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
     if await handle_rootapp_remote(args, session_state, manager, console):
         return True
 
+    from novacode_cli.commands.slack_remote import handle_slack_remote
+
+    if await handle_slack_remote(args, session_state, manager, console):
+        return True
+
+    from novacode_cli.commands.email_remote import handle_email_remote
+
+    if await handle_email_remote(args, session_state, manager, console):
+        return True
+
     from novacode_cli.commands.mobile_remote import handle_mobile_remote
 
     if await handle_mobile_remote(args, session_state, manager, console):
@@ -718,18 +728,26 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
     # Sender authorization is managed from the local Nova UI only.
     if args.lower().startswith(("allow-user", "deny-user")):
         match = re.fullmatch(
-            r"(allow-user|deny-user)\s+(telegram|discord|rootapp)\s+([A-Za-z0-9_-]{1,128})",
+            r"(allow-user|deny-user)\s+(telegram|discord|rootapp|slack|email)\s+([A-Za-z0-9_.+@-]{1,128})",
             args,
             re.IGNORECASE,
         )
         if not match:
-            console.print("Usage: /remote allow-user <telegram|discord|rootapp> <USER_ID> (or deny-user)")
+            console.print("Usage: /remote allow-user <telegram|discord|rootapp|slack|email> <USER_ID> (or deny-user)")
             return True
         from novacode_cli.remote.config import async_save_remote_config
 
         action, platform, user_id = match.groups()
         platform = platform.lower()
-        if platform != "rootapp" and not re.fullmatch(r"[1-9][0-9]*", user_id):
+        if platform == "email":
+            user_id = user_id.lower()
+            if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", user_id):
+                console.print("Enter an email address.")
+                return True
+        elif "@" in user_id or "." in user_id:
+            console.print("Enter a user ID, not an address.")
+            return True
+        if platform in {"telegram", "discord"} and not re.fullmatch(r"[1-9][0-9]*", user_id):
             console.print("Telegram and Discord user IDs must be positive numbers.")
             return True
         saved = await async_load_remote_config()
@@ -782,6 +800,9 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
             if "rootapp" in saved:
                 root = saved["rootapp"]
                 console.print(f"Rootapp: token {'configured' if root.get('token') else 'missing'} · bot {root.get('bot_id', '—')} · channel {root.get('channel_id', '—')}", markup=False)
+            if "slack" in saved:
+                sl = saved["slack"]
+                console.print(f"  Slack: tokens {'configured' if sl.get('token') and sl.get('app_token') else 'missing'} · channel {sl.get('channel_id', '—')}", markup=False)
             if "discord" in saved:
                 d = saved["discord"]
                 has_token = "\u2713" if d.get("token") else "\u2717"
@@ -799,6 +820,8 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
         console.print("  [dim]/remote start discord --token TOKEN --channel ID[/dim]")
         console.print("  [dim]/remote start telegram --token TOKEN --chat ID[/dim]")
         console.print("  [dim]/remote setup rootapp  |  /remote start rootapp --token DEV_TOKEN --bot-id BOT_ID --channel ID --user-id USER_ID[/dim]")
+        console.print("  [dim]/remote start slack --bot-token xoxb-… --app-token xapp-… --channel ID --user-id MEMBER_ID[/dim]")
+        console.print("  [dim]/remote start email --address NOVA@… --password APP_PASSWORD --imap HOST --smtp HOST --user-id YOU@…[/dim]")
         console.print("  [dim]/remote start mobile [--relay URL | --local] [--new-code]   (NovaConnect phone app)[/dim]")
         console.print("  [dim]/remote devices · /remote revoke <name|id|all>   (NovaConnect phones)[/dim]")
         console.print("  [dim]/remote allow-user telegram USER_ID  |  /remote deny-user telegram USER_ID[/dim]")
@@ -923,7 +946,7 @@ async def _handle_remote_command(cmd_args: str | None, session_state, console) -
         return True
 
     # ── /remote forget [discord|telegram] ──────────────────────────
-    forget_match = re.match(r"forget(?:\s+(discord|telegram|rootapp|mobile))?$", args, re.IGNORECASE)
+    forget_match = re.match(r"forget(?:\s+(discord|telegram|rootapp|slack|email|mobile))?$", args, re.IGNORECASE)
     if forget_match:
         platform = (forget_match.group(1) or "").lower()
         saved = await async_load_remote_config()

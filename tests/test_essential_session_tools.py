@@ -48,7 +48,9 @@ async def test_cron_tools_share_session_queue_persist_resume_delete(monkeypatch)
         pending = []
         while not session._remote_message_queue.empty():
             pending.append(session._remote_message_queue.get_nowait())
-        assert any(m.chat_id == job_id and m.text == "review the project" for m in pending)
+        assert any(
+            m.chat_id == job_id and m.text.startswith("review the project\n") for m in pending
+        )
         await scheduler.stop()
 
         session._cron_scheduler = None

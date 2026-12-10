@@ -99,6 +99,28 @@ def _condense_response(raw: str) -> str:
     return result.strip()
 
 
+#: What a scheduled or event run answers when there is nothing to report.
+QUIET_REPLY = "NO_REPLY"
+
+
+def is_quiet(text: str | None) -> bool:
+    """Whether an answer is the quiet reply, which is not sent to the chat."""
+    return (text or "").strip().strip("*`").upper() == QUIET_REPLY
+
+
+def _pair_command(message: Any) -> bool:
+    """``/pair ...`` from a chat, while the gateway accepts paired people."""
+    from novacode_cli.remote import pairing
+
+    words = (message.text or "").strip().lower().split()
+    return (
+        pairing.enabled()
+        and bool(words)
+        and words[0].split("@", 1)[0] == "/pair"
+        and message.platform.value not in {"cron", "webhook"}
+    )
+
+
 def is_stop_command(text: str) -> bool:
     """``/stop`` (or ``/cancel``, ``/stop@NovaBot``): stop the running task, like Esc."""
     words = (text or "").strip().lower().split()
@@ -129,8 +151,14 @@ async def remote_message_processor(
     image_tracker: Any,
     seen_message_ids: Any,
     execute_fn: Any | None = None,
+    thread_for: Any | None = None,
 ) -> None:
-    """Process messages from the remote message queue."""
+    """Process messages from the remote message queue.
+
+    ``thread_for(message)`` picks the conversation each message runs in (the
+    gateway keeps one per chat). Without it every message shares
+    ``session_state.thread_id``, as in the TUI.
+    """
     from novacode_cli.config.config import COLORS
     from novacode_cli.remote.approvals import RemoteApprovalBroker
 
@@ -147,6 +175,7 @@ async def remote_message_processor(
     console.print("\n  [dim]\U0001f517 Remote message processor ready[/]\n")
 
     active_tasks: set[asyncio.Task] = set()
+    running_thread: list[str] = []  # the conversation holding the lock
 
     async def _handle_side_command(remote_msg: Any, *, allow_kickoff: bool) -> str:
         """Handle the /goal and /btw side commands for the remote bridge.
@@ -241,12 +270,21 @@ async def remote_message_processor(
             _side = (
                 await _handle_side_command(remote_msg, allow_kickoff=True)
                 if not getattr(remote_msg, "images", None)
+                and not getattr(remote_msg, "guest", False)  # session-wide; owner only
                 else "run"
             )
             if _side == "done":
                 return
 
             async with lock:
+                if thread_for is not None:
+                    session_state.thread_id = thread_for(remote_msg)
+                running_thread[:] = [session_state.thread_id]
+                # Read by agents/guest.py: a paired person's turn gets web search and chat only.
+                session_state._remote_guest = bool(getattr(remote_msg, "guest", False))
+                session_state._remote_origin = (
+                    f"{remote_msg.platform.value}:{remote_msg.chat_id}"
+                )
                 from novacode_cli.remote.images import attach_images
 
                 image_tracker = attach_images(image_tracker, getattr(remote_msg, "images", []))
@@ -396,7 +434,10 @@ async def remote_message_processor(
                         if getattr(remote_msg, "user_mention", None):
                             final_text = f"{remote_msg.user_mention}\n{final_text}"
                         try:
-                            if answer is None or not await answer.finalize(final_text):
+                            # A scheduled run with nothing to report stays silent.
+                            if answer is None and is_quiet(response_text):
+                                pass
+                            elif answer is None or not await answer.finalize(final_text):
                                 await remote_msg.reply_fn(final_text)
                         except Exception:
                             pass
@@ -416,6 +457,8 @@ async def remote_message_processor(
 
                     finally:
                         session_state._remote_approval_handler = previous_approval_handler
+                        session_state._remote_origin = None
+                        session_state._remote_guest = False
                         if answer is not None and not answer.closed:
                             answer.cancelled = True
                             await answer.finalize()
@@ -458,6 +501,23 @@ async def remote_message_processor(
                 continue
             await _debug_log(f"DEQUEUED from queue {id(queue)}: {remote_msg.text[:80]}")
 
+            guest = bool(getattr(remote_msg, "guest", False))
+            if not guest and _pair_command(remote_msg):
+                from novacode_cli.remote import pairing
+
+                with contextlib.suppress(Exception):
+                    await remote_msg.reply_fn(pairing.command(remote_msg.text.split()[1:]))
+                queue.task_done()
+                continue
+            # A guest may stop or redirect only their own task.
+            if guest and (is_stop_command(remote_msg.text) or redirect_text(remote_msg.text)):
+                running = any(not t.done() for t in active_tasks)
+                if thread_for is None or not running or [thread_for(remote_msg)] != running_thread:
+                    with contextlib.suppress(Exception):
+                        await remote_msg.reply_fn("Nothing of yours is running.")
+                    queue.task_done()
+                    continue
+
             redirect = redirect_text(remote_msg.text)
             if redirect == "":
                 with contextlib.suppress(Exception):
@@ -494,8 +554,13 @@ async def remote_message_processor(
                 queue.task_done()
                 continue
 
-            # Check if there is an active turn (lock is locked)
-            if lock.locked() and not getattr(remote_msg, "images", None):
+            # Check if there is an active turn (lock is locked). A message
+            # from another conversation waits its turn instead of steering it.
+            if (
+                lock.locked()
+                and not getattr(remote_msg, "images", None)
+                and (thread_for is None or [thread_for(remote_msg)] == running_thread)
+            ):
                 try:
                     # Treat as steer!
                     from novacode_cli.bootstrap.steering import SteeringInstruction

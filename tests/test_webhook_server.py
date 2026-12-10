@@ -152,6 +152,24 @@ class TestWebhookServerHandle:
         assert resp.status == 202
         assert queue.qsize() == 1
 
+    async def test_reply_fn_override_routes_answer(self):
+        server, queue, _ = await self._server()
+        sent: list[str] = []
+
+        async def reply(text: str) -> None:
+            sent.append(text)
+
+        server.reply_fn = reply
+        body = json.dumps({"repository": {"full_name": "me/repo"}, "commits": []}).encode()
+        req = FakeRequest(
+            "github",
+            {"X-Hub-Signature-256": f"sha256={_sign(body)}", "X-GitHub-Event": "push"},
+            body,
+        )
+        assert (await server._handle(req)).status == 202
+        await (await queue.get()).reply_fn("done")
+        assert sent == ["done"]
+
     async def test_bad_signature_401_no_enqueue(self):
         server, queue, _ = await self._server()
         body = b"{}"

@@ -807,6 +807,21 @@ async def _run_agent_session(
     if model_name:
         token_tracker.set_model(model_name)
     session_state.token_tracker = token_tracker
+    if getattr(session_state, "gateway", False):
+        from novacode_cli.remote.gateway import run_gateway
+
+        try:
+            session_state.headless_exit_code = await run_gateway(
+                agent=agent,
+                assistant_id=assistant_id,
+                session_state=session_state,
+                backend=composite_backend,
+                token_tracker=token_tracker,
+                console=console,
+            )
+        finally:
+            await _shutdown_background_services(session_state, agent=agent)
+        return
     # Prior conversation turns to replay into the transcript on resume.
     _restored_msgs = None
     if restored_session_data:
@@ -2028,7 +2043,7 @@ def cli_main() -> None:
             raise
 
         # First-run detection (skip for init and doctor commands)
-        if args.command not in ["init", "doctor", "help"]:
+        if args.command not in ["init", "doctor", "help", "gateway"]:
             if not settings.get_onboarding_status():
                 if headless_prompt is not None or pipe_mode:
                     if pipe_mode:
@@ -2113,6 +2128,10 @@ def cli_main() -> None:
             _execute_config_command(args)
         elif args.command == "secrets":
             _execute_secrets_command(args)
+        elif args.command == "gateway":
+            from novacode_cli.remote.gateway_service import main as gateway_main
+
+            sys.exit(gateway_main(args.gateway_action, extra=args.gateway_args))
         elif args.command == "doctor":
             from novacode_cli.doctor import run_doctor  # lazy: ~1s import, niche command
 
@@ -2178,6 +2197,12 @@ def cli_main() -> None:
             session_state.frontend = getattr(args, "ui", "textual")
             if getattr(args, "serve", False):
                 session_state.serve = (args.serve_port or 0, args.serve_token)
+            if getattr(args, "gateway", False):
+                if args.auto_approve:
+                    console.print("--gateway cannot run with --auto-approve.", markup=False)
+                    sys.exit(2)
+                session_state.gateway = True
+                session_state.no_splash = True
             if pipe_mode:
                 session_state.pipe_mode = True
                 session_state.pipe_input_format = args.input_format

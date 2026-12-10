@@ -27,6 +27,7 @@ from urllib.parse import unquote, urlsplit
 
 import aiohttp
 
+from novacode_cli.remote import pairing
 from novacode_cli.remote.bridge import (
     BridgeConfig,
     RemoteMessage,
@@ -899,11 +900,18 @@ class TelegramBridge:
 
                     # Only process messages from the allowlisted chat.
                     # When in a forum topic, also accept messages from the topic thread.
-                    if chat_id != self._config.chat_id and chat_id not in self._config.allowed_ids:
-                        continue
+                    # The gateway also takes private chats from paired people, as guests.
                     sender = message.get("from") or {}
                     if sender.get("is_bot"):
                         continue
+                    guest = False
+                    if chat_id != self._config.chat_id and chat_id not in self._config.allowed_ids:
+                        if chat.get("type") != "private" or not pairing.enabled():
+                            continue
+                        if not pairing.is_paired("telegram", chat_id):
+                            await self._offer_pairing(chat_id, user_name)
+                            continue
+                        guest = True
                     if message.get("chat", {}).get("type") in {
                         "group",
                         "supergroup",
@@ -1023,6 +1031,7 @@ class TelegramBridge:
                         else None,
                         message_id=message.get("message_id"),
                         images=images,
+                        guest=guest,
                     )
 
                     if not await self._dispatch_topic_message(remote_msg):
@@ -1040,6 +1049,17 @@ class TelegramBridge:
             if self._session and not self._session.closed:
                 await self._session.close()
             logger.info("Telegram bridge stopped")
+
+    async def _offer_pairing(self, chat_id: int, name: str) -> None:
+        """Answer a stranger with a pairing code and tell the owner (rate-limited)."""
+        offered = pairing.offer("telegram", chat_id, name)
+        if offered is None:
+            return
+        reply, code = offered
+        await self._send_message(chat_id, reply)
+        if code:
+            notice = pairing.owner_notice("telegram", chat_id, name, code)
+            await self._send_message(self._config.chat_id, notice)
 
     async def _receive_image(self, chat_id: int, attachment: dict, thread_id: int | None):
         """Fetch images only after chat and sender authorization."""

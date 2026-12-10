@@ -156,6 +156,30 @@ nova -p "Summarize this repository"
 nova -p "Review the current diff" --output-format json --max-turns 8 --timeout 180
 ```
 
+### Always-on gateway
+
+`nova --gateway` keeps Telegram, Discord, Slack, email, webhooks and `/cron` jobs answering with no window open. Connect a chat once with `/remote start`; the gateway reuses the saved credentials, sends every approval to the chat that asked, and refuses `--auto-approve`. Scheduled runs can't approve tools.
+
+Each chat, forum topic, cron job and the webhooks get a conversation of their own, so one chat never sees another's history; a restart resumes them. A cron job created from a chat answers in that chat (otherwise in every chat), and a scheduled run with nothing to report stays silent.
+
+Slack and email join the same way:
+
+- **Slack** connects over Socket Mode, so no public URL is needed: `/remote start slack --bot-token xoxb-… --app-token xapp-… --channel C… --user-id U…`. Nova answers you in that channel and in DMs; Slack keeps `/` for itself, so type `!stop`, `!approve …`, `!pair …`.
+- **Email** reads a dedicated mailbox over IMAP and replies in the thread: `/remote start email --address nova@… --password APP_PASSWORD --imap imap.example.com --smtp smtp.example.com --user-id you@…`. Only mail from your address that your provider verified (DMARC or DKIM) is read; a forged `From:` is ignored. Email has no pairing.
+
+Strangers who message the bot privately on Telegram, Discord or Slack get a pairing code, and your chat is asked to approve it (`/pair approve CODE`, or `nova gateway pair approve CODE`). A paired person is a guest: their own conversation, web search and chat only, none of your memory or files, and nothing of theirs can be approved. `nova gateway pair` lists and revokes them.
+
+Run it at login from the project folder:
+
+```sh
+nova gateway install    # Windows Scheduled Task, systemd user unit, or macOS LaunchAgent
+nova gateway status     # running? since when, in which folder
+nova gateway logs       # last lines of ~/.nova/gateway.log
+nova gateway stop | start | uninstall
+```
+
+Only one gateway runs at a time; two would compete for the same bots. Cron jobs added elsewhere are picked up within a minute.
+
 `--print` supports `text`, `json`, and `stream-json` output. Persistent integrations use `nova --mode pipe` for JSONL communication; `--headless` is an alias for pipe mode, not single-prompt execution. Slash commands work headless (`nova -p "/effort high" --output-format json`), prompts accept base64 images over pipe, and `nova commands --json` lists the whole surface. [Headless and third-party integration details](docs/headless.md). Use `nova --help` for workspace trust, approval, model, and timeout options.
 
 ## Permissions and data

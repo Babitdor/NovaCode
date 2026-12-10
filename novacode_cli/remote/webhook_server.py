@@ -64,6 +64,8 @@ class WebhookServer:
         self._host = host
         self._port = port
         self._runner: web.AppRunner | None = None
+        # Where a run's answer goes; None keeps the adapter's no-op (the gateway sets it).
+        self.reply_fn = None
 
     @property
     def running(self) -> bool:
@@ -140,6 +142,8 @@ class WebhookServer:
         if message is None:
             return web.json_response({"status": "rejected"}, status=401)
 
+        if self.reply_fn is not None:
+            message.reply_fn = self.reply_fn
         await self._queue.put(message)
         _emit_webhook_event(f"⇥ Webhook ({source}) triggered: {message.text[:80]}")
         return web.json_response({"status": "accepted"}, status=202)

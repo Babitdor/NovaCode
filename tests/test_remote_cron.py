@@ -107,6 +107,18 @@ class TestSchedulerJobs:
         assert len(second.list_jobs()) == 1
         assert second.list_jobs()[0]["task"] == "persisted task"
 
+    async def test_tick_picks_up_jobs_changed_by_other_sessions(self):
+        store = FakeStore()
+        running = CronScheduler(asyncio.Queue(), store=store)
+        other = CronScheduler(asyncio.Queue(), store=store)
+        jid = await other.add_job("0 9 * * *", "added elsewhere")
+        await running._tick(datetime(2026, 1, 1, 9, 0))  # noqa: DTZ001
+        assert running._queue.qsize() == 1
+        await other.remove_job(jid)
+        await running._tick(datetime(2026, 1, 2, 9, 0))  # noqa: DTZ001
+        assert running.list_jobs() == []
+        assert running._queue.qsize() == 1
+
 
 # ── firing ───────────────────────────────────────────────────────────────────
 

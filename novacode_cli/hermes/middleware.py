@@ -157,6 +157,13 @@ def learning_middleware_for_agent(agent: Any, thread_id: str | None = None) -> "
 _owners = weakref.WeakValueDictionary()
 
 
+def _guest_turn() -> bool:
+    """A paired guest's turn: nothing of it is learned into the owner's memory."""
+    from novacode_cli.agents.guest import guest_turn
+
+    return guest_turn()
+
+
 def _session_hook(method):
     """Resolve a hook from invocation context rather than graph build order."""
     @wraps(method)
@@ -478,7 +485,7 @@ class NovaLearningMiddleware(AgentMiddleware[NovaState]):
         Fires only for the main agent (subagents don't carry this middleware),
         so it is exactly one trigger per user task. Never raises.
         """
-        if not self._enabled:
+        if not self._enabled or _guest_turn():
             return
         # Generated skills and prompt changes are proposals, never automatic
         # mutations. The review ledger owns their approval lifecycle.
@@ -567,7 +574,7 @@ class NovaLearningMiddleware(AgentMiddleware[NovaState]):
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
         """Track every tool call: increment counter and record usage."""
-        if not self._enabled:
+        if not self._enabled or _guest_turn():
             return await handler(request)
 
         tool_call = getattr(request, "tool_call", None)
@@ -653,7 +660,7 @@ class NovaLearningMiddleware(AgentMiddleware[NovaState]):
         call count has reached the threshold, the review runs as a separate
         ``model.ainvoke`` — it never replaces the agent's task turn.
         """
-        if not self._enabled:
+        if not self._enabled or _guest_turn():
             return await handler(request)
 
         # Retained for consolidate_session (session end has no live request).

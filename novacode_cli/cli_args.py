@@ -434,6 +434,17 @@ def parse_args() -> argparse.Namespace:  # noqa: PLR0912, PLR0915 — one existi
 
     # Doctor command - validate setup
     subparsers.add_parser("doctor", help="Validate configuration and connections")
+    gateway_parser = subparsers.add_parser(
+        "gateway",
+        help="Run the gateway at login (install, start, stop, status, logs, uninstall) "
+        "or manage paired guests (pair list|approve CODE|revoke ID)",
+    )
+    gateway_parser.add_argument(
+        "gateway_action",
+        choices=["install", "start", "stop", "status", "logs", "uninstall", "pair"],
+        help="install registers it to start at login in this folder",
+    )
+    gateway_parser.add_argument("gateway_args", nargs="*", help="for pair: list | approve CODE | revoke ID")
     update_parser = subparsers.add_parser("update", help="Update Nova or check for new code")
     update_parser.add_argument("--check", action="store_true", help="Check without installing")
 
@@ -717,6 +728,11 @@ def parse_args() -> argparse.Namespace:  # noqa: PLR0912, PLR0915 — one existi
     parser.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--serve-port", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--serve-token", default=None, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--gateway",
+        action="store_true",
+        help="Run with no window: answer Telegram/Discord and cron until stopped",
+    )
     _env_ui = (os.environ.get("NOVA_UI") or "textual").strip().lower()
     frontend = parser.add_mutually_exclusive_group()
     frontend.add_argument(

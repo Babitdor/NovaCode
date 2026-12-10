@@ -8,8 +8,9 @@ project and summarise what needs doing".
 A fired job becomes a :class:`~novacode_cli.remote.bridge.RemoteMessage` with
 ``platform=CRON`` placed on the *same* ``asyncio.Queue`` the Discord/Telegram
 bridges feed, so the existing processor runs it exactly like any other remote
-prompt. There is no external chat to answer, so ``reply_fn`` is a no-op and the
-run's output surfaces through the normal UI rendering.
+prompt. There is no external chat to answer, so ``reply_fn`` defaults to a no-op
+and the run's output surfaces through the normal UI rendering; ``nova --gateway``
+points it at the connected chat bridges instead.
 
 Cron expressions use the standard five fields ``minute hour day-of-month month
 day-of-week`` with ``*``, ``*/step``, ``a-b`` ranges and ``a,b,c`` lists. Day of
@@ -140,6 +141,8 @@ class CronScheduler:
         self._last_fired: dict[str, str] = {}
         self._task: asyncio.Task | None = None
         self._start_lock = asyncio.Lock()
+        # Where a fired job's answer goes; the gateway points it at the chat bridges.
+        self.reply_fn = _noop_reply
 
     # -- Lifecycle ----------------------------------------------------------
 
@@ -167,17 +170,24 @@ class CronScheduler:
 
     # -- Job management -----------------------------------------------------
 
-    async def add_job(self, cron_expr: str, task: str, *, job_id: str | None = None) -> str:
+    async def add_job(
+        self, cron_expr: str, task: str, *, job_id: str | None = None, deliver: str = "all"
+    ) -> str:
         """Validate + register a job (persisted); returns its id.
 
-        Raises ``ValueError`` if ``cron_expr`` is malformed.
+        ``deliver`` says where the gateway sends the answer: ``"all"`` connected
+        chats, ``"none"``, or one chat as ``"<platform>:<chat id>"``.
+        Raises ``ValueError`` if ``cron_expr`` or ``deliver`` is malformed.
         """
         parse_cron(cron_expr)  # validate eagerly so the caller sees the error
+        if deliver not in {"all", "none"} and ":" not in deliver:
+            raise ValueError("deliver must be all, none or <platform>:<chat id>")
         jid = job_id or uuid.uuid4().hex[:8]
         record = {
             "job_id": jid,
             "cron_expr": cron_expr,
             "task": task,
+            "deliver": deliver,
             "created_at": time.time(),
         }
         await self._persist(jid, record)
@@ -216,7 +226,10 @@ class CronScheduler:
 
     async def _tick(self, now: datetime) -> None:
         """Fire every job whose schedule matches ``now`` (once per minute)."""
+        from novacode_cli.remote.processor import QUIET_REPLY
+
         stamp = now.strftime("%Y-%m-%d %H:%M")
+        await self._load_jobs()  # pick up jobs added or removed by other sessions
         for jid, job in list(self._jobs.items()):
             if self._last_fired.get(jid) == stamp:
                 continue  # already fired this minute
@@ -227,18 +240,27 @@ class CronScheduler:
                 continue
             if matched:
                 self._last_fired[jid] = stamp
-                await self._enqueue(job["task"], job_id=jid)
+                default = "none" if jid == _BUILTIN_CONSOLIDATION_ID else "all"
+                await self._enqueue(
+                    f"{job['task']}\n\n(Scheduled run. If there is nothing worth reporting, "
+                    f"answer exactly {QUIET_REPLY}.)",
+                    job_id=jid,
+                    deliver=job.get("deliver", default),
+                )
 
-    async def _enqueue(self, task: str, *, job_id: str) -> None:
+    async def _enqueue(self, task: str, *, job_id: str, deliver: str = "all") -> None:
         """Build a CRON RemoteMessage and put it on the shared queue."""
         from novacode_cli.remote.bridge import RemoteMessage, RemotePlatform
+
+        async def reply(text: str) -> None:
+            await self.reply_fn(text, deliver)
 
         msg = RemoteMessage(
             platform=RemotePlatform.CRON,
             chat_id=job_id,
             user_name="scheduler",
             text=task,
-            reply_fn=_noop_reply,
+            reply_fn=reply,
         )
         await self._queue.put(msg)
         _emit_cron_event(f"⏰ Scheduled task fired ({job_id}): {task[:80]}")
@@ -263,10 +285,13 @@ class CronScheduler:
         except Exception:
             logger.exception("Failed to load persisted cron jobs")
             raise
+        jobs: dict[str, dict[str, Any]] = {}
         for item in items or []:
             value = getattr(item, "value", None)
             if isinstance(value, dict) and value.get("cron_expr") and value.get("task"):
-                self._jobs[value.get("job_id", getattr(item, "key", ""))] = dict(value)
+                jobs[value.get("job_id", getattr(item, "key", ""))] = dict(value)
+        # The store is the source of truth: other sessions add and remove jobs too.
+        self._jobs = jobs
 
     async def _ensure_builtin_jobs(self) -> None:
         """Register the built-in consolidation heartbeat if not already present.
@@ -283,13 +308,14 @@ class CronScheduler:
                 _BUILTIN_CONSOLIDATION_CRON,
                 _BUILTIN_CONSOLIDATION_TASK,
                 job_id=_BUILTIN_CONSOLIDATION_ID,
+                deliver="none",  # memory upkeep, not news
             )
             logger.info("Registered built-in consolidation heartbeat (%s)", _BUILTIN_CONSOLIDATION_ID)
         except Exception:
             logger.exception("Failed to register built-in consolidation heartbeat")
 
 
-async def _noop_reply(_text: str) -> None:
+async def _noop_reply(_text: str, _target: str = "all") -> None:
     """Reply sink for sources with no chat to answer (cron / webhook)."""
 
 

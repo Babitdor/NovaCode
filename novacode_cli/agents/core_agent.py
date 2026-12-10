@@ -2785,6 +2785,11 @@ This file stores your preferences and context that persist across sessions.
     freehand = [m for m in agent_middleware if isinstance(m, FreehandMiddleware)]
     agent_middleware = [m for m in agent_middleware if not isinstance(m, FreehandMiddleware)]
     agent_middleware.extend(freehand)
+    # Innermost of the request-shaping middleware: a paired guest's turn ends with
+    # the guest prompt and tools whatever was added or replaced above (Freehand too).
+    from novacode_cli.agents.guest import GuestMiddleware
+
+    agent_middleware.append(GuestMiddleware())
     agent_middleware.append(ToolArgRepairMiddleware())
     agent_middleware.append(StrictToolMiddleware())
     agent_middleware.extend(compactors)

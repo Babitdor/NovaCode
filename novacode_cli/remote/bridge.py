@@ -59,6 +59,8 @@ class RemotePlatform(str, Enum):
     DISCORD = "discord"
     TELEGRAM = "telegram"
     ROOTAPP = "rootapp"
+    SLACK = "slack"
+    EMAIL = "email"
     MOBILE = "mobile"
     CRON = "cron"
     WEBHOOK = "webhook"
@@ -123,6 +125,9 @@ class RemoteMessage:
     approval_check: Callable[[str], bool] | None = None
     #: Optional native approval controls, bound to the broker's single-use nonce.
     approval_fn: Callable[[str, str], Awaitable[Callable[[], Awaitable[None]] | None]] | None = None
+    #: A paired person, not the owner: their turn gets web search and chat only
+    #: (``agents/guest.py``) and nothing of theirs can be approved.
+    guest: bool = False
 
 
 @dataclass
@@ -167,6 +172,9 @@ MAX_MESSAGE_LENGTH: dict[RemotePlatform, int] = {
     RemotePlatform.TELEGRAM: 4096,
     # Conservative page size; Root's SDK accepts Markdown content strings.
     RemotePlatform.ROOTAPP: 2000,
+    # Slack accepts more, but clients truncate long messages; mrkdwn escaping grows text.
+    RemotePlatform.SLACK: 3500,
+    RemotePlatform.EMAIL: 100_000,
 }
 
 
@@ -508,6 +516,49 @@ class RemoteBridgeManager:
         except BaseException:
             await self.stop_bridge(bridge_id)
             raise
+        await self.stop_bridge(bridge_id)
+        return False, error
+
+    async def start_slack(self, bot_token: str, app_token: str, channel_id: str) -> tuple[bool, str]:
+        """Connect Slack over Socket Mode and wait for the first connection."""
+        from novacode_cli.remote.slack_bridge import SlackBridge
+
+        if not bot_token.startswith("xoxb-") or not app_token.startswith("xapp-") or not channel_id:
+            return False, "Slack needs a bot token (xoxb-…), an app token (xapp-…) and a channel ID."
+        bridge_id = self._make_bridge_id(RemotePlatform.SLACK, channel_id)
+        if bridge_id in self._bridges:
+            await self.stop_bridge(bridge_id)
+        config = BridgeConfig(RemotePlatform.SLACK, bot_token, channel_id)
+        bridge = SlackBridge(config, self._queue, app_token=app_token, on_status=self._on_status)
+        task = asyncio.create_task(bridge.run(), name=f"slack-bridge-{bridge_id}")
+        self._bridges[bridge_id] = {"config": config, "bridge": bridge, "task": task}
+        self._running = True
+        if await bridge.wait_for_ready():
+            self._ensure_watchdog()
+            return True, ""
+        error = bridge.last_error or "Slack did not connect. Check both tokens and Socket Mode."
+        await self.stop_bridge(bridge_id)
+        return False, error
+
+    async def start_email(self, settings: dict) -> tuple[bool, str]:
+        """Poll an inbox (IMAP) and answer by email (SMTP); waits for the first login."""
+        from novacode_cli.remote.email_bridge import EmailBridge
+
+        address, password = settings.get("address", ""), settings.get("password", "")
+        if not address or not password or not settings.get("imap_host") or not settings.get("smtp_host"):
+            return False, "Email needs an address, a password, and IMAP and SMTP hosts."
+        bridge_id = self._make_bridge_id(RemotePlatform.EMAIL, address)
+        if bridge_id in self._bridges:
+            await self.stop_bridge(bridge_id)
+        config = BridgeConfig(RemotePlatform.EMAIL, password, address)
+        bridge = EmailBridge(config, self._queue, settings=settings, on_status=self._on_status)
+        task = asyncio.create_task(bridge.run(), name=f"email-bridge-{bridge_id}")
+        self._bridges[bridge_id] = {"config": config, "bridge": bridge, "task": task}
+        self._running = True
+        if await bridge.wait_for_ready():
+            self._ensure_watchdog()
+            return True, ""
+        error = bridge.last_error or "Could not log in to the mailbox."
         await self.stop_bridge(bridge_id)
         return False, error
 
