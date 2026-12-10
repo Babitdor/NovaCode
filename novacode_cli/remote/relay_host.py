@@ -62,6 +62,8 @@ SILENCE = 60.0
 MAX_FRAME = 256 * 1024
 ID = re.compile(r"[A-Za-z0-9_-]{22}")
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
+PUSH_TOKEN = re.compile(r"ExponentPushToken\[[A-Za-z0-9_-]{8,200}\]")
+EXPO_PUSH = "https://exp.host/--/api/v2/push/send"
 
 Confirm = Callable[[str, str, str], Awaitable[bool]]
 Call = Callable[[dict], Awaitable[dict]]
@@ -474,7 +476,11 @@ class RelayHost:
         if not isinstance(rpc, dict) or self.call is None:
             return
         try:
-            response = await self.call(rpc)
+            params = rpc.get("params") if isinstance(rpc.get("params"), dict) else {}
+            if rpc.get("method") == "tools/call" and params.get("name") == "push_register":
+                response = await self._register_push(device_id, rpc)
+            else:
+                response = await self.call(rpc)
         except Exception as exc:  # noqa: BLE001 - the phone gets an error, the host keeps going
             response = {
                 "jsonrpc": "2.0",
@@ -491,6 +497,62 @@ class RelayHost:
             }
             box = seal(key, "h2d", {"rpc": too_big})
         await self._send({"t": "msg", "to": device_id, "box": box})
+
+    async def _register_push(self, device_id: str, rpc: dict) -> dict:
+        """A phone's push token, kept with its pairing: unpairing ends its notifications.
+
+        An empty token turns them off.
+        """
+        args = rpc["params"].get("arguments") or {}
+        token, computer = args.get("token") or "", args.get("computer") or ""
+        ok = not token or (
+            isinstance(token, str)
+            and PUSH_TOKEN.fullmatch(token) is not None
+            and isinstance(computer, str)
+            and 0 < len(computer) <= 200
+        )
+        device = self._state["devices"].get(device_id)
+        if ok and device is not None:
+            if token:
+                device["push"] = {"token": token, "computer": computer}
+            else:
+                device.pop("push", None)
+            await asyncio.to_thread(save_state, self._state, self._path)
+        text = json.dumps({"ok": True} if ok else "That is not a push token.")
+        return {
+            "jsonrpc": "2.0",
+            "id": rpc.get("id"),
+            "result": {"content": [{"type": "text", "text": text}], "isError": not ok},
+        }
+
+    def notify(self, title: str, body: str, data: dict) -> None:
+        """Tell the phones that asked, through Expo's push service.
+
+        Only the event, a session name and where to open leave the encrypted link.
+        """
+        messages = [
+            {
+                "to": device["push"]["token"],
+                "title": title[:120],
+                "body": body[:120],
+                "sound": "default",
+                "priority": "high",
+                "channelId": "nova",
+                "data": {**data, "computer": device["push"]["computer"]},
+            }
+            for device in self._state["devices"].values()
+            if isinstance(device.get("push"), dict)
+        ]
+        if messages:
+            self._spawn(self._post_push(messages))
+
+    @staticmethod
+    async def _post_push(messages: list[dict]) -> None:
+        # ponytail: fire and forget; an uninstalled app keeps its token until the phone is unpaired.
+        with contextlib.suppress(Exception):
+            timeout = aiohttp.ClientTimeout(total=15)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                await session.post(EXPO_PUSH, json=messages)
 
     async def broadcast(self, body: dict) -> None:
         """Send an unsolicited, sealed message (such as "changed") to every online phone."""

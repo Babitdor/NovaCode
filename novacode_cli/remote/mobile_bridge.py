@@ -234,6 +234,7 @@ class MobileBridge:
         async def status(_text, final=False):
             if final:
                 feed.end_turn()
+                self._notify("Nova finished", feed)
 
         status_fn = connected_editor(self, status)
         status_fn.events = feed.event  # remote.status.feed hands it every UI event
@@ -255,6 +256,7 @@ class MobileBridge:
         async def ask(text):
             prompt, options = parse_question(text)
             item = feed.add("question", text=prompt[:TEXT], options=options, open=True)
+            self._notify("Question for you", feed)
 
             async def retract():
                 feed.update(item, open=False)
@@ -312,6 +314,7 @@ class MobileBridge:
         text = text.replace("Choose Approve or Reject below.\n", "")
         self._approvals[nonce] = (feed.task_id, text[:TEXT])
         self._changed()
+        self._notify("Approval needed", feed)
 
         async def retract():
             self._approvals.pop(nonce, None)
@@ -331,6 +334,11 @@ class MobileBridge:
         feed.add("image", image=image_id, width=width, height=height, caption=path.name[:120])
 
     # -- push -------------------------------------------------------------------------------
+
+    def _notify(self, title: str, feed: Feed) -> None:
+        """A notification on the paired phones: the event and the session's name."""
+        if self.relay is not None:
+            self.relay.notify(title, feed.title, {"tab": "code", "item": feed.task_id})
 
     def _changed(self) -> None:
         """Tell online phones to look again, at most every PUSH_DELAY seconds."""

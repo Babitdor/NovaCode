@@ -277,6 +277,40 @@ def test_revoking_forgets_the_key_and_tells_the_relay(tmp_path) -> None:
     asyncio.run(scenario())
 
 
+def test_a_phone_registers_for_notifications_and_unpairing_ends_them(tmp_path) -> None:
+    async def scenario():
+        host, sent, _ = await _host(tmp_path)
+        phone = Phone(host.pairing_link())
+        await host._dispatch(phone.pair_frame())
+        await _settle(host)
+        pushed: list[list[dict]] = []
+
+        async def post(messages):
+            pushed.append(messages)
+
+        host._post_push = post
+
+        async def register(**args):
+            await host._dispatch(phone.call("tools/call", name="push_register", arguments=args))
+            await _settle(host)
+            return unseal(phone.key, "h2d", sent[-1]["box"], phone.replay)["rpc"]["result"]
+
+        assert (await register(token="https://evil.example", computer="c1"))["isError"]
+        token = "ExponentPushToken[abcdefghijklmnop]"
+        assert not (await register(token=token, computer="c1"))["isError"]
+        host.notify("Approval needed", "Fix login", {"tab": "code", "item": "t1"})
+        await _settle(host)
+        assert pushed[-1][0]["to"] == token
+        assert pushed[-1][0]["data"] == {"tab": "code", "item": "t1", "computer": "c1"}
+
+        assert await host.revoke(phone.id)
+        host.notify("Nova finished", "Fix login", {"tab": "code", "item": "t1"})
+        await _settle(host)
+        assert len(pushed) == 1, "an unpaired phone hears nothing"
+
+    asyncio.run(scenario())
+
+
 # -- approvals on the phone ------------------------------------------------------------
 
 
