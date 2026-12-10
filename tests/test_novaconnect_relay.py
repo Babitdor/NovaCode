@@ -311,6 +311,35 @@ def test_a_phone_registers_for_notifications_and_unpairing_ends_them(tmp_path) -
     asyncio.run(scenario())
 
 
+def test_a_repeated_send_is_taken_once_and_a_failed_one_can_be_retried() -> None:
+    async def scenario():
+        from novacode_cli.remote.mobile_bridge import MobileBridge
+
+        bridge = MobileBridge.__new__(MobileBridge)
+        bridge._sent = __import__("collections").OrderedDict()
+        calls: list[str] = []
+        fail = [True]
+
+        async def once(args):
+            calls.append(args["text"])
+            if fail[0]:
+                raise ValueError("busy")
+            return {"taskId": "t", "started": True}
+
+        bridge._send_once = once
+        first = {"taskId": "t", "text": "hi", "clientId": "a1"}
+        with __import__("pytest").raises(ValueError):
+            await bridge._send(first)
+        fail[0] = False
+        assert (await bridge._send(first))["started"], "a send that failed is retried for real"
+        assert (await bridge._send(first))["duplicate"], "the same attempt again is dropped"
+        assert calls == ["hi", "hi"]
+        await bridge._send({"taskId": "t", "text": "hi"})  # no id: always sent
+        assert len(calls) == 3
+
+    asyncio.run(scenario())
+
+
 # -- approvals on the phone ------------------------------------------------------------
 
 

@@ -60,6 +60,8 @@ UPLOAD_TTL = 600.0
 PUSH_DELAY = 0.25
 JOB_LOG_CHARS = 40_000  # the tail of a background job's output the phone reads
 _TERMINAL = "**You · terminal**\n\n"
+SENT_KEPT = 64
+SENT_ID_MAX = 64
 _DIFF_POST = re.compile(r"^✏️ `[^`]+`")
 
 if TYPE_CHECKING:
@@ -124,6 +126,7 @@ class MobileBridge:
         self._approvals: dict[str, tuple[str, str]] = {}  # broker nonce -> (task id, prompt)
         self._images: OrderedDict[str, bytes] = OrderedDict()
         self._uploads: dict[str, dict] = {}
+        self._sent: OrderedDict[str, None] = OrderedDict()  # client ids of sends already taken
         self._menu: list[dict] = []
         self._push: asyncio.TimerHandle | None = None
         self._runner: web.AppRunner | None = None
@@ -231,10 +234,12 @@ class MobileBridge:
     # -- the message every turn replies through -----------------------------------------
 
     def _target(self, feed: Feed) -> RemoteMessage:
-        async def status(_text, final=False):
+        async def status(text, final=False):
             if final:
                 feed.end_turn()
-                self._notify("Nova finished", feed)
+                # ponytail: the summary's own marker (status.py); a stopped turn is your doing
+                if not text.startswith("⏹"):
+                    self._notify("Nova failed" if text.startswith("❌") else "Nova finished", feed)
 
         status_fn = connected_editor(self, status)
         status_fn.events = feed.event  # remote.status.feed hands it every UI event
@@ -552,6 +557,22 @@ class MobileBridge:
         return bytes(upload["data"])
 
     async def _send(self, args: dict) -> dict:
+        """A send, once per `clientId`: a phone that timed out and tries again is not sent twice."""
+        cid = args.get("clientId")
+        if not isinstance(cid, str) or not 0 < len(cid) <= SENT_ID_MAX:
+            return await self._send_once(args)
+        if cid in self._sent:
+            return {"taskId": args.get("taskId"), "started": False, "steered": False, "duplicate": True}
+        self._sent[cid] = None
+        while len(self._sent) > SENT_KEPT:
+            self._sent.popitem(last=False)
+        try:
+            return await self._send_once(args)
+        except BaseException:
+            self._sent.pop(cid, None)  # it did not go through: a retry is a real one
+            raise
+
+    async def _send_once(self, args: dict) -> dict:
         from novacode_cli.remote.images import decode_image
 
         feed = self._feed_of(args.get("taskId"))
