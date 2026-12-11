@@ -418,6 +418,36 @@ class _Manager:
         return True, relay.pairing_link() if relay else "http://192.168.1.2:47801/#token=" + token
 
 
+def test_the_pairing_link_is_printed_unbroken_for_the_dialog_to_read(tmp_path, monkeypatch) -> None:
+    """The /remote dialog finds the link in the printed text; a link folded across lines would
+    give it a fragment, and a QR code of that does not pair."""
+    from rich.console import Console
+
+    from novacode_cli.commands.mobile_remote import handle_mobile_remote
+    from novacode_cli.remote import config as remote_config
+
+    async def load():
+        return {}
+
+    async def save(update, merge=True):
+        return None
+
+    monkeypatch.setattr(remote_config, "async_load_remote_config", load)
+    monkeypatch.setattr(remote_config, "async_save_remote_config", save)
+    monkeypatch.delenv("NOVACONNECT_RELAY_URL", raising=False)
+
+    async def scenario():
+        console = Console(width=40, force_terminal=False)
+        manager = _Manager()
+        with console.capture() as captured:
+            assert await handle_mobile_remote("start mobile --local", object(), manager, console)
+        link = next(iter(manager._bridges.values()))["config"].token
+        lines = [line.strip() for line in captured.get().splitlines()]
+        assert any(line.startswith("http://192.168.1.2:47801/#token=") and link in line for line in lines)
+
+    asyncio.run(scenario())
+
+
 def test_remote_commands_pair_list_and_revoke_through_the_running_relay(
     tmp_path, monkeypatch
 ) -> None:

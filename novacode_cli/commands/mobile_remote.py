@@ -228,7 +228,9 @@ async def handle_mobile_remote(args: str, state, manager, console) -> bool:
         console.print("Or paste this pairing link into the app:", markup=False)
     else:
         console.print("Paste this pairing link into the NovaConnect app:", markup=False)
-    console.print("  " + detail, markup=False)
+    # soft_wrap: no folding at the console width, or the /remote dialog, which reads the link back
+    # out of this text to draw its QR code, gets a fragment that does not pair.
+    console.print("  " + detail, markup=False, soft_wrap=True)
     if relay is not None:
         console.print(
             "The code works once and expires in 5 minutes; you will be asked here before a phone is paired. "
