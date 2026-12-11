@@ -20788,8 +20788,15 @@ class NovaApp(App):
         if approvals is not None:
             approvals.cancel(NovaApp._remote_approval_label(pane))
 
-    def _remote_approval_origin(self, pane: SessionPane | None = None) -> RemoteMessage | None:
-        """Only remote-origin turns can request approval in their originating chat."""
+    def _remote_approval_origin(
+        self, pane: SessionPane | None = None, *, include_mirrors: bool = False
+    ) -> RemoteMessage | None:
+        """Only remote-origin turns can request approval in their originating chat.
+
+        With ``include_mirrors``, a turn typed in the terminal may also be answered from the
+        paired phone that is following it (the phone shows the session, so it can answer for
+        it); other chat bridges never gain that.
+        """
         pane = pane if pane is not None else getattr(self, "_active_pane", None)
         if pane is not None and getattr(pane, "kind", "root") == "child":
             turns = getattr(pane, "remote_turns", ())
@@ -20797,7 +20804,51 @@ class NovaApp(App):
         else:
             origin = getattr(self, "_remote_msg", None)
         platform = getattr(getattr(origin, "platform", None), "value", None)
-        return origin if platform in {"telegram", "discord"} else None
+        if platform in {"telegram", "discord", "mobile"}:
+            return origin
+        if not include_mirrors:
+            return None
+        streams = list(getattr(pane, "remote_mirrors", {}).values()) if pane is not None else []
+        if pane is None or getattr(pane, "kind", "root") != "child":
+            streams += list(getattr(self, "_local_remote_streams", ()))
+        for target, _status, _answer in streams:
+            if getattr(getattr(target, "platform", None), "value", None) == "mobile":
+                return target
+        return None
+
+    @staticmethod
+    def _is_mobile(origin: RemoteMessage | None) -> bool:
+        return getattr(getattr(origin, "platform", None), "value", None) == "mobile"
+
+    async def _tool_decision(
+        self, modal: Any, request: dict, origin: RemoteMessage, pane: SessionPane | None
+    ) -> tuple[dict | None, str | None]:
+        """The terminal and the phone share one tool decision; the first answer wins.
+
+        Returns ``(remote_result, None)`` when the phone answered, ``(None, choice)`` for the
+        terminal's choice. The loser is withdrawn, so a phone card never outlives the decision.
+        """
+
+        async def local_choice() -> str | None:
+            try:
+                return await self.push_screen_wait(modal)
+            finally:
+                if modal.is_mounted:
+                    with contextlib.suppress(Exception):
+                        await modal.dismiss("reject")
+
+        remote = asyncio.create_task(NovaApp._ask_remote_approval(self, "tool", request, origin, pane))
+        local = asyncio.create_task(local_choice())
+        try:
+            done, _ = await asyncio.wait({remote, local}, return_when=asyncio.FIRST_COMPLETED)
+            if remote in done:
+                return remote.result(), None
+            return None, local.result()
+        finally:
+            for task in (remote, local):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(remote, local, return_exceptions=True)
 
     async def _ask_remote_approval(
         self,
@@ -20827,7 +20878,7 @@ class NovaApp(App):
         payload: dict | None = None,
     ) -> str:
         """The terminal and originating chat share one single-use plan decision."""
-        origin = origin or NovaApp._remote_approval_origin(self, pane)
+        origin = origin or NovaApp._remote_approval_origin(self, pane, include_mirrors=True)
         modal = PlanApprovalModal(
             title, Markdown(content) if content else "Review the plan before proceeding."
         )
@@ -21009,7 +21060,7 @@ class NovaApp(App):
             else self.session_state
         )
         backend = pane.state.get("backend") if pane is not None else getattr(self, "backend", None)
-        origin = NovaApp._remote_approval_origin(self, pane)
+        origin = NovaApp._remote_approval_origin(self, pane, include_mirrors=True)
         if e.kind == "oracle":
             run = getattr(state, "oracle_run", None)
             if (
@@ -21037,7 +21088,7 @@ class NovaApp(App):
                     }
                 )
                 return
-            if origin is not None:
+            if origin is not None and not NovaApp._is_mobile(origin):
                 e.future.set_result(
                     await NovaApp._ask_remote_approval(self, "tool", req, origin, pane)
                 )
@@ -21046,14 +21097,19 @@ class NovaApp(App):
                 (ar["approval_review"] for ar in action_requests if ar.get("approval_review")),
                 None,
             )
-            choice = await self.push_screen_wait(
-                ApprovalModal(
-                    f"Tool action requires approval · {review}"
-                    if review
-                    else "Tool action requires approval",
-                    _approval_details(action_requests),
-                )
+            modal = ApprovalModal(
+                f"Tool action requires approval · {review}"
+                if review
+                else "Tool action requires approval",
+                _approval_details(action_requests),
             )
+            if origin is not None:  # the phone: it answers here or in the terminal, once
+                answered, choice = await NovaApp._tool_decision(self, modal, req, origin, pane)
+                if answered is not None:
+                    e.future.set_result(answered)
+                    return
+            else:
+                choice = await self.push_screen_wait(modal)
             if choice not in {"approve", "session", "always", "auto"}:
                 e.future.set_result(
                     {
