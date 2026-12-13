@@ -67,6 +67,7 @@ BLOCKED_TOOLS: frozenset[str] = frozenset(
         "CronDeleteTool",
         "NotebookEditTool",
         "computer_action",  # Desktop input can change files and submit external operations.
+        "computer_save_file",  # Writes into the host-side bot Library.
     }
 )
 

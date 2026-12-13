@@ -136,3 +136,13 @@ async def test_a_bot_may_start_its_own_computer(monkeypatch):
     from novacode_cli.security.policy import get_policy
 
     assert get_policy().evaluate("computer_start", {}).tier == "allow"
+
+
+def test_plan_mode_refuses_to_save_files_into_the_library(monkeypatch, tmp_path):
+    """Saving writes into the host-side Library, so a read-only plan must not do it."""
+    from novacode_cli.config.plan_mode import BLOCKED_TOOLS
+
+    monkeypatch.setenv("NOVA_BOT_LIBRARY", str(tmp_path))
+    names = {t.name for t in build_computer_tools("s")}
+    assert "computer_save_file" in names
+    assert "computer_save_file" in BLOCKED_TOOLS
