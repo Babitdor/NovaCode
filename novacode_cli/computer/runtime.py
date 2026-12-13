@@ -36,6 +36,34 @@ class ComputerError(RuntimeError):
     """A desktop operation could not complete safely."""
 
 
+STALE_DOWNLOAD_SECONDS = 300
+
+
+def _clear_stale_downloads() -> None:
+    """Remove what an interrupted image download left behind.
+
+    Cua 0.9 cannot resume one: it waits on the leftover `.partial` and its lock
+    forever. A live download rewrites its partial every few seconds, so files
+    untouched for minutes are dead.
+    """
+    images = Path(os.environ.get("CUA_HOME", str(Path.home() / ".cua"))) / "images"
+    cutoff = time.time() - STALE_DOWNLOAD_SECONDS
+    try:
+        partials = list((images / "blobs" / "sha256").glob("*.partial"))
+        if any(path.stat().st_mtime >= cutoff for path in partials):
+            return  # Another process is downloading right now.
+        for partial in partials:
+            partial.unlink(missing_ok=True)
+            partial.with_name(partial.name + ".lock").unlink(missing_ok=True)
+        for disk in (images / "disks").glob("*"):
+            lock = disk / ".lock"
+            if [p.name for p in disk.iterdir()] == [".lock"] and lock.stat().st_mtime < cutoff:
+                lock.unlink()
+                disk.rmdir()
+    except OSError:
+        logger.debug("Could not clear stale image downloads", exc_info=True)
+
+
 def _prepare_qemu_path() -> None:
     """Find a standard Windows install when this process inherited an old PATH."""
     if sys.platform != "win32":
@@ -55,6 +83,9 @@ class Computer:
     Construction has no side effects. Only an explicit start creates a guest.
     Preview reads and agent actions share the loop, and input is serialized.
     """
+
+    CPUS = 2
+    MEMORY_MB = 4096
 
     def __init__(self) -> None:
         """Allocate bookkeeping only; runtime resources remain lazy."""
@@ -136,8 +167,8 @@ class Computer:
             "paused": self._paused,
             "runtime": "qemu",
             "os": "linux",
-            "cpus": 2,
-            "memory_mb": 4096,
+            "cpus": self.CPUS,
+            "memory_mb": self.MEMORY_MB,
             "name": self._name,
             "stage": self._stage,
             "error": self._error,
@@ -232,8 +263,8 @@ class Computer:
                 runtime="qemu",
                 os="linux",
                 image="ghcr.io/trycua/linux:24.04",
-                cpus=2,
-                memory_mb=4096,
+                cpus=self.CPUS,
+                memory_mb=self.MEMORY_MB,
                 name=self._name,
                 token=secrets.token_urlsafe(32),
                 ready_timeout_ms=600_000,
@@ -241,6 +272,7 @@ class Computer:
                 keep_on_failure=sys.platform == "win32",
             )
             self._stage = "Downloading/caching the Linux image and booting QEMU"
+            await asyncio.to_thread(_clear_stale_downloads)
             from novacode_cli.computer.windows_console import background_guest
 
             async with background_guest(self._name):
@@ -515,9 +547,17 @@ def _retained_computer(owner: str) -> Computer:
     from novacode_cli.config.config import HOME_DIR
 
     key = f"retained:{owner}"
+    folder = HOME_DIR / "computers"
     with _registry_lock:
         if key not in _computers:
-            _computers[key] = PersistentComputer(HOME_DIR / "computers" / f"{owner}.json", owner)
+            # A host that sets NOVA_COMPUTER_SHARED seats its bots in one guest. A bot that
+            # already owns a VM of its own keeps it: deleting it is the user's call.
+            if os.environ.get("NOVA_COMPUTER_SHARED") and not (folder / f"{owner}.json").exists():
+                from novacode_cli.computer.shared import SeatComputer
+
+                _computers[key] = SeatComputer(folder / "shared.json", owner)
+            else:
+                _computers[key] = PersistentComputer(folder / f"{owner}.json", owner)
         return _computers[key]
 
 
