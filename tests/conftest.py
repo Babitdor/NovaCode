@@ -159,6 +159,14 @@ def _isolate_recovery_archives(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_background_tool_index(monkeypatch):
+    """The search index warms in a thread in production; tests build it where they search."""
+    from novacode_cli.agents.tool_search import ToolSearchMiddleware
+
+    monkeypatch.setattr(ToolSearchMiddleware, "_warm", lambda self, tools, model=None: None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_prompt_overrides(tmp_path, monkeypatch):
     """A user's active prompts must never alter offline fixture behavior."""
     from jinja2 import Environment, FileSystemLoader, select_autoescape

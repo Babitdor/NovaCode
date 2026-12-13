@@ -10,7 +10,6 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 
 from novacode_cli.agents.tool_search import ToolSearchMiddleware, _description, _name
-from novacode_cli.agents.tool_search_variants import BM25_TOOL, REGEX_TOOL
 
 if TYPE_CHECKING:
     from langchain.agents.middleware.types import ModelRequest
@@ -91,10 +90,6 @@ class SearchHarness(ToolSearchMiddleware):
         """Read a default search result."""
         return self.invoke({"query": query, "limit": limit, "offset": offset})
 
-    def regex(self, query: str, limit: int = 5, offset: int = 0) -> SearchText:
-        """Read a regex search result."""
-        return self.invoke({"query": query, "limit": limit, "offset": offset}, name=REGEX_TOOL)
-
-    def bm25(self, query: str, limit: int = 5, offset: int = 0) -> SearchText:
-        """Read a keyword search result."""
-        return self.invoke({"query": query, "limit": limit, "offset": offset}, name=BM25_TOOL)
+    def regex(self, pattern: str, limit: int = 5, offset: int = 0) -> SearchText:
+        """Read a regex search result: the same tool, asked with ``re:``."""
+        return self.text("re:" + pattern, limit, offset)

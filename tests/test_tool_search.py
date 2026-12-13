@@ -17,6 +17,8 @@ from novacode_cli.agents.tool_search import (
 from tests.tool_search_helpers import SearchHarness
 from tests.tool_search_helpers import history as search_history
 
+_REAL_WARM = ToolSearchMiddleware._warm  # the autouse fixture stubs the class attribute
+
 
 @tool
 def read_file(path: str) -> str:
@@ -458,3 +460,162 @@ async def test_frequent_tools_come_from_recent_history_not_all_time_counts() -> 
     mw = SearchHarness()
     await mw._read_frequent(SimpleNamespace(runtime=SimpleNamespace(store=Store())))
     assert mw._frequent == {"get_task_logs"}
+
+
+def test_search_index_warms_once_per_inventory_and_matches_the_search(monkeypatch):
+    """The background build lands in the cache the search reads from."""
+    import threading
+
+    from langchain_core.tools import StructuredTool
+
+    built = threading.Event()
+    seen = []
+    real = R.get_index
+
+    def spy(catalog):
+        seen.append([item["name"] for item in catalog])
+        built.set()
+        return real(catalog)
+
+    monkeypatch.setattr("novacode_cli.agents.tool_search.get_index", spy)
+    middleware = ToolSearchMiddleware()
+    tools = [
+        StructuredTool.from_function(lambda: "x", name=name, description=f"{name} things")
+        for name in ("alpha_tool", "beta_tool")
+    ]
+    _REAL_WARM(middleware, tools)
+    assert built.wait(10)
+    for thread in threading.enumerate():
+        if thread.name == "nova-tool-index":
+            thread.join(10)
+    _REAL_WARM(middleware, tools)  # the same inventory: nothing more to build
+    assert not [t for t in threading.enumerate() if t.name == "nova-tool-index"]
+    assert seen == [[item["name"] for item in middleware._catalog_for(tools)]]
+
+
+def test_name_check_and_fuzzy_prefilter_match_the_unoptimized_versions():
+    """The speed-ups skip work; they must never change an answer."""
+    import re
+    from difflib import get_close_matches
+
+    names = sorted(
+        {"web_search", "list_memories", "terminate_task", "mcp__github__create_issue", "ls", "x"}
+    )
+    for query in ("list my memories", "list_memory", "web search", "x", "terminate task now", "ls"):
+        folded = query.casefold()
+        plausible = [n for n in names if 2 * len(folded) <= 3 * len(n) <= 4.5 * len(folded)]
+        assert get_close_matches(folded, plausible, n=3, cutoff=0.8) == get_close_matches(
+            folded, names, n=3, cutoff=0.8
+        )
+        for name in names:
+            slow = bool(
+                re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", query, re.IGNORECASE)
+            )
+            assert R._named(query, name) == slow
+
+
+def test_parameter_text_is_computed_once_per_tool(monkeypatch):
+    from novacode_cli.agents import tool_search_variants as variants
+
+    calls = []
+    real = variants._parameter_text
+    monkeypatch.setattr(variants, "_parameter_text", lambda t: (calls.append(1), real(t))[1])
+
+    @tool
+    def sample(query: str) -> str:
+        """Find a sample."""
+        return query
+
+    assert variants.parameter_text(sample) == variants.parameter_text(sample)
+    assert len(calls) == 1
+
+
+class _Writer:
+    """A chat model that answers every synonym request with fixed JSON."""
+
+    def __init__(self, reply: str) -> None:
+        self.reply, self.calls = reply, 0
+
+    def with_config(self, **_kw):
+        return self
+
+    def invoke(self, _messages):
+        self.calls += 1
+        return AIMessage(self.reply)
+
+
+@pytest.fixture
+def synonym_cache():
+    import novacode_cli.agents.tool_synonyms as syn
+
+    return syn  # the autouse home fixture already points the cache file at a temp dir
+
+
+def test_synonyms_are_written_once_kept_on_disk_and_only_for_asked_tools(synonym_cache):
+    syn = synonym_cache
+    items = [{"name": "alpha", "description": "Does alpha."}, {"name": "beta", "description": "B."}]
+    writer = _Writer('Here: {"alpha": "first, one  of  them", "stranger": "nope"}')
+    assert syn.generate(writer, items) == 1
+    assert syn.synonyms_for("alpha", "Does alpha.") == "first, one of them"
+    assert syn.synonyms_for("stranger", "") == ""
+    assert [i["name"] for i in syn.missing(items)] == ["beta"]
+    syn._loaded_from = None  # a new process reads the file
+    assert syn.synonyms_for("alpha", "Does alpha.") == "first, one of them"
+    assert syn.synonyms_for("alpha", "Does something else now.") == ""  # edited tool: rewrite
+
+
+def test_a_model_that_cannot_answer_costs_two_calls_not_a_run(synonym_cache):
+    syn = synonym_cache
+    items = [{"name": f"t{i}", "description": "d"} for i in range(100)]
+    writer = _Writer("sorry, I cannot")
+    assert syn.generate(writer, items) == 0
+    assert writer.calls == 2
+    assert not syn.cache_file().exists()
+
+
+def test_synonyms_let_a_search_find_a_tool_that_never_says_the_word(synonym_cache):
+    syn = synonym_cache
+    kill = _mcp("terminate_task", "Stop a background command and its child processes.")
+    other = _mcp("list_artifacts", "List saved artifact pages.")
+    mw = SearchHarness()
+    mw._apply(_request([]).override(tools=[kill, other]))
+    assert "No registered tools match" in mw.text("zzkillzz the devserver")
+    writer = _Writer('{"terminate_task": "zzkillzz, devserver, halt a server"}')
+    syn.generate(writer, syn.missing(mw._catalog_for([kill, other])))
+    result = mw.text("zzkillzz the devserver")
+    assert result.splitlines()[1].startswith("- `terminate_task`")
+
+
+def test_write_synonyms_uses_the_model_once_then_stops_after_a_failure(synonym_cache, monkeypatch):
+    monkeypatch.setattr(
+        "novacode_cli.config.model_create.build_role_model", lambda _role: None
+    )
+    monkeypatch.setattr(
+        "novacode_cli.config.nova_config.live_tool_synonyms_enabled", lambda: True
+    )
+    tool_ = _mcp("terminate_task", "Stop a background command.")
+    mw = ToolSearchMiddleware()
+    writer = _Writer('{"terminate_task": "kill, halt"}')
+    mw._write_synonyms(writer, mw._catalog_for([tool_]), [tool_])
+    assert synonym_cache.synonyms_for("terminate_task", "Stop a background command.") == "kill, halt"
+    assert not mw._synonyms_failed
+    broken = _Writer("no json")
+    new = _mcp("other_tool", "Something else entirely.")
+    mw._write_synonyms(broken, mw._catalog_for([new]), [new])
+    assert mw._synonyms_failed
+
+
+def test_several_phrasings_in_one_call_rank_what_they_agree_on_first() -> None:
+    web = _mcp("web_search", "Search the web for current information.")
+    news = _mcp("news_feed", "Read the latest news headlines.")
+    wiki = _mcp("wiki_read", "Read a wiki page.")
+    mw = SearchHarness()
+    mw._apply(_request([]).override(tools=[web, news, wiki]))
+    one = mw.invoke({"query": "headlines"})
+    assert one.splitlines()[1].startswith("- `news_feed`")
+    many = mw.invoke({"query": "headlines", "queries": ["search the web", "news headlines"]})
+    names = [line.split("`")[1] for line in many.splitlines()[1:] if line.startswith("- `")]
+    assert names[0] == "news_feed"  # two of the three phrasings find it
+    assert "web_search" in names
+    too_many = mw.invoke({"query": "a", "queries": ["b", "c", "d", "e", "f"]})
+    assert "at most" in too_many

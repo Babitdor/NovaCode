@@ -27,7 +27,7 @@ from quickjs_rs import TimeoutError as QuickJSTimeoutError
 from novacode_cli.agents.code_runtime import open_repl
 from novacode_cli.agents.strict_tools import _validator
 from novacode_cli.agents.tool_offload import save_tool_result
-from novacode_cli.agents.tool_search_variants import SEARCH_VARIANTS
+from novacode_cli.agents.tool_search_variants import SEARCH_VARIANTS, signature
 from novacode_cli.config.nova_config import live_code_mode_enabled
 from novacode_cli.core.tool_results import MAX_INTERMEDIATE_CHARS, capture_file_read, data_text
 from novacode_cli.file_ops import WRITE_TOOLS, current_file_op_tracker
@@ -350,8 +350,11 @@ Use eval as your primary control surface for ordinary operations. Compose discov
 native calls, MCP calls, filtering and bounded Promise.all fan-out in JavaScript.
 Prefer one eval call per step. Use Promise.all only for independent operations.
 Start discovery with await tools.search({query:'focused capability', limit:5}); it
-searches callable native and MCP tools and returns exact invocation targets.
-Use tools.describe or mcp.describe only when you need arguments or return contracts.
+searches callable native and MCP tools and returns exact invocation targets, each with
+its arguments in args (* marks a required one): call with exactly those, never guess a
+field. An exact tool name finds only that tool, a server prefix is optional, and
+'re:<pattern>' matches by regex.
+Use tools.describe or mcp.describe only when you need an argument's details or return contracts.
 Keep tools.list/describe/call and mcp.list/describe/call for browsing and execution.
 tools.list accepts offset and limit, not query.
 JavaScript runs in QuickJS: Node.js Buffer, process and require are unavailable.
@@ -1160,24 +1163,34 @@ class CodeModeMiddleware(CodeInterpreterMiddleware):
                 "description": target.description,
                 "kind": route["namespace"] + ":" + route.get("server_name", ""),
                 "parameters": parameter_text(target),
+                "signature": signature(target),
+                # An MCP tool is called by its own name, without the server prefix.
+                "alias": route["tool_name"] if route["namespace"] == "mcp" else "",
                 "target": route,
             }
             for target, route in targets
             if id(target) in visible
         ]
         query = query.strip()
-        matches = ToolSearchMiddleware._search_matches(query, catalog) if query else []
-        return {
+        try:
+            matches = ToolSearchMiddleware._search_matches(query, catalog) if query else []
+        except (ValueError, re.error, TimeoutError) as exc:
+            return {"tools": [], "total": 0, "error": f"Tool search failed: {exc}"}
+        found: dict = {
             "tools": [
                 {
                     "name": hit["name"],
                     "description": hit["description"][:300],
+                    "args": hit["signature"],
                     "target": hit["target"],
                 }
                 for hit in matches[:limit]
             ],
             "total": len(matches),
         }
+        if not matches and query:
+            found["did_you_mean"] = ToolSearchMiddleware._near(query, catalog)
+        return found
 
     async def _task(
         self, request: ToolCallRequest, handler: Callable, payload: dict, updates: dict, step: dict

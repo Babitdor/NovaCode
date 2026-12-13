@@ -57,7 +57,10 @@ def _model() -> SharedModel | None:
 
 def _doc(item: Mapping[str, Any]) -> str:
     name = item["name"].replace("-", " ").replace("_", " ")
-    return f"{name}. {item.get('description', '')} {item.get('parameters', '')}".rstrip()
+    return (
+        f"{name}. {item.get('description', '')} {item.get('parameters', '')} "
+        f"{item.get('synonyms', '')}"
+    ).rstrip()
 
 
 def _tokenize(texts: list[str]) -> Any:  # noqa: ANN401 - bm25s tokenizer types vary.
@@ -75,6 +78,10 @@ def _terms(text: str) -> set[str]:
 
 
 def _named(query: str, name: str) -> bool:
+    # A plain substring test first: compiling one regex per name made every search
+    # cost O(inventory) compiles, past `re`'s cache of 512 once MCP servers are added.
+    if name.lower() not in query.lower():
+        return False
     return bool(re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", query, re.IGNORECASE))
 
 

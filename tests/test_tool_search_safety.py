@@ -16,7 +16,6 @@ from novacode_cli.agents.tool_search import (
     ToolSearchMiddleware,
     loaded_capabilities,
 )
-from novacode_cli.agents.tool_search_variants import BM25_TOOL, REGEX_TOOL
 from novacode_cli.skills import retrieval
 from tests.test_tool_search import _mcp, _request, task
 from tests.test_tool_search_variants import database_records
@@ -105,14 +104,13 @@ def test_zero_semantic_similarity_produces_no_loaded_results(monkeypatch: pytest
     assert ("tool", "browser_click") not in loaded_capabilities(messages)
 
 
-@pytest.mark.parametrize("name", ["search_tools", REGEX_TOOL, BM25_TOOL])
-def test_every_mode_searches_parameter_descriptions(name: str):
-    messages = call(ToolSearchMiddleware(), [database_records], "Solstice", name)
+@pytest.mark.parametrize("query", ["Solstice", "re:Solstice"])
+def test_every_mode_searches_parameter_descriptions(query: str):
+    messages = call(ToolSearchMiddleware(), [database_records], query)
     assert ("tool", "database_records") in loaded_capabilities(messages)
 
 
-@pytest.mark.parametrize("name", ["search_tools", BM25_TOOL])
-def test_identifier_parameters_are_searchable_as_natural_words(name: str):
+def test_identifier_parameters_are_searchable_as_natural_words():
     from langchain_core.tools import tool
 
     @tool
@@ -120,7 +118,7 @@ def test_identifier_parameters_are_searchable_as_natural_words(name: str):
         """Perform a fixture operation."""
         return evergreen_record
 
-    messages = call(ToolSearchMiddleware(), [opaque_operation], "evergreen record", name)
+    messages = call(ToolSearchMiddleware(), [opaque_operation], "evergreen record")
     assert ("tool", "opaque_operation") in loaded_capabilities(messages)
 
 
@@ -257,14 +255,15 @@ def test_subagent_result_does_not_activate_a_same_named_tool():
     tool = _mcp("reviewer", "Review source code.")
     middleware = ToolSearchMiddleware(deferred_subagents={"reviewer": "Review as a subagent."})
     before = middleware._apply(_request([]).override(tools=[tool, task])).tools
-    messages = call(middleware, [tool, task], "as a subagent", REGEX_TOOL)
+    messages = call(middleware, [tool, task], "re:as a subagent")
     assert ("subagent", "reviewer") in loaded_capabilities(messages)
     assert ("tool", "reviewer") not in loaded_capabilities(messages)
     bound = middleware._apply(_request(messages).override(tools=[tool, task])).tools
     assert tool not in bound
-    assert next(t for t in bound if t.name == "task").description == next(
-        t for t in before if t.name == "task"
-    ).description
+    assert (
+        next(t for t in bound if t.name == "task").description
+        == next(t for t in before if t.name == "task").description
+    )
     assert "Review as a subagent." in messages[-1].content
 
 

@@ -101,6 +101,11 @@ def live_code_mode_enabled() -> bool:
     return _live_flag("code_mode_enabled", default=True)
 
 
+def live_tool_synonyms_enabled() -> bool:
+    """Whether a model may write search synonyms for tools (``tool_synonyms_enabled``)."""
+    return _live_flag("tool_synonyms_enabled", default=True)
+
+
 def live_freehand_enabled() -> bool:
     """Read the live Freehand preference (off by default)."""
     return _live_flag("freehand_enabled", default=False)

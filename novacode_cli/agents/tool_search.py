@@ -7,8 +7,8 @@ Tool schemas and specialist rosters load on demand, independently of provider:
   already **loaded** in this thread are bound.
 * Every subagent except the always-listed general-purpose one drops out of the
   ``task`` description the same way.
-* ``search_tools`` finds the rest (hybrid search, shared with skills) and loads
-  them: a tool is loaded once a ``search_tools`` result names it or the model
+* ``search_tools`` finds the rest (one tool: names, wildcards, ``re:`` regex and
+  plain-language hybrid search shared with skills) and loads them: a tool is loaded once a ``search_tools`` result names it or the model
   has called it. Successful structured results are matched to their calls and
   retained in checkpoints. Compaction drops visibility when that evidence leaves
   context; rediscovery restores it. Search uses the owning execution's inventory.
@@ -21,17 +21,17 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from difflib import get_close_matches
 from fnmatch import fnmatchcase
-from functools import partial, update_wrapper
 from typing import TYPE_CHECKING, Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import ToolRuntime  # noqa: TC002 - Pydantic resolves runtime annotations.
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langchain_core.tools import StructuredTool
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field, StrictStr
 
 from novacode_cli.agents.provider_caching import (
     breakpoint_count,
@@ -41,14 +41,14 @@ from novacode_cli.agents.provider_caching import (
 )
 from novacode_cli.agents.serena_mode import serena_mode_enabled
 from novacode_cli.agents.tool_search_variants import (
-    BM25_TOOL,
     REGEX_TOOL,
     SEARCH_VARIANTS,
-    BM25Search,
     SearchInput,
     parameter_text,
     regex_matches,
+    signature,
 )
+from novacode_cli.agents.tool_synonyms import generate, missing, synonyms_for
 from novacode_cli.config.browser_mode import (
     browser_mode_enabled,
     browser_tool_allowed,
@@ -104,8 +104,6 @@ CORE_TOOLS = frozenset(
         "skills_search",
         "skills_load",
         "search_tools",
-        REGEX_TOOL,
-        BM25_TOOL,
         "memory_search",
         # The prompt delegates background work proactively and collects it with
         # one short wait, so starting, checking and waiting stay bound.
@@ -145,6 +143,8 @@ LOADED_MARKER = "Loaded tools:"
 #: and create_artifact, whose natural next step is update_artifact.
 LOADING_TOOLS = frozenset({"search_tools", "tool_search", "create_artifact"}) | SEARCH_VARIANTS
 MAX_SEARCH_LIMIT = 50
+MAX_QUERIES = 5
+MAX_SIGNATURE_HITS = 8
 MAX_ANTHROPIC_BREAKPOINTS = 4
 MAX_INVENTORY_CHARS = 2_000
 MAX_INVENTORY_GROUPS = 10
@@ -156,6 +156,8 @@ class RuntimeSearchInput(SearchInput):
     """Runtime inventory is injected by the graph, never supplied by the model."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+    query: StrictStr = ""
+    queries: list[StrictStr] = Field(default_factory=list)
     runtime: ToolRuntime
 
 
@@ -169,6 +171,15 @@ def _description(tool: Any) -> str:
     if isinstance(tool, dict):
         return tool.get("description") or tool.get("function", {}).get("description", "")
     return getattr(tool, "description", "") or ""
+
+
+def _alias(tool: Any) -> str:
+    """An MCP tool's own name: models say ``COMPOSIO_SEARCH_TOOLS``, the registry says
+    ``nova-desktop_COMPOSIO_SEARCH_TOOLS``."""
+    metadata = tool.get("metadata") if isinstance(tool, dict) else getattr(tool, "metadata", None)
+    server = (metadata or {}).get("nova_mcp_server")
+    name = _name(tool)
+    return name[len(server) + 1 :] if server and name.startswith(f"{server}_") else ""
 
 
 def _with_description(tool: BaseTool | dict, description: str) -> BaseTool | dict:
@@ -315,38 +326,24 @@ class ToolSearchMiddleware(AgentMiddleware):
         self._async_subagents = async_subagents or set()
         self._skills = skills
         self._frequent: set[str] | None = None  # read once, then frozen
-        self._bm25 = BM25Search()
+        self._warmed: tuple[str, ...] | None = None
+        self._synonyms_failed = False
         self._portable_routes: set[tuple[str, str]] = set()
         self.tools = [
             StructuredTool.from_function(
-                func=update_wrapper(partial(self._search, mode=mode), self._search),
-                coroutine=update_wrapper(partial(self._asearch, mode=mode), self._asearch),
-                name=name,
+                func=self._search,
+                coroutine=self._asearch,
+                name="search_tools",
                 args_schema=RuntimeSearchInput,
                 response_format="content_and_artifact",
-                description=description,
-            )
-            for name, mode, description in (
-                (
-                    "search_tools",
-                    "hybrid",
-                    "Find tools/subagents by capability, exact/partial names or wildcards. "
-                    "Searches names, descriptions and parameters. query='*' browses; limit and "
-                    "offset page results. Found schemas load next step; approvals still apply.",
-                ),
-                (
-                    REGEX_TOOL,
-                    "regex",
-                    "Find tools/subagents using case-insensitive Python regex over names, "
-                    "descriptions and parameters. Maximum pattern length: 200 characters. "
-                    "Use query, limit and offset to page results.",
-                ),
-                (
-                    BM25_TOOL,
-                    "bm25",
-                    "Find tools/subagents using BM25 keywords over names, descriptions and "
-                    "parameters without embeddings. Maximum query length: 500 characters. "
-                    "Use query, limit and offset to page results.",
+                description=(
+                    "Find tools/subagents by capability, exact or partial name (a server's "
+                    "prefix is optional), wildcard (`github_*`) or regex (`re:^git_.*`). "
+                    "Searches names, descriptions and parameters. query='*' browses; limit "
+                    "and offset page results. Each hit lists its arguments (* = required). "
+                    "If unsure of the wording, send other phrasings in `queries` "
+                    "(synonyms, verbs): one call searches all of them. "
+                    "Found schemas load next step; approvals still apply."
                 ),
             )
         ]
@@ -382,13 +379,64 @@ class ToolSearchMiddleware(AgentMiddleware):
                 "description": _description(tool),
                 "kind": "tool",
                 "parameters": parameter_text(tool),
+                "signature": signature(tool),
+                "alias": _alias(tool),
+                "synonyms": synonyms_for(_name(tool), _description(tool)),
             }
             for tool in sorted(visible, key=_name)
         ] + [
-            {"name": name, "description": description, "kind": "subagent"}
+            {
+                "name": name,
+                "description": description,
+                "kind": "subagent",
+                "synonyms": synonyms_for(name, description),
+            }
             for name, description in sorted(self._deferred_subagents.items())
             if not browsing
         ]
+
+    def _warm(self, tools: Sequence[Any], model: Any = None) -> None:  # noqa: ANN401
+        """Build the search index in the background, once per inventory.
+
+        The first search otherwise pays for it: ~1 s with a few hundred MCP tools.
+        The index is cached by content, so a differing catalog at search time just
+        misses the cache and builds as before. With a *model*, tools that have no
+        saved synonyms get them written now, so later searches find them by the
+        words people use; the index is then rebuilt with them.
+        """
+        names = tuple(sorted(_name(tool) for tool in tools))
+        if names == self._warmed:
+            return
+        self._warmed = names
+
+        def build() -> None:
+            try:
+                catalog = self._catalog_for(list(tools))
+                get_index(catalog)
+                if model is not None and not self._synonyms_failed:
+                    self._write_synonyms(model, catalog, tools)
+            except Exception:  # noqa: BLE001 - warming is an optimization only
+                logger.debug("Tool index warm-up failed", exc_info=True)
+
+        threading.Thread(target=build, name="nova-tool-index", daemon=True).start()
+
+    def _write_synonyms(self, model: Any, catalog: list[dict], tools: Sequence[Any]) -> None:  # noqa: ANN401
+        """Have a model write synonyms for tools that lack them, then reindex."""
+        from novacode_cli.config.nova_config import live_tool_synonyms_enabled
+
+        todo = missing(catalog)
+        if not todo or not live_tool_synonyms_enabled():
+            return
+        try:  # the configured subagent model is the cheaper choice, when there is one
+            from novacode_cli.config.model_create import build_role_model
+
+            writer = build_role_model("subagent") or model
+        except Exception:  # noqa: BLE001
+            writer = model
+        if generate(writer, todo):
+            get_index(self._catalog_for(list(tools)))
+        else:
+            self._synonyms_failed = True  # do not spend a model call per inventory change
 
     def _search(
         self,
@@ -396,8 +444,7 @@ class ToolSearchMiddleware(AgentMiddleware):
         runtime: ToolRuntime,
         limit: int = 5,
         offset: int = 0,
-        *,
-        mode: str = "hybrid",
+        queries: list[str] | None = None,
     ) -> tuple[str, dict]:
         """Use the owning run's inventory, including its activated skill aliases."""
         tools = {_name(tool): tool for tool in runtime.tools}
@@ -410,7 +457,7 @@ class ToolSearchMiddleware(AgentMiddleware):
             limit,
             offset,
             catalog=self._catalog_for(list(tools.values())),
-            _mode=mode,
+            queries=queries,
         )
 
     async def _asearch(
@@ -419,8 +466,7 @@ class ToolSearchMiddleware(AgentMiddleware):
         runtime: ToolRuntime,
         limit: int = 5,
         offset: int = 0,
-        *,
-        mode: str = "hybrid",
+        queries: list[str] | None = None,
     ) -> tuple[str, dict]:
         """Resolve async skill aliases in the same invocation context."""
         tools = {_name(tool): tool for tool in runtime.tools}
@@ -435,15 +481,32 @@ class ToolSearchMiddleware(AgentMiddleware):
             limit,
             offset,
             catalog=self._catalog_for(list(tools.values())),
-            _mode=mode,
+            queries=queries,
         )
+
+    #: ``re:<pattern>`` (or ``regex:``) matches names, descriptions and parameters by regex.
+    _REGEX_QUERY = re.compile(r"\s*re(?:gex)?:\s*(.+)", re.IGNORECASE | re.DOTALL)
+
+    @staticmethod
+    def _labels(item: dict) -> set[str]:
+        """The names an entry answers to: its registered name and an MCP tool's own name."""
+        return {n.casefold() for n in (item["name"], item.get("alias") or "") if n}
 
     @staticmethod
     def _search_matches(query: str, catalog: list[dict]) -> list[dict]:
-        """Rank the full catalog, retaining exact names ahead of semantic hits."""
+        """Rank the full catalog: exact names, then partial and fuzzy names, then meaning.
+
+        An identifier (``COMPOSIO_MULTI_EXECUTE_TOOL``, ``github.create_issue``) names a
+        tool, so it matches by name only: its words would otherwise pull in unrelated
+        tools whose descriptions happen to say "search" or "tool".
+        """
+        regex = ToolSearchMiddleware._REGEX_QUERY.fullmatch(query)
+        if regex:
+            return regex_matches(catalog, regex.group(1).strip())
+        labels = ToolSearchMiddleware._labels
         tokens = re.findall(r"[\w.:-]+", query.casefold())
-        names = {item["name"].casefold() for item in catalog}
-        exact = [item for item in catalog if item["name"].casefold() in tokens]
+        names = {n for item in catalog for n in labels(item)}
+        exact = [item for item in catalog if labels(item) & set(tokens)]
         patterns = [
             word.strip("`\"'") for word in re.split(r"[,\s]+", query.casefold()) if "*" in word
         ]
@@ -452,7 +515,7 @@ class ToolSearchMiddleware(AgentMiddleware):
                 item
                 for item in catalog
                 if item in exact
-                or any(fnmatchcase(item["name"].casefold(), pattern) for pattern in patterns)
+                or any(fnmatchcase(n, pattern) for n in labels(item) for pattern in patterns)
             ]
         if tokens and set(tokens) <= names:
             return exact
@@ -461,10 +524,16 @@ class ToolSearchMiddleware(AgentMiddleware):
             item
             for item in catalog
             if normalized
-            and normalized in re.sub(r"[^\w]+|_", " ", item["name"].casefold()).strip()
+            and any(normalized in re.sub(r"[^\w]+|_", " ", n).strip() for n in labels(item))
         ]
-        fuzzy_names = get_close_matches(query.casefold(), sorted(names), n=3, cutoff=0.8)
-        fuzzy = [item for item in catalog if item["name"].casefold() in fuzzy_names]
+        # A ratio of 0.8 needs lengths within 2/3 of each other; difflib would reject the
+        # rest one by one (~10 ms per 600 names), so only the plausible names go to it.
+        folded = query.casefold()
+        plausible = sorted(n for n in names if 2 * len(folded) <= 3 * len(n) <= 4.5 * len(folded))
+        fuzzy_names = set(get_close_matches(folded, plausible, n=3, cutoff=0.8))
+        fuzzy = [item for item in catalog if labels(item) & fuzzy_names]
+        if len(query.split()) == 1 and re.search(r"[_.:/]", query):
+            return list({(i["kind"], i["name"]): i for i in [*exact, *partial, *fuzzy]}.values())
         try:
             ranked = [
                 item
@@ -495,6 +564,31 @@ class ToolSearchMiddleware(AgentMiddleware):
             hits.setdefault((item["kind"], item["name"]), item)
         return list(hits.values())
 
+    @staticmethod
+    def _fuse(lists: list[list[dict]]) -> list[dict]:
+        """One ranking from several: a hit several phrasings find comes first.
+
+        Reciprocal rank fusion, as the index uses for words and meaning. One list
+        is returned as it is, so a single query behaves exactly as before.
+        """
+        if len(lists) == 1:
+            return lists[0]
+        score: dict[tuple[str, str], float] = {}
+        first: dict[tuple[str, str], dict] = {}
+        for matches in lists:
+            for rank, item in enumerate(matches):
+                key = (item["kind"], item["name"])
+                first.setdefault(key, item)
+                score[key] = score.get(key, 0.0) + 1 / (60 + rank)
+        return [first[key] for key in sorted(score, key=lambda k: -score[k])]
+
+    @staticmethod
+    def _near(query: str, catalog: list[dict]) -> list[str]:
+        """Real names closest to a query that found nothing, for a "did you mean"."""
+        by_label = {n: item["name"] for item in catalog for n in ToolSearchMiddleware._labels(item)}
+        close = get_close_matches(query.casefold().strip(), sorted(by_label), n=3, cutoff=0.5)
+        return list(dict.fromkeys(by_label[n] for n in close))
+
     def _tool_search(
         self,
         query: str,
@@ -502,12 +596,14 @@ class ToolSearchMiddleware(AgentMiddleware):
         offset: int = 0,
         *,
         catalog: list[dict],
-        _mode: str = "hybrid",
+        queries: list[str] | None = None,
     ) -> tuple[str, dict]:
         """Find and load available tools and subagents.
 
         Args:
-            query: A capability, exact or partial names, or a wildcard; '*' lists everything.
+            query: A capability, exact or partial names, a wildcard, or ``re:<regex>``;
+                '*' lists everything.
+            queries: More phrasings of the same need; hits found by several rank first.
             limit: Results per page (1-50).
             offset: Number of matches to skip to reach another page.
             catalog: Metadata from the owning invocation's current tool inventory.
@@ -515,7 +611,10 @@ class ToolSearchMiddleware(AgentMiddleware):
         if not 1 <= limit <= MAX_SEARCH_LIMIT or offset < 0:
             message = "limit must be between 1 and 50, and offset must be nonnegative."
             raise ValueError(message)
-        query = query if _mode == "regex" else query.strip()
+        asked = list(dict.fromkeys(q.strip() for q in [query, *(queries or [])] if q.strip()))
+        if len(asked) > MAX_QUERIES:
+            return f"Send at most {MAX_QUERIES} queries at once.", {}
+        query = " | ".join(asked)
         if not query:
             return (
                 "Enter a capability or tool name, or use query='*' to browse all available tools."
@@ -523,18 +622,15 @@ class ToolSearchMiddleware(AgentMiddleware):
         if not catalog:
             return "No tools are currently registered for discovery.", {}
         try:
-            if _mode == "regex":
-                matches = regex_matches(catalog, query)
-            elif _mode == "bm25":
-                matches = self._bm25.search(catalog, query)
-            else:
-                matches = self._search_matches(query, catalog)
+            matches = self._fuse([self._search_matches(q, catalog) for q in asked])
         except (ValueError, re.error, TimeoutError) as exc:
             return f"Tool search failed: {exc}", {}
         if not matches:
+            near = self._near(query, catalog)
+            closest = f" Closest names: {', '.join(f'`{n}`' for n in near)}." if near else ""
             return (
-                f"No registered tools match {query!r}. "
-                "Try a shorter name, a server prefix, or query='*' to browse."
+                f"No registered tools match {query!r}.{closest} "
+                "Describe what you need in words, or use query='*' to browse."
             ), {}
         hits = matches[offset : offset + limit]
         if not hits:
@@ -543,7 +639,12 @@ class ToolSearchMiddleware(AgentMiddleware):
             ), {}
         tools = [h for h in hits if h["kind"] == "tool"]
         agents = [h for h in hits if h["kind"] == "subagent"]
-        lines = [f"- `{h['name']}`: {first_sentence(h['description'], 200)}" for h in tools]
+        lines = []
+        for h in tools:
+            lines.append(f"- `{h['name']}`: {first_sentence(h['description'], 200)}")
+            # Arguments let a hit be called without a describe; a long browse would bloat.
+            if h.get("signature") and len(hits) <= MAX_SIGNATURE_HITS:
+                lines.append(f"  args: {h['signature']}")
         for agent in agents:
             name = agent["name"]
             dispatch = "start_async_task" if name in self._async_subagents else "task"
@@ -675,6 +776,7 @@ class ToolSearchMiddleware(AgentMiddleware):
 
             # Provider search must never reintroduce the host-only inventory.
             return request.override(tools=code_mode_surface(request.tools))
+        self._warm(request.tools, request.model)
         capabilities = loaded_capabilities(request.messages)
         loaded = {name for kind, name in capabilities if kind == "tool"}
         # Skill snapshots activate their optional schemas without a second search.
@@ -742,7 +844,7 @@ class ToolSearchMiddleware(AgentMiddleware):
             'Call search_tools("<capability>") or use exact names. query="*" browses; '
             f'wildcards such as "{"*snapshot*" if browsing else "playwright_*"}", '
             "limit and offset inspect further results. "
-            f"{REGEX_TOOL} supports regex; {BM25_TOOL} supports keyword search. "
+            'A "re:<pattern>" query matches by regex. '
             "Search loads schemas, not permission. Normal approvals and execution policy "
             "still apply. Never guess arguments: load the schema first. "
             "After compaction, search again for schemas no longer available."
