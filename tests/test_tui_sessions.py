@@ -1433,3 +1433,43 @@ if __name__ == "__main__":
     import sys
 
     sys.exit(pytest.main([__file__, "-v", "--assert=plain"]))
+
+
+async def test_saved_sessions_screen_deletes_ticked_sessions_at_once(tmp_path):
+    from langchain_core.messages import HumanMessage
+    from textual.widgets import Button, SelectionList
+
+    from novacode_cli.session.session_persistence import SessionManager
+    from novacode_cli.tui.screens import ConfirmModal, SessionsScreen
+
+    app = _app()
+    async with app.run_test(size=(120, 40)) as pilot:
+        sm = SessionManager(tmp_path / "sessions")
+        for n in ("a", "b", "c"):
+            sm.save_session(
+                session_id=f"bulk-{n}",
+                thread_id=f"t-{n}",
+                messages=[HumanMessage(content="hi")],
+                assistant_id="nova-agent",
+                current_task="bulk",
+            )
+        screen = SessionsScreen(sm, None)
+        app.push_screen(screen)
+        for _ in range(30):
+            await pilot.pause()
+        sl = screen.query_one("#sessions", SelectionList)
+        assert sl.option_count == 3
+        sl.select("bulk-a")
+        sl.select("bulk-c")
+        screen.query_one("#delete", Button).press()
+        for _ in range(30):
+            await pilot.pause()
+            if isinstance(app.screen, ConfirmModal):
+                break
+        assert isinstance(app.screen, ConfirmModal)
+        await pilot.press("y")
+        for _ in range(200):  # deletion runs in a thread (it may call Docker)
+            await pilot.pause(0.05)
+            if screen.query_one("#sessions", SelectionList).option_count == 1:
+                break
+        assert [m.session_id for m in sm.list_sessions(limit=20)] == ["bulk-b"]

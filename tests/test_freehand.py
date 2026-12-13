@@ -108,6 +108,62 @@ async def test_malformed_edit_is_reverted_with_feedback(tmp_path, monkeypatch):
     assert "has no matching call" in sent[-1].content
 
 
+async def test_edit_the_api_rejects_is_restored(tmp_path, monkeypatch):
+    class _Refuses(AgentMiddleware):
+        """Stands in for an API that refuses one kind of edited context."""
+
+        async def awrap_model_call(self, request, handler):
+            if any("POISON" in str(m.content) for m in request.messages):
+                err = RuntimeError("invalid image data")
+                err.status_code = 400
+                raise err
+            return await handler(request)
+
+    script = [_call("poison", "c1"), AIMessage(content="done")]
+    agent, recorder, _seen, transcript = _run(tmp_path, monkeypatch, script)
+    agent = create_agent(
+        _Model(messages=iter(script)),
+        tools=[agent_tool(transcript)],
+        middleware=[FreehandMiddleware(str(tmp_path)), _Refuses(), recorder],
+    )
+
+    state = await agent.ainvoke(
+        {"messages": [HumanMessage("go")]}, {"configurable": {"thread_id": "t1"}}
+    )
+
+    sent = recorder.requests[-1].messages
+    assert "POISON" not in str([m.content for m in sent])
+    assert "API rejected your edited transcript.json" in sent[-1].content
+    assert state["messages"][-1].content == "done"
+    assert "POISON" not in str([m.content for m in state["messages"]])
+    assert "POISON" not in transcript.read_text(encoding="utf-8")
+
+
+def agent_tool(transcript):
+    @tool("bash")
+    def bash(command: str, timeout_s: int | None = None) -> str:
+        """Run a command."""
+        if command == "poison":
+            entries = json.loads(transcript.read_text(encoding="utf-8"))
+            entries[0]["content"] = "POISON"
+            transcript.write_text(json.dumps(entries), encoding="utf-8")
+        return "ok"
+
+    return bash
+
+
+def test_meter_shows_the_window_and_hides_an_unknown_cost():
+    from novacode_cli.agents.freehand import _Meter
+
+    meter = _Meter(turn=2, context=12345, tokens_in=20000, cached=500, tokens_out=300, cost=None)
+    line = meter.line(200000)
+    assert "context 12,345 / 200,000 tokens" in line
+    assert "$" not in line
+    assert "context 12,345 tokens" in meter.line(0)
+    meter.cost = 1.5
+    assert "out 300 | $1.50 |" in meter.line(0)
+
+
 async def test_off_leaves_the_request_alone(tmp_path, monkeypatch):
     agent, recorder, seen, transcript = _run(
         tmp_path, monkeypatch, [_call("big", "c1"), AIMessage(content="done")], enabled=False
@@ -184,14 +240,61 @@ def test_trim_is_a_last_resort_that_keeps_the_task_and_pairs(tmp_path):
     for i in range(10):
         messages += [_call("cat big", f"c{i}"), ToolMessage(big, tool_call_id=f"c{i}")]
     assert _trim(messages, 1_000_000, tmp_path) is None  # fits: the model's job
-    trimmed = _trim(messages, 20_000, tmp_path)
+    trimmed = _trim(messages, 20_000, tmp_path, lambda removed: f"SUMMARY of {len(removed)}")
     assert trimmed is not None
     assert trimmed[0].id == "h0"
-    assert "removed" in trimmed[1].content
+    assert "SUMMARY of " in trimmed[1].content
+    assert "saved in full" in trimmed[1].content
     assert len(trimmed) < len(messages)
     _check_tool_pairs(trimmed)
     saved = json.loads(next(tmp_path.glob("trimmed-*.json")).read_text(encoding="utf-8"))
     assert len(saved) == len(messages) - len(trimmed) + 1
+
+
+def test_trim_falls_back_to_a_record_of_what_ran_when_summarizing_fails(tmp_path):
+    from novacode_cli.agents.freehand import _trim
+
+    messages = [HumanMessage("the task", id="h0")]
+    for i in range(10):
+        messages += [_call(f"cat big{i}", f"c{i}"), ToolMessage("x " * 4_000, tool_call_id=f"c{i}")]
+
+    def broken(_removed):
+        raise TimeoutError
+
+    for summarize in (broken, None):
+        trimmed = _trim(messages, 20_000, tmp_path, summarize)
+        assert trimmed is not None
+        assert "mechanical record" in trimmed[1].content
+        assert "cat big" in trimmed[1].content
+
+
+async def test_model_summarizes_what_the_window_edge_cuts(tmp_path, monkeypatch):
+    """The async path summarizes on the running loop, with the model last used."""
+    seen = []
+
+    async def fake(_model, messages, **kwargs):
+        seen.append(len(messages))
+        return "SUMMARY"
+
+    monkeypatch.setattr("novacode_cli.compaction.summarize_conversation", fake)
+    monkeypatch.setattr("novacode_cli.config.nova_config.live_freehand_enabled", lambda: True)
+    monkeypatch.setattr(
+        "novacode_cli.agents.freehand.transcript_path", lambda _t: tmp_path / "transcript.json"
+    )
+    middleware = FreehandMiddleware(str(tmp_path), context_window=20_000)
+
+    class _M:
+        def with_config(self, **_kw):
+            return self
+
+    middleware._models["default"] = _M()
+    messages = [HumanMessage("the task", id="h0")]
+    for i in range(10):
+        messages += [_call("cat", f"c{i}"), ToolMessage("x " * 4_000, tool_call_id=f"c{i}")]
+    update = await middleware.abefore_model({"messages": messages}, None)
+
+    assert seen
+    assert "SUMMARY" in update["messages"][2].content
 
 
 async def test_harness_nudges_are_not_sent(tmp_path, monkeypatch):

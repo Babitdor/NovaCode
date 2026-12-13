@@ -22,12 +22,13 @@ import re
 import sys
 import tempfile
 import time
+import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from langchain.agents.middleware.types import AgentMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, ExtendedModelResponse
 from langchain_core.messages import (
     AIMessage,
     AnyMessage,
@@ -39,9 +40,10 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import convert_to_messages, convert_to_openai_messages
 from langgraph.config import get_config
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
+from langgraph.types import Command
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
 
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
 
@@ -94,6 +96,11 @@ BASH_SCHEMA = {
 }
 
 
+#: Provider exception names that mean "this request is invalid", for SDKs whose
+#: errors carry no HTTP status.
+_INVALID_REQUEST = frozenset({"BadRequestError", "InvalidRequestError", "InvalidArgument"})
+
+
 def freehand_active() -> bool:
     """Freehand is on and this call is not a read-only planning turn."""
     from novacode_cli.config.nova_config import live_freehand_enabled
@@ -143,12 +150,14 @@ class _Meter:
     tokens_out: int = 0
     cost: float | None = 0.0
 
-    def line(self) -> str:
-        cost = "n/a" if self.cost is None else f"{self.cost:.2f}"
+    def line(self, window: int = 0) -> str:
+        """The meter; the window and the cost appear only when they are known."""
+        cost = "" if self.cost is None else f" | ${self.cost:.2f}"
+        size = f"{self.context:,} / {window:,}" if window > 0 else f"{self.context:,}"
         minutes = (time.monotonic() - self.started) / 60
         return (
-            f"[harness] turn {self.turn} | context {self.context} tokens | total in "
-            f"{self.tokens_in} (cached {self.cached}) out {self.tokens_out} | ${cost} | "
+            f"[harness] turn {self.turn} | context {size} tokens | total in "
+            f"{self.tokens_in:,} (cached {self.cached:,}) out {self.tokens_out:,}{cost} | "
             f"{minutes:.1f} min elapsed"
         )
 
@@ -222,9 +231,18 @@ class FreehandMiddleware(AgentMiddleware):
         self._window = context_window
         self._snapshots: dict[str, _Snapshot] = {}
         self._meters: dict[str, _Meter] = defaultdict(_Meter)
+        #: Per thread: the conversation as it was before the model's last edit was
+        #: adopted, until a model call has accepted that edit.
+        self._prior: dict[str, list[AnyMessage]] = {}
+        #: Per thread: the chat model last used, to summarize with at the window's edge.
+        self._models: dict[str, Any] = {}
 
     # ── memory as a file ───────────────────────────────────────────────────
-    def _sync(self, messages: list[AnyMessage]) -> dict[str, Any] | None:
+    def _sync(
+        self,
+        messages: list[AnyMessage],
+        summarize: Callable[[list[AnyMessage]], str] | None = None,
+    ) -> dict[str, Any] | None:
         """Adopt the model's edits to transcript.json, then rewrite it."""
         thread = _thread_id()
         path = transcript_path(thread)
@@ -240,9 +258,10 @@ class FreehandMiddleware(AgentMiddleware):
             except (ValueError, TypeError, KeyError, NotImplementedError) as exc:
                 update = _reject(messages, exc)
             else:
+                self._prior[thread] = list(messages)
                 messages = adopted
                 update = {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *adopted]}
-        trimmed = _trim(messages, self._window, path.parent)
+        trimmed = _trim(messages, self._window, path.parent, summarize)
         if trimmed is not None:
             messages = trimmed
             update = {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *trimmed]}
@@ -271,17 +290,50 @@ class FreehandMiddleware(AgentMiddleware):
 
     def before_model(self, state: dict[str, Any], runtime: object) -> dict[str, Any] | None:
         """Bring the model's own context edits into the conversation."""
-        return self._sync(list(state["messages"])) if freehand_active() else None
+        if not freehand_active():
+            return None
+        from novacode_cli.agents.context_compaction import _run_sync
+
+        thread = _thread_id()
+        return self._sync(
+            list(state["messages"]),
+            lambda removed: _run_sync(self._summarize(thread, removed)),
+        )
 
     async def abefore_model(self, state: dict[str, Any], runtime: object) -> dict[str, Any] | None:
         """Async twin of :meth:`before_model`; file work stays off the UI loop."""
         if not freehand_active():
             return None
-        return await asyncio.to_thread(self._sync, list(state["messages"]))
+        loop, thread = asyncio.get_running_loop(), _thread_id()
+
+        def summarize(removed: list[AnyMessage]) -> str:
+            # The file work runs in a worker thread; the model's client belongs to this loop.
+            future = asyncio.run_coroutine_threadsafe(self._summarize(thread, removed), loop)
+            return future.result()
+
+        return await asyncio.to_thread(self._sync, list(state["messages"]), summarize)
+
+    async def _summarize(self, thread: str, removed: Sequence[AnyMessage]) -> str:
+        """The model's own summary of the messages cut at the window's edge."""
+        from novacode_cli.agents.context_compaction import SUMMARY_SOURCE
+        from novacode_cli.compaction import SUMMARY_TIMEOUT_SECONDS, summarize_conversation
+
+        model = self._models.get(thread)
+        if model is None:
+            raise ValueError("no model to summarize with yet")
+        # `nostream`: the summary must not reach the UI as the assistant's reply.
+        quiet = model.with_config(tags=["nostream"], metadata={"lc_source": SUMMARY_SOURCE})
+        return await asyncio.wait_for(
+            summarize_conversation(
+                quiet, list(removed), context_window=self._window or None, tail_kept=True
+            ),
+            SUMMARY_TIMEOUT_SECONDS,
+        )
 
     # ── a prompt that describes, one tool ──────────────────────────────────
     def _request(self, request: ModelRequest) -> ModelRequest:
         thread = _thread_id()
+        self._models[thread] = request.model
         history = request.state.get("messages") or []
         if history and isinstance(history[-1], HumanMessage):
             self._meters[thread] = _Meter()  # a new request starts a new task
@@ -305,12 +357,53 @@ class FreehandMiddleware(AgentMiddleware):
             if not isinstance(message, AIMessage):
                 continue
             tokens_in, cached, tokens_out = _usage(message)
-            meter.context = tokens_in + tokens_out
+            meter.context = tokens_in  # the size of what was just sent, as in Freehand
             meter.tokens_in += tokens_in
             meter.cached += cached
             meter.tokens_out += tokens_out
             cost = estimate_cost(tokens_in, tokens_out, _model_name(request.model))
             meter.cost = None if cost is None or meter.cost is None else meter.cost + cost
+
+    def _revert(
+        self, request: ModelRequest, exc: Exception
+    ) -> tuple[ModelRequest, list[AnyMessage]] | None:
+        """The request again with the context from before the model's edit, or None.
+
+        Only when an adopted edit has not yet been accepted by a model call and the
+        API refused the request as invalid: then the edit is the likely cause.
+        """
+        thread = _thread_id()
+        status = getattr(exc, "status_code", None)
+        invalid = status in (400, 422) or type(exc).__name__ in _INVALID_REQUEST
+        good = self._prior.get(thread)
+        if good is None or not invalid:
+            return None  # a network error says nothing about the edit
+        del self._prior[thread]
+        reason = " ".join(str(exc).split())[:300]
+        note = HumanMessage(
+            f"[harness] the API rejected your edited transcript.json ({reason}); "
+            "the previous context was restored.",
+            id=str(uuid.uuid4()),
+        )
+        restored = [*good, note]
+        return request.override(messages=[m for m in restored if not _internal(m)]), restored
+
+    def _recovered(
+        self, request: ModelRequest, response: ModelResponse, restored: list[AnyMessage]
+    ) -> ExtendedModelResponse:
+        """Make the restored context the conversation, and rewrite the file to match."""
+        for message in response.result:
+            message.id = message.id or str(uuid.uuid4())
+        kept = [*restored, *response.result]
+        thread = _thread_id()
+        try:
+            self._write(thread, transcript_path(thread), kept)
+        except Exception:  # noqa: BLE001 -- the context file must never break a turn
+            logger.warning("Could not rewrite the restored transcript", exc_info=True)
+        return ExtendedModelResponse(
+            model_response=response,
+            command=Command(update={"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *kept]}),
+        )
 
     def wrap_model_call(
         self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
@@ -319,7 +412,16 @@ class FreehandMiddleware(AgentMiddleware):
         if not freehand_active():
             return handler(request)
         request = self._request(request)
-        response = handler(request)
+        try:
+            response = handler(request)
+        except Exception as exc:
+            retry = self._revert(request, exc)
+            if retry is None:
+                raise
+            response = handler(retry[0])
+            self._count(retry[0], response)
+            return self._recovered(retry[0], response, retry[1])
+        self._prior.pop(_thread_id(), None)
         self._count(request, response)
         return response
 
@@ -332,7 +434,16 @@ class FreehandMiddleware(AgentMiddleware):
         if not freehand_active():
             return await handler(request)
         request = self._request(request)
-        response = await handler(request)
+        try:
+            response = await handler(request)
+        except Exception as exc:
+            retry = self._revert(request, exc)
+            if retry is None:
+                raise
+            response = await handler(retry[0])
+            self._count(retry[0], response)
+            return self._recovered(retry[0], response, retry[1])
+        self._prior.pop(_thread_id(), None)
         self._count(request, response)
         return response
 
@@ -345,7 +456,7 @@ class FreehandMiddleware(AgentMiddleware):
             or not freehand_active()
         ):
             return result
-        meter = self._meters[_thread_id()].line()
+        meter = self._meters[_thread_id()].line(self._window)
         return result.model_copy(update={"content": f"{result.content}\n{meter}"})
 
     def wrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:  # noqa: ANN401
@@ -373,9 +484,18 @@ GUARD_AT = 0.95
 KEEP = 0.5
 
 
-def _trim(messages: list[AnyMessage], window: int, folder: Path) -> list[AnyMessage] | None:
-    """The conversation cut to fit the window, or None when it already fits."""
-    from novacode_cli.agents.context_compaction import _request_size_tokens
+def _trim(
+    messages: list[AnyMessage],
+    window: int,
+    folder: Path,
+    summarize: Callable[[list[AnyMessage]], str] | None = None,
+) -> list[AnyMessage] | None:
+    """The conversation cut to fit the window, or None when it already fits.
+
+    The cut messages are saved in full and replaced by a summary: *summarize*'s,
+    or a mechanical record of what was run when it fails or is not given.
+    """
+    from novacode_cli.agents.context_compaction import _request_size_tokens, mechanical_digest
 
     if window <= 0 or not messages:
         return None
@@ -404,9 +524,17 @@ def _trim(messages: list[AnyMessage], window: int, folder: Path) -> list[AnyMess
         )
     except OSError:
         logger.warning("Could not save trimmed context to %s", archive, exc_info=True)
+    try:
+        if summarize is None:
+            raise ValueError("no summarizer")  # noqa: TRY301
+        summary = summarize(removed)
+    except Exception:  # noqa: BLE001 -- the cut must happen whatever the summary does
+        logger.warning("Freehand could not summarize the trimmed context", exc_info=True)
+        summary = mechanical_digest(removed)
     note = HumanMessage(
         f"[harness] Context reached ~{total} of {window} tokens, so the {len(removed)} oldest "
-        f"messages were removed. They are saved in {archive.as_posix()}."
+        f"messages were replaced by this summary. They are saved in full in "
+        f"{archive.as_posix()}.\n\n{summary}"
     )
     logger.warning("Freehand context at ~%d/%d tokens; trimmed %d messages", total, window,
                    len(removed))

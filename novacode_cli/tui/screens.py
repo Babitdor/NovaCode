@@ -1223,7 +1223,10 @@ class ModelScreen(ModalScreen[dict | None]):
 
 
 class SessionsScreen(ModalScreen[None]):
-    """List and delete saved sessions (resume is via ``nova --continue <id>``)."""
+    """List and delete saved sessions (resume is via ``nova --continue <id>``).
+
+    Space ticks sessions; Delete removes every ticked one at once, or the
+    highlighted one when nothing is ticked."""
 
     BINDINGS = [("escape", "close", "Close")]
 
@@ -1236,9 +1239,10 @@ class SessionsScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="modal-box"):
             yield Static(Text("Saved sessions", style="bold"), id="modal-title")
-            yield OptionList(id="sessions")
+            yield SelectionList[str](id="sessions")
             yield Static("", id="sessions-hint")
             with Horizontal(id="modal-buttons"):
+                yield Button("Select all", id="select-all")
                 yield Button("Delete", id="delete", variant="error")
                 yield Button("Close", id="close")
 
@@ -1251,7 +1255,7 @@ class SessionsScreen(ModalScreen[None]):
         from novacode_cli.session.session_restore import format_session_age
 
         self._sessions = self._sm.list_sessions(limit=20)
-        ol = self.query_one("#sessions", OptionList)
+        ol = self.query_one("#sessions", SelectionList)
         ol.clear_options()
         hint = self.query_one("#sessions-hint", Static)
         if not self._sessions:
@@ -1267,39 +1271,60 @@ class SessionsScreen(ModalScreen[None]):
                 model = f"{model} (not restored)"
             marker = " ← current" if meta.session_id == self._current else ""
             ol.add_option(
-                Option(
+                (
                     f"{meta.session_id[:8]}{marker}  ·  {project} ({model})  ·  "
-                    f"{meta.message_count} msgs  ·  {age}"
+                    f"{meta.message_count} msgs  ·  {age}",
+                    meta.session_id,
                 )
             )
-        hint.update(Text("Resume with:  nova --continue <id>", style="dim"))
+        hint.update(
+            Text(
+                "Space ticks sessions to delete together · Resume:  nova --continue <id>",
+                style="dim",
+            )
+        )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "close":
             self.dismiss(None)
+        elif event.button.id == "select-all":
+            ol = self.query_one("#sessions", SelectionList)
+            # Toggle: a second press clears, so one button covers both directions.
+            if len(ol.selected) == ol.option_count:
+                ol.deselect_all()
+            else:
+                ol.select_all()
         elif event.button.id == "delete":
-            self._delete_highlighted()
+            self._delete_selected()
 
     @work
-    async def _delete_highlighted(self) -> None:
-        ol = self.query_one("#sessions", OptionList)
-        idx = ol.highlighted
-        if idx is None or not (0 <= idx < len(self._sessions)):
-            return
-        meta = self._sessions[idx]
+    async def _delete_selected(self) -> None:
+        ol = self.query_one("#sessions", SelectionList)
+        ids = list(ol.selected)
+        if not ids:
+            idx = ol.highlighted
+            if idx is None or not (0 <= idx < len(self._sessions)):
+                return
+            ids = [self._sessions[idx].session_id]
+        label = f"session {ids[0][:8]}" if len(ids) == 1 else f"{len(ids)} sessions"
         ok = await self.app.push_screen_wait(
-            ConfirmModal(
-                f"Delete session {meta.session_id[:8]}?",
-                Text("This cannot be undone."),
-            )
+            ConfirmModal(f"Delete {label}?", Text("This cannot be undone."))
         )
-        if ok:
+        if not ok:
+            return
+        failed = 0
+        for sid in ids:
             try:
                 # Removes the session's Docker container: a blocking daemon call.
-                await asyncio.to_thread(self._sm.delete_session, meta.session_id)
+                if not await asyncio.to_thread(self._sm.delete_session, sid):
+                    failed += 1
             except Exception:  # noqa: BLE001
-                pass
-            self._reload()
+                failed += 1
+        if failed:
+            self.notify(
+                f"{failed} of {len(ids)} sessions could not be deleted.", severity="warning"
+            )
+        self._reload()
 
     def action_close(self) -> None:
         self.dismiss(None)
