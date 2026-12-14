@@ -302,11 +302,18 @@ def test_a_phone_registers_for_notifications_and_unpairing_ends_them(tmp_path) -
         await _settle(host)
         assert pushed[-1][0]["to"] == token
         assert pushed[-1][0]["data"] == {"tab": "code", "item": "t1", "computer": "c1"}
+        # What needs you is loud; an update goes to its own, quieter channel.
+        assert pushed[-1][0]["channelId"] == "nova" and pushed[-1][0]["priority"] == "high"
+        host.notify("Task finished", "Fix login", {"tab": "code", "item": "t1", "kind": "done"})
+        await _settle(host)
+        assert pushed[-1][0]["channelId"] == "nova-updates"
+        assert pushed[-1][0]["priority"] == "normal"
+        assert pushed[-1][0]["data"]["kind"] == "done"
 
         assert await host.revoke(phone.id)
         host.notify("Nova finished", "Fix login", {"tab": "code", "item": "t1"})
         await _settle(host)
-        assert len(pushed) == 1, "an unpaired phone hears nothing"
+        assert len(pushed) == 2, "an unpaired phone hears nothing"
 
     asyncio.run(scenario())
 

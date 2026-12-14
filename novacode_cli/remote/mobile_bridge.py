@@ -43,6 +43,7 @@ from aiohttp import web
 
 from novacode_cli.remote.bridge import BridgeConfig, RemoteMessage, RemotePlatform
 from novacode_cli.remote.mobile_feed import TEXT, Feed, parse_question
+from novacode_cli.remote.notices import approval_notice
 from novacode_cli.remote.streaming import connected_editor
 
 PAGE = 40  # legacy read_task page, as NovaDesk's
@@ -239,7 +240,12 @@ class MobileBridge:
                 feed.end_turn()
                 # ponytail: the summary's own marker (status.py); a stopped turn is your doing
                 if not text.startswith("⏹"):
-                    self._notify("Nova failed" if text.startswith("❌") else "Nova finished", feed)
+                    failed = text.startswith("❌")
+                    self._notify(
+                        "Task failed" if failed else "Task finished",
+                        "failed" if failed else "done",
+                        feed,
+                    )
 
         status_fn = connected_editor(self, status)
         status_fn.events = feed.event  # remote.status.feed hands it every UI event
@@ -261,7 +267,7 @@ class MobileBridge:
         async def ask(text):
             prompt, options = parse_question(text)
             item = feed.add("question", text=prompt[:TEXT], options=options, open=True)
-            self._notify("Question for you", feed)
+            self._notify("Question for you", "question", feed)
 
             async def retract():
                 feed.update(item, open=False)
@@ -319,7 +325,7 @@ class MobileBridge:
         text = text.replace("Choose Approve or Reject below.\n", "")
         self._approvals[nonce] = (feed.task_id, text[:TEXT])
         self._changed()
-        self._notify("Approval needed", feed)
+        self._notify(*approval_notice(prompt), feed)
 
         async def retract():
             self._approvals.pop(nonce, None)
@@ -340,10 +346,14 @@ class MobileBridge:
 
     # -- push -------------------------------------------------------------------------------
 
-    def _notify(self, title: str, feed: Feed) -> None:
-        """A notification on the paired phones: the event and the session's name."""
+    def _notify(self, title: str, kind: str, feed: Feed) -> None:
+        """A notification on the paired phones: the type of request, the session's name and where."""
         if self.relay is not None:
-            self.relay.notify(title, feed.title, {"tab": "code", "item": feed.task_id})
+            self.relay.notify(
+                title,
+                f"{feed.title} · NovaCode",
+                {"tab": "code", "item": feed.task_id, "kind": kind},
+            )
 
     def _changed(self) -> None:
         """Tell online phones to look again, at most every PUSH_DELAY seconds."""
@@ -562,7 +572,12 @@ class MobileBridge:
         if not isinstance(cid, str) or not 0 < len(cid) <= SENT_ID_MAX:
             return await self._send_once(args)
         if cid in self._sent:
-            return {"taskId": args.get("taskId"), "started": False, "steered": False, "duplicate": True}
+            return {
+                "taskId": args.get("taskId"),
+                "started": False,
+                "steered": False,
+                "duplicate": True,
+            }
         self._sent[cid] = None
         while len(self._sent) > SENT_KEPT:
             self._sent.popitem(last=False)

@@ -51,6 +51,8 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from novacode_cli.remote.notices import channel_for
+
 logger = logging.getLogger(__name__)
 
 STATE_FILE = Path.home() / ".nova" / "novaconnect.json"
@@ -528,16 +530,18 @@ class RelayHost:
     def notify(self, title: str, body: str, data: dict) -> None:
         """Tell the phones that asked, through Expo's push service.
 
-        Only the event, a session name and where to open leave the encrypted link.
+        The type of request, a session name and where to open leave the encrypted link,
+        never the request's content (see ``notices``). ``data["kind"]`` picks the channel.
         """
+        channel = channel_for(str(data.get("kind", "")))
         messages = [
             {
                 "to": device["push"]["token"],
                 "title": title[:120],
                 "body": body[:120],
                 "sound": "default",
-                "priority": "high",
-                "channelId": "nova",
+                "priority": "high" if channel == "nova" else "normal",
+                "channelId": channel,
                 "data": {**data, "computer": device["push"]["computer"]},
             }
             for device in self._state["devices"].values()
