@@ -267,6 +267,11 @@ class RelayHost:
             for device_id, info in self._state["devices"].items()
         ]
 
+    def refresh_devices(self) -> None:
+        """Re-read the saved phones. A follower never writes them, so it looks at what the
+        session that holds the relay saved (a phone paired since, its push token)."""
+        self._state = load_state(self._path)
+
     async def revoke(self, device_id: str) -> bool:
         """Forget a phone here and at the relay. True when it was paired."""
         known = self._state["devices"].pop(device_id, None) is not None

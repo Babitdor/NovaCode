@@ -212,6 +212,14 @@ async def handle_mobile_remote(args: str, state, manager, console) -> bool:
     if not ok:
         console.print("NovaConnect error: " + detail, markup=False)
         return True
+    if getattr(_mobile_bridge(manager), "role", "") == "follower":
+        console.print(
+            "Another NovaCode session on this computer holds the phone connection, so this one "
+            "is listed with it in the NovaConnect app's sessions. There is nothing to scan: pair "
+            "and revoke phones from that session.",
+            markup=False,
+        )
+        return True
     code = pairing_qr(detail)
     if relay is not None:
         console.print(

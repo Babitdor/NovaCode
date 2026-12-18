@@ -31,6 +31,7 @@ import binascii
 import hmac
 import io
 import json
+import os
 import re
 import secrets
 import socket
@@ -39,8 +40,10 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import aiohttp
 from aiohttp import web
 
+from novacode_cli.remote import peers
 from novacode_cli.remote.bridge import BridgeConfig, RemoteMessage, RemotePlatform
 from novacode_cli.remote.mobile_feed import TEXT, Feed, parse_question
 from novacode_cli.remote.notices import approval_notice
@@ -58,6 +61,16 @@ UPLOAD_CHUNK = 160_000  # base64 characters per upload call
 UPLOAD_MAX = 8 * 1024 * 1024
 UPLOADS_KEPT = 8
 UPLOAD_TTL = 600.0
+FOLLOW_CHECK = 3.0  # seconds between a follower's looks at the leader
+PEER_WATCH = 2.0  # seconds between the leader's looks at its followers' sessions
+#: The argument that names the session, or an id that session handed out, per call.
+ROUTE_KEY = {
+    "read_task": "taskId",
+    "read_item": "taskId",
+    "send_message": "taskId",
+    "read_image": "id",
+    "respond_approval": "id",
+}
 PUSH_DELAY = 0.25
 JOB_LOG_CHARS = 40_000  # the tail of a background job's output the phone reads
 _TERMINAL = "**You · terminal**\n\n"
@@ -134,6 +147,11 @@ class MobileBridge:
         self._ready = asyncio.Event()
         self._connected = False
         self._last_error: str | None = None
+        # Another NovaCode here may hold the relay: this one is then a follower (see peers).
+        self.role = peers.LEADER if relay is not None else "local"
+        self._group = Path.cwd().name or "NovaCode"  # what the phone calls this process
+        self._peer_token = ""
+        self._http: aiohttp.ClientSession | None = None
 
     is_connected = property(lambda self: self._connected)
     last_error = property(lambda self: self._last_error)
@@ -141,6 +159,8 @@ class MobileBridge:
 
     def pairing_link(self) -> str:
         """The link the QR code carries; over the relay, a fresh single-use one."""
+        if self.role == peers.FOLLOWER:
+            return ""  # phones are paired from the session that holds the relay
         if self.relay is not None:
             return self.relay.pairing_link()
         return f"http://{lan_address()}:{self._port}/#token={self._config.token}"
@@ -348,12 +368,17 @@ class MobileBridge:
 
     def _notify(self, title: str, kind: str, feed: Feed) -> None:
         """A notification on the paired phones: the type of request, the session's name and where."""
-        if self.relay is not None:
-            self.relay.notify(
-                title,
-                f"{feed.title} · NovaCode",
-                {"tab": "code", "item": feed.task_id, "kind": kind},
-            )
+        if self.relay is None:
+            return
+        item, multiple = feed.task_id, bool(peers.followers())
+        if self.role == peers.FOLLOWER:
+            item, multiple = peers.prefixed(os.getpid(), item), True
+            self.relay.refresh_devices()
+        # With several NovaCode sessions open, the folder tells them apart.
+        where = self._group if multiple else "NovaCode"
+        self.relay.notify(
+            title, f"{feed.title} · {where}", {"tab": "code", "item": item, "kind": kind}
+        )
 
     def _changed(self) -> None:
         """Tell online phones to look again, at most every PUSH_DELAY seconds."""
@@ -383,6 +408,7 @@ class MobileBridge:
                 "items": f.visible(),
                 "rev": f.rev,
                 "main": f.sid == ROOT,
+                "group": self._group,
                 "approvals": sum(task == f.task_id for task, _ in self._approvals.values()),
             }
             for f in feeds
@@ -464,7 +490,127 @@ class MobileBridge:
         end = start + len(page)
         return {"nextOffset": end if end < len(messages) else None, "messages": page}
 
+    # -- other NovaCode sessions on this computer (see peers) ------------------------------
+
+    async def _ask(self, peer: peers.Peer, name: str, args: dict, timeout: float = 15) -> dict:
+        """Call a follower over loopback: the same JSON-RPC the phone speaks to this process."""
+        if self._http is None:
+            self._http = aiohttp.ClientSession()
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        }
+        try:
+            async with self._http.post(
+                f"http://127.0.0.1:{peer.port}/mcp",
+                json=body,
+                headers={"Authorization": f"Bearer {peer.token}"},
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as response:
+                reply = await response.json()
+            result = reply["result"]
+            value = json.loads(result["content"][0]["text"])
+        except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
+            raise ValueError("That session has ended.") from None
+        if result.get("isError"):
+            raise ValueError(str(value))
+        return value
+
+    @staticmethod
+    def _theirs(pid: int, items: object) -> list:
+        """A follower's items with the image ids it handed out named for the phone."""
+        shown = []
+        for item in items if isinstance(items, list) else []:
+            item = dict(item)  # noqa: PLW2901
+            if isinstance(item.get("image"), str):
+                item["image"] = peers.prefixed(pid, item["image"])
+            if isinstance(item.get("images"), list):
+                item["images"] = [
+                    peers.prefixed(pid, i) if isinstance(i, str) else i for i in item["images"]
+                ]
+            shown.append(item)
+        return shown
+
+    async def _all_tasks(self) -> dict:
+        """This process's sessions and every follower's, each follower's ids prefixed with its pid."""
+        mine = self._tasks()
+        tasks, live, taken = list(mine["tasks"]), mine["liveTaskId"], [self._group]
+        for peer in peers.followers():
+            group = peers.label(peer.name, taken)
+            taken.append(group)
+            try:
+                theirs = await self._ask(peer, "list_tasks", {}, timeout=3)
+            except ValueError:
+                continue  # it is closing: the next listing leaves it out
+            for task in theirs.get("tasks", []):
+                tasks.append(
+                    {
+                        **task,
+                        "id": peers.prefixed(peer.pid, task["id"]),
+                        "group": group,
+                    }
+                )
+            if live is None and theirs.get("liveTaskId"):
+                live = peers.prefixed(peer.pid, theirs["liveTaskId"])
+        return {**mine, "tasks": tasks, "liveTaskId": live}
+
+    async def _attach(self, peer: peers.Peer, args: dict) -> dict:
+        """Attachments arrive here before the phone says which session gets them: pass them on."""
+
+        async def pass_on(upload_id: object) -> str:
+            encoded = base64.b64encode(self._take(upload_id)).decode()
+            remote = None
+            for start in range(0, max(len(encoded), 1), UPLOAD_CHUNK):
+                piece = {"data": encoded[start : start + UPLOAD_CHUNK]}
+                reply = await self._ask(
+                    peer, "upload", {**piece, **({"id": remote} if remote else {})}
+                )
+                remote = reply["id"]
+            return remote
+
+        sent = dict(args)
+        if isinstance(args.get("images"), list):
+            sent["images"] = [await pass_on(upload) for upload in args["images"]]
+        if args.get("audio") is not None:
+            sent["audio"] = await pass_on(args["audio"])
+        return sent
+
+    async def _route(self, name: str, args: dict):
+        """Answer for a follower's session by asking that follower; NotImplemented when it is ours."""
+        if name == "list_tasks":
+            return await self._all_tasks()
+        key = ROUTE_KEY.get(name)
+        pid, bare = peers.split(args.get(key)) if key else (None, "")
+        if pid is None:
+            return NotImplemented
+        peer = next((p for p in peers.followers() if p.pid == pid), None)
+        if peer is None:
+            raise ValueError("That session has ended.")
+        args = {**args, key: bare}
+        if name == "send_message":
+            args = await self._attach(peer, args)
+        return self._named_for_phone(pid, name, await self._ask(peer, name, args), bare)
+
+    def _named_for_phone(self, pid: int, name: str, value: dict, bare: str) -> dict:
+        """A follower's answer with the ids it handed out (session, approvals, images) prefixed."""
+        if name not in ("read_task", "send_message") or not isinstance(value, dict):
+            return value
+        value = {**value, "taskId": peers.prefixed(pid, str(value.get("taskId", bare)))}
+        if "items" in value:
+            value["items"] = self._theirs(pid, value["items"])
+        if "approvals" in value:
+            value["approvals"] = [
+                {**a, "id": peers.prefixed(pid, str(a.get("id")))} for a in value["approvals"]
+            ]
+        return value
+
     async def _tool(self, name: str, args: dict) -> dict:  # noqa: C901, PLR0911, PLR0912
+        if self.role == peers.LEADER:
+            routed = await self._route(name, args)
+            if routed is not NotImplemented:
+                return routed
         if name == "list_tasks":
             return self._tasks()
         if name == "list_commands":
@@ -678,7 +824,8 @@ class MobileBridge:
 
     async def _rpc(self, request: web.Request) -> web.Response:
         supplied = request.headers.get("Authorization", "").removeprefix("Bearer ")
-        if not hmac.compare_digest(supplied.encode(), self._config.token.encode()):
+        token = self._peer_token or self._config.token  # a follower answers only its leader
+        if not hmac.compare_digest(supplied.encode(), token.encode()):
             return web.json_response({"error": "unauthorized"}, status=401)
         try:
             call = await request.json()
@@ -698,7 +845,13 @@ class MobileBridge:
 
     async def run(self) -> None:
         if self.relay is not None:
-            return await self._run_relay()
+            if await asyncio.to_thread(peers.claim, self._group) == peers.FOLLOWER:
+                return await self._run_follower()
+            self.role = peers.LEADER
+            try:
+                return await self._run_relay()
+            finally:
+                peers.release()
         try:
             app = web.Application(client_max_size=UPLOAD_CHUNK + 64_000)
             app.router.add_get("/", self._page)
@@ -719,6 +872,7 @@ class MobileBridge:
         relay = self.relay
         task = asyncio.create_task(relay.run())
         ready = asyncio.ensure_future(relay.ready.wait())
+        watch = asyncio.create_task(self._watch_followers())
         self._connected = True  # the session stays shared while the relay reconnects
         try:
             await asyncio.wait({task, ready}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
@@ -731,13 +885,68 @@ class MobileBridge:
         finally:
             ready.cancel()
             task.cancel()
-            await asyncio.gather(task, ready, return_exceptions=True)
+            watch.cancel()
+            await asyncio.gather(task, ready, watch, return_exceptions=True)
             await relay.close()
+            self._ready.set()
+            await self.stop()
+
+    async def _watch_followers(self) -> None:
+        """Only this process is on the relay, so a follower cannot tell the phone its session
+        changed (the app polls slowly and waits to be told): look, and tell it."""
+        seen: dict[int, tuple] = {}
+        while True:
+            await asyncio.sleep(PEER_WATCH)
+            now: dict[int, tuple] = {}
+            for peer in await asyncio.to_thread(peers.followers):
+                try:
+                    listing = await self._ask(peer, "list_tasks", {}, timeout=PEER_WATCH)
+                except ValueError:
+                    continue  # closing: its absence is the change
+                now[peer.pid] = tuple(
+                    (t.get("id"), t.get("rev"), t.get("state"), t.get("approvals"))
+                    for t in listing.get("tasks", [])
+                )
+            if now != seen:
+                seen = now
+                self._changed()
+
+    async def _run_follower(self) -> None:
+        """Another NovaCode holds the relay: answer it over loopback until it goes away.
+
+        When it does, this returns and the bridge watchdog starts the bridge again, which
+        then finds no leader and becomes one.
+        """
+        self.role = peers.FOLLOWER
+        self._peer_token = secrets.token_urlsafe(32)
+        try:
+            app = web.Application(client_max_size=UPLOAD_CHUNK + 64_000)
+            app.router.add_post("/mcp", self._rpc)
+            self._runner = web.AppRunner(app, access_log=None)
+            await self._runner.setup()
+            site = web.TCPSite(self._runner, "127.0.0.1", 0)
+            await site.start()
+            # ponytail: aiohttp has no public accessor for the port it picked.
+            port = site._server.sockets[0].getsockname()[1]  # noqa: SLF001
+            peer = peers.me(self._group, peers.FOLLOWER, port=port, token=self._peer_token)
+            await asyncio.to_thread(peers.register, peer)
+            self._connected = True
+            self._ready.set()
+            while await asyncio.to_thread(peers.leader_alive):
+                await asyncio.sleep(FOLLOW_CHECK)
+            self._last_error = "The NovaCode session that held the phone connection ended."
+        except OSError as exc:
+            self._last_error = f"Could not share this session with the phone: {exc.strerror or exc}"
+        finally:
+            peers.release()
             self._ready.set()
             await self.stop()
 
     async def stop(self) -> None:
         self._connected = False
+        if self._http is not None:
+            await self._http.close()
+            self._http = None
         if self._push is not None:
             self._push.cancel()
             self._push = None
