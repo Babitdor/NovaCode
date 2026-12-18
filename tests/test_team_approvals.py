@@ -261,3 +261,103 @@ async def test_in_project_write_stays_automatic(tmp_path: Path):
         )
     )["allowed"]
     await host.close()
+
+
+async def isolated_worker(tmp_path: Path, *, swarm: bool = False):
+    adapter = AsyncMock()
+    adapter.start.return_value.stop.return_value = True
+    adapter.start.return_value.request.cwd = tmp_path
+    host = TeamCoordinator(
+        tmp_path, Identity("p", "r"), {"worktree": adapter}, workspace=tmp_path, swarm_enabled=swarm
+    )
+    team = await host.request(host.lead, "team_create", {"name": "t", "swarm": swarm})
+    task = None
+    if swarm:
+        task = await host.request(
+            host.lead,
+            "task_create",
+            {"team_id": team["id"], "title": "a", "description": "do a"},
+        )
+    member = await host.spawn(host.lead, "edit", team["id"], mode="worktree")
+    return host, adapter, Identity("p", "r", member["id"], team["id"]), task
+
+
+def write_call(path: Path, call_id: str, tool: str = "write_file") -> dict:
+    return {
+        "tool": tool,
+        "args": {"file_path": str(path)},
+        "tool_call_id": call_id,
+        "write_paths": [str(path)],
+    }
+
+
+async def test_worktree_worker_edits_its_own_worktree_without_asking(tmp_path: Path):
+    host, _adapter, worker, _task = await isolated_worker(tmp_path)
+    host.session_state = SessionState()  # No notification channel: a human is unreachable.
+    inside = tmp_path / "css" / "tokens.css"
+    assert (await host.authorize(worker, write_call(inside, "edit")))["allowed"]
+    # Deletes and anything outside the worktree still need a human.
+    assert not (await host.authorize(worker, write_call(inside, "rm", "delete")))["allowed"]
+    outside = tmp_path.parent / "elsewhere" / "x.md"
+    assert not (await host.authorize(worker, write_call(outside, "out")))["allowed"]
+    await host.close()
+
+
+async def test_default_mode_worker_still_asks_for_edits(tmp_path: Path):
+    host, member = await setup_worker(tmp_path)
+    host.session_state = SessionState()
+    inside = tmp_path / "notes.md"
+    result = await host.authorize(member, write_call(inside, "shared"))
+    assert not result["allowed"]  # A shared workspace is the user's real files.
+    await host.close()
+
+
+async def test_refused_approval_blocks_the_task_and_records_why(tmp_path: Path):
+    host, adapter, worker, task = await isolated_worker(tmp_path, swarm=True)
+    state = host.session_state = SessionState()
+    state._notification_callback = lambda n: (
+        state.resolve_approval(n.action_id, approve=False) if n.action_id else None
+    )
+    outside = tmp_path.parent / "elsewhere" / "x.md"
+    assert not (await host.authorize(worker, write_call(outside, "refused")))["allowed"]
+    event = adapter.start.call_args.args[1]
+    await event("idle", {"summary": "All done, tests pass"})  # The worker claims success.
+    done = await host.request(host.lead, "task_get", {"task_id": task["id"]})
+    assert done["status"] == "blocked"
+    assert done["result"]["permission_denials"][0]["reason"] == "rejected"
+    assert "write_file" in done["result"]["reason"]
+    await host.close()
+
+
+async def test_reads_inside_the_worktree_never_ask_but_escapes_still_do(tmp_path: Path):
+    from novacode_cli.security.policy import get_policy
+
+    host, _adapter, worker, _task = await isolated_worker(tmp_path)
+    host.session_state = SessionState()  # No way to reach a human.
+    for tool in ("ls", "read_file", "glob"):
+        get_policy().tool_tiers.pop(tool, None)  # As with a real policy that never lists reads.
+
+    def read(tool: str, call_id: str, **args: str) -> dict:
+        return {"tool": tool, "args": args, "tool_call_id": call_id}
+
+    assert (await host.authorize(worker, read("ls", "a", path="/")))["allowed"]
+    assert (await host.authorize(worker, read("read_file", "b", file_path="css/a.css")))["allowed"]
+    assert (await host.authorize(worker, read("glob", "c", pattern="**/*.py")))["allowed"]
+    outside = str(tmp_path.parent / "elsewhere" / "secret.txt")
+    assert not (await host.authorize(worker, read("read_file", "d", file_path=outside)))["allowed"]
+    assert not (await host.authorize(worker, read("glob", "e", pattern="../../*")))["allowed"]
+    assert not (await host.authorize(worker, read("read_file", "f", file_path="../x")))["allowed"]
+    await host.close()
+
+
+async def test_refusals_the_worker_reports_block_the_task(tmp_path: Path):
+    host, adapter, _worker, task = await isolated_worker(tmp_path, swarm=True)
+    event = adapter.start.call_args.args[1]
+    refused = [
+        {"action": "execute npm install", "reason": "needed a human the worker could not reach"}
+    ]
+    await event("idle", {"summary": "Done", "refused": refused})
+    done = await host.request(host.lead, "task_get", {"task_id": task["id"]})
+    assert done["status"] == "blocked"
+    assert "execute npm install" in done["result"]["reason"]
+    await host.close()

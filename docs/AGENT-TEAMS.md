@@ -93,6 +93,20 @@ the existing `/research` command is a separate workflow.
 
 ## Permissions and lifecycle
 
+### Who is asked, and when
+
+| A worker wants to… | Result |
+| --- | --- |
+| Read or search inside its own worktree, or run a read-only shell command | Runs. |
+| Write or edit a file **inside its own worktree** (`worktree` or `remote` workers) | Runs without asking. The lead still reviews and merges everything. |
+| Delete a file, write outside its worktree, run any other shell command | Asks you. Outside-worktree writes ask even with auto-approve on. |
+| Touch a path or command your policy denies | Refused. Deny rules win over everything, including auto-approve. |
+| Edit a file in a `default` or `fork` worker | Asks you, because those share your real workspace. |
+
+An ask appears as a notification such as `Teammate general-purpose requests execute: python -m pytest tests/test_x.py -q`, showing up to 240 characters of a command. **Read the whole command before approving**: once approved, a shell command can write anywhere you can, and the worktree boundary only applies to the file tools. Answer it with `/notifications approve <id>`, or dismiss it to reject. A request that is rejected or gets no answer within 5 minutes is denied.
+
+Workers never ask you themselves: tool approval always goes through the lead, so a lead that is not in auto-approve no longer makes a worker's edits and commands fail. Every refused or expired approval, and any call a worker had to refuse because no human could be reached, is recorded against the worker's task. When the worker finishes, the task is marked `blocked` with `permission_denials` and a `reason`, even if the worker reports success, and the lead's inbox notice names the refused action. The team stays alive, so you can fix the policy and re-run the task. A worker with no way to reach you, such as a headless run, has its asks recorded the same way.
+
 Workers retain their configured role model and a snapshot of their tool
 capabilities. Every ordinary tool call is checked against that snapshot and the
 current parent policy. Explicit denies survive auto-approve. Explicit asks,
@@ -122,6 +136,8 @@ returns its path, SHA-256 and byte count. Final-text artifacts have a 16 MiB lim
 and a 64 MiB per-root budget. Retention failure is reported instead of silently
 claiming the full output was saved. Container temporary tool artifacts are not
 yet fully exported; persist deliverables in the mounted worktree.
+
+A new worker process is refused when free memory is below 600 MB (set `NOVA_TEAM_MIN_FREE_MB` to change it); one worker takes about 310 MB.
 
 Current host limits include four external workers shared with session tabs,
 eight live team agents per root, 256 retained tasks and messages per team,

@@ -25,6 +25,13 @@ from novacode_cli.teams.models import (
     operation_digest,
 )
 from novacode_cli.teams.store import Record, TeamStore
+from novacode_cli.teams.workspace import (
+    ISOLATED_MODES,
+    READ_ONLY_TOOLS,
+    WORKTREE_EDIT_TOOLS,
+    describe_call,
+    reads_stay_inside,
+)
 
 MAX_TASK_PAGE = 50
 _AGENT_FIELDS = {
@@ -103,6 +110,7 @@ class TeamCoordinator:
         self._approvals: dict[str, asyncio.Future] = {}
         self._issued: set[tuple[str, str]] = set()
         self.capabilities: dict[str, set[str]] = {}
+        self._denials: dict[str, list[Record]] = {}
 
     async def _db(self, method: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 - Dynamic framework boundary.
         if self._closed:
@@ -404,6 +412,48 @@ class TeamCoordinator:
             return False
         return True
 
+    async def _settle_task(
+        self, key: str, status: str, metadata: Record, assignment: Record, denials: list[Record]
+    ) -> None:
+        """Record a worker's turn on its board task.
+
+        Completed only for a clean report: the worker went idle, said something,
+        did not call itself BLOCKED, and no human approval for it was refused.
+        """
+        current = await self._db("get_task", self.lead, assignment["id"])
+        if current["status"] != "running":
+            return
+        result = {
+            "agent_report": metadata.get("summary", ""),
+            "agent_id": key,
+            "output_artifact": metadata.get("output_artifact"),
+            "verification": metadata.get("verification", []),
+            "error": metadata.get("error", ""),
+            "lead_review_required": True,
+        }
+        if denials:
+            result["permission_denials"] = denials
+            result["reason"] = "Approval refused or expired for: " + "; ".join(
+                entry["action"] for entry in denials[:3]
+            )
+        report = result["agent_report"]
+        # A worker that could not do the task still goes idle with a report; only
+        # its own BLOCKED marker tells the host.
+        success = (
+            status == "idle"
+            and not denials
+            and bool(report)
+            and not report.lstrip().upper().startswith("BLOCKED")
+        )
+        await self._db(
+            "update_task",
+            self.lead,
+            current["id"],
+            current["version"],
+            "completed" if success else "blocked",
+            result,
+        )
+
     async def on_event(self, key: str, status: str, metadata: Record) -> None:
         """Persist lifecycle and verification; notify without starting parent LLM calls."""
         if not await self._prepare_output(metadata):
@@ -416,37 +466,18 @@ class TeamCoordinator:
             await self._db("record_usage", self.lead, key, turn_id, usage)
         if status in {"idle", "failed", "disconnected"}:
             assignment = self._assignments.pop(key, None)
+            refused = metadata.pop("refused", [])  # What the worker's own gate had to refuse.
+            denials = self._denials.pop(key, []) + [
+                {"action": str(item.get("action", ""))[:200], "reason": str(item.get("reason", ""))}
+                for item in refused[:10]
+                if isinstance(item, dict)
+            ]
             heartbeat = self._heartbeats.pop(key, None)
             if heartbeat is not None:
                 heartbeat.cancel()
                 await asyncio.gather(heartbeat, return_exceptions=True)
             if assignment is not None:
-                current = await self._db("get_task", self.lead, assignment["id"])
-                if current["status"] == "running":
-                    result = {
-                        "agent_report": metadata.get("summary", ""),
-                        "agent_id": key,
-                        "output_artifact": metadata.get("output_artifact"),
-                        "verification": metadata.get("verification", []),
-                        "error": metadata.get("error", ""),
-                        "lead_review_required": True,
-                    }
-                    report = result["agent_report"]
-                    # A worker that could not do the task still goes idle with a
-                    # report; only its own BLOCKED marker tells the host.
-                    success = (
-                        status == "idle"
-                        and bool(report)
-                        and not report.lstrip().upper().startswith("BLOCKED")
-                    )
-                    await self._db(
-                        "update_task",
-                        self.lead,
-                        current["id"],
-                        current["version"],
-                        "completed" if success else "blocked",
-                        result,
-                    )
+                await self._settle_task(key, status, metadata, assignment, denials)
         if status in {"idle", "failed"}:
             previous = await self._db("agent", self.lead, key)
             sender = Identity(self.lead.project, self.lead.root, key, previous["team"])
@@ -455,6 +486,10 @@ class TeamCoordinator:
                 "report and usage; review its evidence before integrating changes.\n"
                 f"{str(metadata.get('summary') or metadata.get('error') or '')[:2000]}"
             )
+            if denials:
+                notice += "\nA human approval was refused or expired for: " + "; ".join(
+                    f"{entry['action']} ({entry['reason']})" for entry in denials
+                )
             try:
                 await self._db("send", sender, previous["team"], "lead", notice, uuid.uuid4().hex)
             except TeamError:
@@ -644,10 +679,33 @@ class TeamCoordinator:
             # Loss of fencing cannot authorize another completion or replay.
             self._assignments.pop(identity.agent, None)
 
-    async def authorize(self, caller: Identity, payload: Record) -> Record:  # noqa: PLR0911, PLR0912 - Explicit protocol dispatch.
-        """Forward an exact call to the parent and reject stale or changed policy."""
+    def _note_denial(self, agent: str, action: str, reason: str) -> None:
+        """Keep a refused human approval so the task result can say why it stopped."""
+        entries = self._denials.setdefault(agent, [])
+        if len(entries) < 10:  # noqa: PLR2004 - Bounded per turn.
+            entries.append({"action": action[:200], "reason": reason})
+
+    def _grant(self, key: tuple[str, str]) -> bool:
+        """Issue one execution per call ID, within the host's authorization budget."""
+        if key in self._issued or len(self._issued) >= self.limits.authorizations:
+            return False
+        self._issued.add(key)
+        return True
+
+    def _policy_state(self) -> tuple[Any, str]:
+        """The live policy and a digest, so a change while waiting invalidates an approval."""
         from novacode_cli.security.policy import get_policy
 
+        policy = get_policy(self.workspace, refresh=True)
+        encoded = {
+            field.name: getattr(policy, field.name)
+            for field in fields(policy)
+            if not field.name.startswith("_")
+        }
+        return policy, hashlib.sha256(json.dumps(encoded, sort_keys=True).encode()).hexdigest()
+
+    async def authorize(self, caller: Identity, payload: Record) -> Record:  # noqa: PLR0911 - Explicit protocol dispatch.
+        """Forward an exact call to the parent and reject stale or changed policy."""
         member = await self._db("agent", caller, caller.agent)
         team = await self._db("get_team", self.lead, member["team"])
         if self._closing or team["status"] != "active":
@@ -684,22 +742,7 @@ class TeamCoordinator:
                 "reason": "Call already authorized; inspect its result before retrying",
             }
 
-        def grant() -> bool:
-            if authorization_key in self._issued or len(self._issued) >= self.limits.authorizations:
-                return False
-            self._issued.add(authorization_key)
-            return True
-
-        def policy_state() -> tuple[Any, str]:
-            policy = get_policy(self.workspace, refresh=True)
-            encoded = {
-                field.name: getattr(policy, field.name)
-                for field in fields(policy)
-                if not field.name.startswith("_")
-            }
-            return policy, hashlib.sha256(json.dumps(encoded, sort_keys=True).encode()).hexdigest()
-
-        policy, generation = await asyncio.to_thread(policy_state)
+        policy, generation = await asyncio.to_thread(self._policy_state)
         verdict = policy.evaluate(name, args)
         if verdict.tier == "deny":
             return {
@@ -721,8 +764,25 @@ class TeamCoordinator:
             if self.session_state is not None
             else member.get("auto_approve", False)
         )
-        if not outside and (verdict.tier == "allow" or auto):
-            allowed = grant()
+        worker_root = Path(member.get("cwd") or self.workspace)
+        summary = describe_call(name, args, destinations, worker_root)
+        # A worker in its own worktree edits files there as its job; the lead reviews
+        # and merges. Anything outside the worktree, deletes and shell still ask.
+        own_worktree_edit = (
+            not outside
+            and bool(destinations)
+            and name in WORKTREE_EDIT_TOOLS
+            and member.get("mode") in ISOLATED_MODES
+        )
+        # An explicit policy entry for the tool (e.g. read_file: ask) is the owner's
+        # choice and stands; only tools the policy never mentions get this default.
+        own_read = (
+            name in READ_ONLY_TOOLS
+            and name not in policy.tool_tiers
+            and reads_stay_inside(args, worker_root)
+        )
+        if not outside and (verdict.tier == "allow" or auto or own_worktree_edit or own_read):
+            allowed = self._grant(authorization_key)
             return {
                 "allowed": allowed,
                 "digest": digest,
@@ -730,6 +790,7 @@ class TeamCoordinator:
             }
         state = self.session_state
         if state is None or not callable(getattr(state, "_notification_callback", None)):
+            self._note_denial(caller.agent, summary, "no way to ask a human here")
             return {
                 "allowed": False,
                 "reason": (
@@ -737,6 +798,29 @@ class TeamCoordinator:
                     else "Requires parent authorization; ask the lead to perform this action"
                 ),
             }
+        return await self._ask_parent(
+            caller,
+            member,
+            (name, args, call_id),
+            summary,
+            (destinations, outside),
+            (digest, generation),
+        )
+
+    async def _ask_parent(
+        self,
+        caller: Identity,
+        member: Record,
+        call: tuple[str, Record, str],
+        summary: str,
+        paths: tuple[list[Path], bool],
+        bound: tuple[str, str],
+    ) -> Record:
+        """Put one exact call to the human and wait; refusals are kept for the task result."""
+        name, args, call_id = call
+        destinations, outside = paths
+        digest, generation = bound
+        state = self.session_state
         action = f"team-approval-{caller.agent}-{uuid.uuid4().hex}"
         future = asyncio.get_running_loop().create_future()
         self._approvals[action] = future
@@ -744,9 +828,10 @@ class TeamCoordinator:
         await self._db("agent_status", self.lead, caller.agent, "waiting_approval")
         state.add_notification(
             "approval",
-            f"Teammate {member['name']} requests {name}",
+            f"Teammate {member['name']} requests {summary}",
             json.dumps(
                 {
+                    "summary": summary,
                     "agent": caller.agent,
                     "tool_call_id": call_id,
                     "workspace": str(member.get("cwd") or self.workspace),
@@ -763,7 +848,7 @@ class TeamCoordinator:
         )
         try:
             decision = await asyncio.wait_for(future, timeout=300)
-            _, current_generation = await asyncio.to_thread(policy_state)
+            _, current_generation = await asyncio.to_thread(self._policy_state)
             current = await self._db("agent", self.lead, caller.agent)
             approved = decision is True or (
                 isinstance(decision, dict)
@@ -774,8 +859,11 @@ class TeamCoordinator:
                 approved
                 and current_generation == generation
                 and current["status"] == "waiting_approval"
-                and grant()
+                and self._grant((caller.agent, call_id))
             )
+            if not allowed:
+                reason = "rejected" if not approved else "stale or no longer valid"
+                self._note_denial(caller.agent, summary, reason)
             return {  # noqa: TRY300 - Keep launch and cleanup in one guard.
                 "allowed": allowed,
                 "digest": digest,
@@ -784,6 +872,7 @@ class TeamCoordinator:
                 else "approved",
             }
         except TimeoutError:
+            self._note_denial(caller.agent, summary, "expired: no answer in 5 minutes")
             return {"allowed": False, "digest": digest, "reason": "Parent approval expired"}
         finally:
             self._approvals.pop(action, None)

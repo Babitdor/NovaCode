@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -253,10 +254,22 @@ async def test_next_turn_assigned_during_idle_event_keeps_its_state(tmp_path: Pa
     assert seen["turn"] == "next-turn"
 
 
+@pytest.fixture(autouse=True)
+def _enough_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real-worker tests must not depend on how much RAM the host has free."""
+    from novacode_cli.teams.adapters import process
+
+    monkeypatch.setattr(process, "MIN_FREE_MB", 0)
+
+
 async def test_worker_is_refused_when_memory_is_too_low(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     import psutil
+
+    from novacode_cli.teams.adapters import process
+
+    monkeypatch.setattr(process, "MIN_FREE_MB", 600)
 
     class Low:
         available = 200 * 2**20
@@ -270,5 +283,59 @@ async def test_worker_is_refused_when_memory_is_too_low(
     request = SpawnRequest(
         Identity("p", "r", "w", "team"), "t", "fork", "general-purpose", tmp_path
     )
-    with pytest.raises(TeamError, match="200 MB of memory is free"):
+    with pytest.raises(TeamError, match="Only 200 MB of memory is free"):
         await adapter.start(request, event, event)
+
+
+async def test_tool_calls_the_worker_could_not_settle_are_reported_with_the_turn(tmp_path: Path):
+    """The worker's own gate refuses what needs a human; the parent must hear what it was."""
+    from novacode_cli.teams.adapters.process import ProcessHandle
+
+    reports: list[dict] = []
+
+    async def event(_status: str, metadata: dict) -> None:
+        reports.append(metadata)
+
+    async def gateway(*_args: object) -> dict:
+        return {}
+
+    request = SpawnRequest(
+        Identity("p", "r", "w", "team"), "t", "fork", "general-purpose", tmp_path
+    )
+    handle = ProcessHandle(request, {"provider": "p", "model": "m"}, event, gateway)
+    handle.child = object()  # type: ignore[assignment]
+    handle._verified = True
+    handle.supervisor._send = AsyncMock()  # type: ignore[method-assign]
+    action = {"name": "execute", "args": {"command": "npm   install\nleft-pad"}}
+    interrupt = {
+        "t": "interrupt",
+        "id": "i1",
+        "kind": "tool",
+        "payload": {"action_requests": [action]},
+    }
+    await handle._message("w", interrupt)
+    await handle._message("w", {"t": "turn_done", "ok": True})
+    assert reports[0]["refused"][0]["action"] == "execute npm install left-pad"
+    await handle._message("w", {"t": "turn_done", "ok": True})
+    assert reports[1]["refused"] == []  # Reported once, not carried into the next turn.
+
+
+async def test_worker_prompt_defers_tool_approval_to_the_parent(tmp_path: Path):
+    """A lead without auto-approve once made every worker edit fail with "No decision"."""
+    from novacode_cli.teams.adapters.process import ProcessHandle
+
+    async def event(*_args: object) -> None:
+        return None
+
+    request = SpawnRequest(
+        Identity("p", "r", "w", "team"),
+        "t",
+        "worktree",
+        "general-purpose",
+        tmp_path,
+        auto_approve=False,
+    )
+    handle = ProcessHandle(request, {"provider": "p", "model": "m"}, event, event)
+    handle.supervisor.send_prompt = AsyncMock(return_value=object())  # type: ignore[method-assign]
+    await handle.send("do it")
+    assert handle.supervisor.send_prompt.await_args.kwargs["auto_approve"] is True

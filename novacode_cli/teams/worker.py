@@ -34,7 +34,10 @@ async def serve(bootstrap: dict[str, Any], output_fd: int) -> int:  # noqa: PLR0
     identity = Identity(
         bootstrap["project"], bootstrap["root"], bootstrap["agent"], bootstrap["team"]
     )
-    state = SessionState(auto_approve=bootstrap.get("auto_approve") is True)
+    # Tool approval belongs to the parent: TeamMiddleware asks it about every call
+    # and it alone can reach a human. This process has nobody to ask, so its own
+    # gate must not turn a call the parent would allow into "No decision".
+    state = SessionState(auto_approve=True)
     state.thread_id = state.session_id = identity.agent
     state.workspace_root = str(Path.cwd())
     state.session_model_provider = bootstrap["provider"]
@@ -47,7 +50,12 @@ async def serve(bootstrap: dict[str, Any], output_fd: int) -> int:  # noqa: PLR0
             return bootstrap["model_options"][key]
         if key == "reasoning_effort":
             return bootstrap.get("reasoning_effort")
-        if key in {"agent_teams_enabled", "swarm_enabled", "code_mode_enabled"}:
+        if key in {
+            "agent_teams_enabled",
+            "swarm_enabled",
+            "code_mode_enabled",
+            "auto_approve_decisions_enabled",  # No second model reviewing the parent's calls.
+        }:
             return False
         return original_get(instance, key, default)
 

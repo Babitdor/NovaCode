@@ -28,6 +28,58 @@ WRITE_TOOLS = frozenset(
 )
 
 
+#: File edits a worker in its own disposable worktree may make without asking.
+#: Deletes and memory writes are left out: they are not simply redone by the lead.
+WORKTREE_EDIT_TOOLS = frozenset({"write_file", "edit_file", "str_replace", "NotebookEditTool"})
+ISOLATED_MODES = frozenset({"worktree", "remote"})
+
+
+#: Tools that only look. Inside the worker's own worktree they never need a human,
+#: as in an ordinary session; a path that leaves the worktree still goes to policy.
+READ_ONLY_TOOLS = frozenset(
+    {"ls", "read_file", "glob", "grep", "file_outline", "write_todos", "think", "search_tools"}
+)
+
+
+def reads_stay_inside(args: dict[str, Any], root: Path) -> bool:
+    """Whether every path a read-only call names stays inside *root* (symlinks resolved)."""
+    root = root.resolve()
+    for key in ("file_path", "path", "directory", "pattern"):
+        raw = args.get(key)
+        if raw is None:
+            continue
+        if not isinstance(raw, str) or ".." in Path(raw).parts:
+            return False
+        if key == "pattern":
+            continue
+        candidate = Path(raw)
+        target = (
+            candidate if candidate.is_absolute() and candidate.drive else root / raw.lstrip("/\\")
+        )
+        try:
+            if not target.resolve().is_relative_to(root):
+                return False
+        except (OSError, ValueError):
+            return False
+    return True
+
+
+def describe_call(name: str, args: dict[str, Any], destinations: list[Path], root: Path) -> str:
+    """One readable line for an approval prompt: what, where, and whether it leaves the worktree."""
+    if destinations:
+        path = destinations[0]
+        try:
+            shown = path.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            shown = f"{path} (OUTSIDE its worktree)"
+        more = f" +{len(destinations) - 1} more" if len(destinations) > 1 else ""
+        return f"{name} {shown}{more}"
+    command = args.get("command")
+    if isinstance(command, str) and command.strip():
+        return f"{name}: {' '.join(command.split())[:240]}"
+    return name
+
+
 def resolve_write_paths(
     name: str,
     args: dict[str, Any],

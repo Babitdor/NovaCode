@@ -26,9 +26,9 @@ if TYPE_CHECKING:
 
 
 MAX_RPC_REQUESTS = 16
-#: Free RAM a new worker needs: its process (~310 MB measured) plus the tests and
-#: tools it runs. Starting one below this is what got a benchmark OOM-killed.
-MIN_FREE_MB = int(os.environ.get("NOVA_TEAM_MIN_FREE_MB", "1200"))
+#: Free RAM a new worker needs: about twice its own process (~310 MB measured), for
+#: the tests and tools it runs. Swarm runs survived down to ~350 MB free.
+MIN_FREE_MB = int(os.environ.get("NOVA_TEAM_MIN_FREE_MB", "600"))
 
 
 def require_free_memory() -> None:
@@ -129,6 +129,15 @@ async def _preserve_or_remove(path: Path, source: Path) -> str:
     return await asyncio.to_thread(remove_worktree, path, repo=repo)
 
 
+def _action_text(action: object) -> str:
+    """One short line naming a tool call: its name and the path or command it targets."""
+    if not isinstance(action, dict):
+        return "tool call"
+    args = action.get("args") if isinstance(action.get("args"), dict) else {}
+    target = args.get("file_path") or args.get("path") or args.get("command") or ""
+    return f"{action.get('name', 'tool')} {' '.join(str(target).split())[:100]}".strip()
+
+
 class ProcessHandle:
     """One identity-bound pipe, readiness deadline, and serialized message pump."""
 
@@ -153,6 +162,7 @@ class ProcessHandle:
         self._output: list[str] = []
         self._output_bytes = 0
         self._active_turn: str | None = None
+        self._refused: list[dict[str, str]] = []
         self._usage: dict[str, Any] = {}
         self._usage_turn = ""
         self._error = ""
@@ -299,6 +309,7 @@ class ProcessHandle:
                 "model": f"{self.bootstrap['provider']}:{self.bootstrap['model']}",
                 "usage": self._usage or {"availability": "unavailable"},
                 "usage_turn": self._usage_turn or uuid.uuid4().hex,
+                "refused": list(self._refused),
             }
             # Reset before awaiting: the idle event can hand this worker its next
             # task (swarm), and send() sets the new turn's state. Clearing after the
@@ -307,10 +318,23 @@ class ProcessHandle:
             self._output.clear()
             self._output_bytes = 0
             self._summary.clear()
+            self._refused.clear()
             self._error = ""
             await self.event(status, report)
         elif kind == "interrupt":
-            # Plans/questions remain the lead's job. Tool calls use team RPC.
+            # Plans/questions remain the lead's job. Tool calls use team RPC. A tool
+            # call the worker's own gate cannot settle is refused; keep it so the
+            # task result says what was refused instead of a bare "No decision".
+            if message.get("kind") == "tool" and len(self._refused) < 10:  # noqa: PLR2004
+                payload = message.get("payload")
+                actions = payload.get("action_requests", []) if isinstance(payload, dict) else []
+                for action in actions:
+                    self._refused.append(
+                        {
+                            "action": _action_text(action),
+                            "reason": "needed a human the worker could not reach",
+                        }
+                    )
             if self.child is not None:
                 await self.supervisor._send(
                     self.child,
@@ -359,7 +383,10 @@ class ProcessHandle:
             await self.supervisor.send_prompt(
                 self.request.identity.agent,
                 text,
-                auto_approve=self.request.auto_approve,
+                # The worker's own gate has nobody to ask. Tool approval is the parent's:
+                # TeamMiddleware asks it about every call, so a lead that is not in
+                # auto-approve must not make the worker refuse everything with "No decision".
+                auto_approve=True,
                 prompt_id=self._active_turn,
             )
             is None
