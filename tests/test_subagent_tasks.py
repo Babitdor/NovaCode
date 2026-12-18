@@ -449,10 +449,7 @@ def test_preview_joins_streamed_text_and_stays_bounded():
     assert len(entries) == st.MAX_PREVIEW_ENTRIES
 
 
-def test_preview_reads_like_the_main_transcript():
-    from rich.console import Console
-    from rich.text import Text
-
+def test_preview_blocks_fold_each_result_into_its_call():
     entries = [
         ("text", "## Findings\n\n- **two** hits\n", ""),
         # Two calls in flight at once: the results come back in the other order.
@@ -462,32 +459,75 @@ def test_preview_reads_like_the_main_transcript():
         ("error", "✗ no such file", "c2"),
         ("result", "✓ 2 matches", "c1"),
         ("result", "orphaned", "gone"),
+        ("result", "   ", "blank"),
         ("text", "Done.", ""),
     ]
-    cache: dict = {}
-    console = Console(width=60, record=True, color_system=None)
-    console.print(st.preview_renderable(entries, cache=cache, label=Text("researcher")))
-    lines = [line.rstrip() for line in console.export_text().splitlines()]
-
-    # Markdown is rendered, not shown as source, under the agent's name.
-    assert not any("##" in line or "**" in line for line in lines)
-    assert lines[0] == "  researcher"
-    assert any("two hits" in line for line in lines)
-    # One block per run of calls; each result sits on its own call's line.
-    at = lines.index("  3 tool calls")
-    assert lines[at - 1] == ""
-    assert lines[at + 1 : at + 6] == [
-        "  • grep(x)  — 2 matches",
-        "  • read(a.py)  — no such file",
-        "  • ls()",
-        "    ⎿ orphaned",
-        "",
+    blocks = st.preview_blocks(entries)
+    assert [(b.kind, b.text) for b in blocks] == [
+        ("text", "## Findings\n\n- **two** hits\n"),
+        ("tool", "grep(x)"),
+        ("tool", "read(a.py)"),
+        ("tool", "ls()"),
+        ("note", "orphaned"),  # Its call is gone; it stands alone. A blank one is dropped.
+        ("text", "Done."),
     ]
-    assert lines[at + 6 : at + 8] == ["  researcher", "  Done."]
-    # Unchanged prose is not rebuilt on the next update.
-    first = cache[entries[0]]
-    st.preview_renderable([*entries, ("tool", "ls()", "c4")], cache=cache)
-    assert cache[entries[0]] is first
+    by_call = {b.call_id: b.outcome for b in blocks if b.kind == "tool"}
+    assert by_call == {
+        "c1": ("result", "✓ 2 matches"),
+        "c2": ("error", "✗ no such file"),
+        "c3": None,  # Still running.
+    }
+    # Keys are stable while the list grows, which is what lets the screen update in place.
+    grown = st.preview_blocks([*entries, ("tool", "ls()", "c4")])
+    assert [b.key for b in grown[: len(blocks)]] == [b.key for b in blocks]
+
+
+def test_tool_details_keep_arguments_and_bounded_output():
+    details: dict[str, st.ToolDetail] = {}
+    # A result may arrive before its call is recorded; either one creates the entry.
+    st.record_detail(details, "error", "c1", output="x" * (st.MAX_PREVIEW_OUTPUT + 500))
+    st.record_detail(details, "tool", "c1", name="grep", args={"pattern": "todo"})
+    detail = details["c1"]
+    assert (detail.name, detail.args, detail.done, detail.is_error) == (
+        "grep",
+        {"pattern": "todo"},
+        True,
+        True,
+    )
+    assert detail.output.endswith("[output cut for the preview]")
+    assert len(detail.output) < st.MAX_PREVIEW_OUTPUT + 100
+    st.record_detail(details, "tool", "", name="no id")  # Nothing to key it by.
+    assert list(details) == ["c1"]
+    for index in range(st.MAX_PREVIEW_ENTRIES + 20):
+        st.record_detail(details, "tool", f"n{index}", name="ls")
+    assert len(details) == st.MAX_PREVIEW_ENTRIES
+    assert "c1" not in details  # The oldest go first.
+
+
+def test_a_remote_thread_keeps_its_calls_arguments_and_output():
+    details = st.remote_details(
+        [
+            {
+                "type": "ai",
+                "content": "Checking.",
+                "tool_calls": [{"name": "grep", "args": {"pattern": "requests"}, "id": "c1"}],
+            },
+            {
+                "type": "tool",
+                "content": [{"type": "text", "text": "Error: bad pattern"}],
+                "status": "error",
+                "tool_call_id": "c1",
+            },
+            {"type": "ai", "tool_calls": [{"name": "ls", "args": "oops", "id": "c2"}]},
+            "not a message",
+        ]
+    )
+    assert details["c1"].name == "grep"
+    assert details["c1"].args == {"pattern": "requests"}
+    assert (details["c1"].output, details["c1"].is_error) == ("Error: bad pattern", True)
+    assert details["c2"].args == {}
+    assert not details["c2"].done
+    assert st.remote_details(None) == {}
 
 
 def test_a_remote_thread_becomes_the_same_preview():

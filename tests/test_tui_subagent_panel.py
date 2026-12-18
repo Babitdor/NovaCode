@@ -5,10 +5,14 @@ from __future__ import annotations
 import asyncio
 import time
 from io import StringIO
+from typing import TYPE_CHECKING
 
 import pytest
 
 from novacode_cli import ui_events as ev
+
+if TYPE_CHECKING:
+    from textual.screen import Screen
 
 try:
     import textual  # noqa: F401
@@ -71,16 +75,30 @@ def _task(task_id: str, **kwargs) -> ev.SubagentTask:
     return ev.SubagentTask(**base)  # type: ignore[arg-type]
 
 
+def _preview_text(screen: Screen, width: int) -> str:
+    """Everything the preview draws, as plain text: each Static's own content."""
+    from rich.console import Console
+
+    console = Console(width=width, record=True, file=StringIO())
+    for widget in screen.query("#preview-body Static"):
+        visual = widget.visual
+        # Text becomes Textual Content; Markdown stays a Rich renderable.
+        if getattr(visual, "plain", None) is not None:
+            console.print(visual.plain, markup=False)
+        elif getattr(visual, "_renderable", None) is not None:
+            console.print(visual._renderable)
+    return console.export_text()
+
+
+@pytest.mark.timeout(90)
 @pytest.mark.parametrize("phase_kind", ["direct", "eval"])
 @pytest.mark.parametrize("size", [(120, 44), (55, 24)])
 async def test_local_task_opens_live_preview_without_leaking_details(
     phase_kind: str, size: tuple[int, int]
 ) -> None:
-    from rich.console import Console
     from textual.widgets import Static
 
     from novacode_cli.tui.screens import SubagentPreviewScreen
-    from novacode_cli.tui.widgets import CachedMarkdown
 
     app = _app()
     async with app.run_test(size=size) as pilot:
@@ -106,12 +124,14 @@ async def test_local_task_opens_live_preview_without_leaking_details(
         await pilot.pause()
         preview = app.screen
         assert isinstance(preview, SubagentPreviewScreen)
-        assert any(isinstance(body, CachedMarkdown) for body in preview._rendered.values())
+        # The agent's prose is the main page's message widget, under the agent's name.
+        assert len(list(preview.query("ChatMessage.user"))) == 1  # The task it was given.
+        messages = list(preview.query("ChatMessage.nova"))
+        assert len(messages) == 1
+        assert "reviewer" in str(messages[0]._header)
         await app._render(ev.SubagentPreview("a", "result", "2 matches", "c1"))
-        preview._refresh()
-        console = Console(width=size[0], record=True, file=StringIO())
-        console.print(preview.query_one("#preview-body", Static).visual._renderable)
-        rendered = console.export_text()
+        await preview._refresh()
+        rendered = _preview_text(preview, size[0])
         assert "Two hits." in rendered
         assert "**Two**" not in rendered
         assert "grep(secret)" in rendered
@@ -126,8 +146,108 @@ async def test_local_task_opens_live_preview_without_leaking_details(
         await pilot.press("enter")
         await pilot.pause()
         assert isinstance(app.screen, SubagentPreviewScreen)
-        assert "2 matches" in str(app.screen._shown)
+        assert "2 matches" in str(app.screen._state)
         await pilot.press("escape")
+
+
+@pytest.mark.timeout(90)
+async def test_preview_draws_calls_with_their_arguments_and_output() -> None:
+    """Fed the call's name, arguments and output, a row reads like the main page's."""
+    from novacode_cli.tui.code_mode_panel import CodeModePanel
+    from novacode_cli.tui.screens import SubagentPreviewScreen
+
+    app = _app()
+    async with app.run_test(size=(120, 44)) as pilot:
+        app._set_home_visible(visible=False)
+        await app._render(_task("a", phase_kind="direct", subagent_type="reviewer"))
+        await app._render(
+            ev.SubagentPreview(
+                "a", "tool", "grep(todo)", "c1", name="grep", args={"pattern": "todo"}
+            )
+        )
+        await app._render(
+            ev.SubagentPreview(
+                "a", "result", "✓ 2 matches", "c1", output="a.py:3: todo\nb.py:9: todo"
+            )
+        )
+        await app._render(
+            ev.SubagentPreview(
+                "a", "tool", "write_file(x.py)", "c2", name="write_file", args={"file_path": "x.py"}
+            )
+        )
+        await app._render(ev.SubagentPreview("a", "error", "✗ read-only", "c2", output="denied"))
+        await app._render(
+            ev.SubagentPreview("a", "tool", "ls()", "c3", name="ls", args={"path": "/"})
+        )
+        await pilot.pause()
+        app._open_subagent_preview("a")
+        await pilot.pause()
+        preview = app.screen
+        assert isinstance(preview, SubagentPreviewScreen)
+        grep, write, listing = preview.query(CodeModePanel)
+        # Done, with its own arguments and the full output behind the disclosure.
+        assert not grep.has_class("tool-active")
+        assert not grep.has_class("failed")
+        assert grep._output_text == "a.py:3: todo\nb.py:9: todo"
+        assert '"pattern": "todo"' in grep._source_text
+        # A failure is marked the same way, and an edit shows its own output rather
+        # than an empty diff (this preview is never sent the file record that fills one).
+        assert write.has_class("failed")
+        assert write._output_text == "denied"
+        assert write.output is None
+        # No result yet: still running.
+        assert listing.has_class("tool-active")
+
+
+@pytest.mark.timeout(90)
+async def test_ctrl_o_expands_the_previews_own_rows_not_the_page_behind_it() -> None:
+    from novacode_cli.tui.code_mode_panel import CodeModePanel
+
+    app = _app()
+    async with app.run_test(size=(110, 40)) as pilot:
+        app._set_home_visible(visible=False)
+        await app._render(_task("a", phase_kind="direct", subagent_type="reviewer"))
+        await app._render(ev.SubagentPreview("a", "tool", "ls()", "c1", name="ls", args={}))
+        await app._render(ev.SubagentPreview("a", "result", "", "c1", output="README.md"))
+        await pilot.pause()
+        app._open_subagent_preview("a")
+        await pilot.pause()
+        (panel,) = app.screen.query(CodeModePanel)
+        assert panel.collapsed
+        await pilot.press("ctrl+o")
+        await pilot.pause()
+        assert not panel.collapsed
+        assert not app._tools_expanded  # The transcript behind it was left alone.
+        await pilot.press("ctrl+o")
+        await pilot.pause()
+        assert panel.collapsed
+
+
+@pytest.mark.timeout(90)
+async def test_preview_updates_in_place_as_the_agent_works() -> None:
+    from novacode_cli.tui.code_mode_panel import CodeModePanel
+
+    app = _app()
+    async with app.run_test(size=(100, 40)) as pilot:
+        app._set_home_visible(visible=False)
+        await app._render(_task("a", phase_kind="direct", subagent_type="reviewer"))
+        await app._render(ev.SubagentPreview("a", "text", "Reading"))
+        await pilot.pause()
+        app._open_subagent_preview("a")
+        await pilot.pause()
+        preview = app.screen
+        (message,) = preview.query("ChatMessage.nova")
+        await app._render(ev.SubagentPreview("a", "text", " the code."))
+        await app._render(ev.SubagentPreview("a", "tool", "ls()", "c1", name="ls", args={}))
+        await preview._refresh()
+        # The same widgets, extended: streaming prose does not rebuild the page.
+        assert list(preview.query("ChatMessage.nova")) == [message]
+        assert "Reading the code." in message.raw_text
+        (panel,) = preview.query(CodeModePanel)
+        await app._render(ev.SubagentPreview("a", "result", "", "c1", output="README.md"))
+        await preview._refresh()
+        assert list(preview.query(CodeModePanel)) == [panel]
+        assert panel._output_text == "README.md"
 
 
 @pytest.mark.asyncio

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from rich.text import Text
@@ -75,6 +75,9 @@ TIME_COLUMN = 8
 MAX_ROWS = 200
 MAX_PHASES = 20
 MAX_PREVIEW_ENTRIES = 400
+#: A result's output kept for the preview: enough to read, bounded so 400 entries
+#: from a long run cannot hold megabytes per subagent.
+MAX_PREVIEW_OUTPUT = 6000
 
 #: Layout thresholds, named so the intent survives a later tweak.
 WIDE_PANEL = 70  # a pane this wide can afford a real model column
@@ -607,6 +610,54 @@ def panel_lines(
 PreviewEntry = tuple[str, str, str]
 
 
+@dataclass
+class ToolDetail:
+    """What the panel needs to draw one tool call the way the main page does.
+
+    The preview entries are one-line summaries; this is the call's name, its
+    arguments and its output, which the main page's tool row is built from.
+    """
+
+    name: str = ""
+    args: dict[str, Any] = field(default_factory=dict)
+    output: str = ""
+    is_error: bool = False
+    done: bool = False
+
+
+def bounded_output(output: object) -> str:
+    """A tool's text output, cut so a preview of many calls stays small."""
+    text = output if isinstance(output, str) else ""
+    if len(text) <= MAX_PREVIEW_OUTPUT:
+        return text
+    return text[:MAX_PREVIEW_OUTPUT] + "\n… [output cut for the preview]"
+
+
+def record_detail(
+    details: dict[str, ToolDetail],
+    kind: str,
+    call_id: str,
+    *,
+    name: str = "",
+    args: dict[str, Any] | None = None,
+    output: str = "",
+) -> None:
+    """Keep the data behind a preview entry, keyed by the call it belongs to.
+
+    A result may arrive before its call is recorded, so either one creates the entry.
+    """
+    if not call_id:
+        return
+    if kind == "tool":
+        detail = details.setdefault(call_id, ToolDetail())
+        detail.name, detail.args = name, dict(args or {})
+    elif kind in ("result", "error"):
+        detail = details.setdefault(call_id, ToolDetail())
+        detail.output, detail.is_error, detail.done = bounded_output(output), kind == "error", True
+    while len(details) > MAX_PREVIEW_ENTRIES:
+        del details[next(iter(details))]
+
+
 def append_preview(entries: list[PreviewEntry], kind: str, text: str, call_id: str = "") -> None:
     """Add one item, joining streamed text onto the text before it."""
     if kind == "text" and entries and entries[-1][0] == "text":
@@ -616,90 +667,85 @@ def append_preview(entries: list[PreviewEntry], kind: str, text: str, call_id: s
     del entries[:-MAX_PREVIEW_ENTRIES]
 
 
-def preview_renderable(
-    entries: list[PreviewEntry],
-    *,
-    markdown: Any = None,
-    cache: dict[PreviewEntry, Any] | None = None,
-    label: Text | None = None,
-    palette: Any = None,
-) -> Any:
-    """The preview body, laid out like the main transcript.
+@dataclass(frozen=True)
+class PreviewBlock:
+    """One thing the preview shows: the agent's prose, a tool call, or a note.
 
-    Prose is a message: the agent's name (``label``) over rendered Markdown. A
-    run of tool calls is one block under an "N tool calls" heading, one line per
-    call -- a bullet coloured by outcome, the call, then its result after a
-    dash -- which is how the main page's tool group draws them. A result is
-    matched to its call by ``call_id``; one with no call to sit beside (its call
-    was trimmed, or it never had an id) is hung on a line of its own.
-
-    ``markdown`` is the Markdown class to build prose with (the TUI passes its
-    caching one). ``cache`` keeps each prose renderable between calls: a preview
-    is rebuilt on every update, and only the entry still streaming has changed.
-    ``palette`` is the TUI's theme palette; plain colour names stand in without.
+    ``key`` identifies the block between refreshes, so the screen can update the
+    widget it already has instead of rebuilding the page.
     """
-    from itertools import groupby
 
-    from rich.console import Group
-    from rich.padding import Padding
+    key: tuple[str, str | int]
+    kind: str  # "text" | "tool" | "note" | "error"
+    text: str
+    call_id: str = ""
+    #: For a tool block: ``("result" | "error", one-line summary)`` once it answered.
+    outcome: tuple[str, str] | None = None
 
-    if markdown is None:
-        from rich.markdown import Markdown as markdown  # noqa: N813
 
-    ok = getattr(palette, "tool_ok", "green")
-    fail = getattr(palette, "tool_fail", "red")
-    pending = getattr(palette, "tool_pending", "yellow")
-    dim = getattr(palette, "dim", "dim")
+def preview_blocks(entries: list[PreviewEntry]) -> list[PreviewBlock]:
+    """The preview's blocks, in the order the agent did things.
 
+    A result is folded into the call it answers (matched by ``call_id``) and not shown
+    twice; one with no call to sit beside (its call was trimmed, or it never had an id)
+    stands alone as a note. Blank entries say nothing and are dropped.
+    """
     outcome = {cid: (kind, text) for kind, text, cid in entries if cid and kind != "tool"}
     called = {cid for kind, _, cid in entries if cid and kind == "tool"}
-    shown = [
-        e
-        for e in entries
-        # A result drawn on its call's line is not drawn again; blanks say nothing.
-        if (e[0] == "tool" or e[2] not in called) and e[1].strip()
-    ]
+    blocks: list[PreviewBlock] = []
+    for index, (kind, text, cid) in enumerate(entries):
+        if kind == "tool":
+            blocks.append(
+                PreviewBlock(("tool", cid or index), "tool", text, cid, outcome.get(cid))
+            )
+        elif kind == "text":
+            if text.strip():
+                blocks.append(PreviewBlock(("text", index), "text", text))
+        elif cid not in called and text.strip():
+            blocks.append(
+                PreviewBlock(("note", index), "error" if kind == "error" else "note", text)
+            )
+    return blocks
 
-    blocks: list[Any] = []
-    for is_prose, run in groupby(shown, key=lambda e: e[0] == "text"):
-        if is_prose:
-            for entry in run:
-                body = cache.get(entry) if cache is not None else None
-                if body is None:
-                    body = markdown(entry[1].strip())
-                    if cache is not None:
-                        cache[entry] = body
-                blocks.append(Group(label, body) if label is not None else body)
+
+def _message_text(message: dict[str, Any]) -> str:
+    """A thread message's text, whether its content is a string or a list of parts."""
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(
+            part if isinstance(part, str) else str(part.get("text") or "")
+            for part in content
+            if isinstance(part, (str, dict))
+        )
+    return str(content or "")
+
+
+def remote_details(messages: object) -> dict[str, ToolDetail]:
+    """The tool calls in an async agent's thread, with their arguments and output."""
+    details: dict[str, ToolDetail] = {}
+    for message in messages if isinstance(messages, list) else []:
+        if not isinstance(message, dict):
             continue
-        lines: list[Text] = []
-        calls = 0
-        for kind, text, cid in run:
-            if kind != "tool":
-                style = fail if kind == "error" else dim
-                lines.append(Text.assemble(("  ⎿ ", dim), (text.strip(), style)))
-                continue
-            calls += 1
-            result, detail = outcome.get(cid, ("", ""))
-            mark = fail if result == "error" else ok if result else pending if cid else dim
-            style = fail if result == "error" else dim
-            line = Text.assemble(("• ", f"bold {mark}"), (text.strip(), style))
-            # The summary's own ✓/✗ repeats what the bullet's colour already says.
-            if detail := detail.strip().lstrip("✓✗ "):
-                line.append(f"  — {detail}", style=style)
-            lines.append(line)
-        if calls:
-            lines.insert(0, Text(f"{calls} tool call{'' if calls == 1 else 's'}", style="bold"))
-        blocks.append(Group(*lines))
-    if cache is not None and len(cache) > 2 * MAX_PREVIEW_ENTRIES:
-        cache.clear()  # superseded streaming prefixes; the next call refills it
-
-    parts: list[Any] = []
-    for block in blocks:
-        if parts:
-            parts.append(Text(""))
-        # The transcript's own inset (ChatMessage and the tool group pad by 2).
-        parts.append(Padding(block, (0, 2)))
-    return Group(*parts)
+        if message.get("type") == "ai":
+            for call in message.get("tool_calls") or []:
+                if isinstance(call, dict):
+                    args = call.get("args")
+                    record_detail(
+                        details,
+                        "tool",
+                        str(call.get("id") or ""),
+                        name=str(call.get("name") or "tool"),
+                        args=args if isinstance(args, dict) else None,
+                    )
+        elif message.get("type") == "tool":
+            failed = str(message.get("status") or "success") != "success"
+            record_detail(
+                details,
+                "error" if failed else "result",
+                str(message.get("tool_call_id") or ""),
+                output=_message_text(message),
+            )
+    return details
 
 
 def remote_preview(messages: object) -> list[PreviewEntry]:
@@ -714,14 +760,7 @@ def remote_preview(messages: object) -> list[PreviewEntry]:
     for message in messages if isinstance(messages, list) else []:
         if not isinstance(message, dict):
             continue
-        content = message.get("content")
-        if isinstance(content, list):
-            content = "".join(
-                part if isinstance(part, str) else str(part.get("text") or "")
-                for part in content
-                if isinstance(part, (str, dict))
-            )
-        content = str(content or "")
+        content = _message_text(message)
         kind = message.get("type")
         if kind == "human":
             entries.append(("result", f"task: {content}", ""))

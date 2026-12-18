@@ -2721,6 +2721,9 @@ class NovaApp(App):
         #: What each row has done so far (task id -> preview entries), shown
         #: when the row is clicked.
         self._subagent_previews: dict[str, list[tuple[str, str]]] = {}
+        #: The name, arguments and output behind each preview's tool calls (task id ->
+        #: call id -> detail): what the preview needs to draw them like the main page.
+        self._subagent_details: dict[str, dict[str, subagent_tasks.ToolDetail]] = {}
         self._subagents_paint_timer: Any = None
         #: Monotonic deadline for the coalesced repaint. The coalescer is gated on
         #: this rather than on the timer handle, because the handle is cleared only
@@ -7098,6 +7101,11 @@ class NovaApp(App):
                 for key, log in self._subagent_previews.items()
                 if key in self._subagent_rows
             }
+            self._subagent_details = {
+                key: details
+                for key, details in self._subagent_details.items()
+                if key in self._subagent_rows
+            }
             self._inline_subagents = {
                 key: widget
                 for key, widget in self._inline_subagents.items()
@@ -7278,6 +7286,7 @@ class NovaApp(App):
         self._subagent_phase_order.clear()
         self._subagent_collapsed_phases.clear()
         self._subagent_previews.clear()
+        self._subagent_details.clear()
         self._subagents_collapsed = False
         self._subagents_stale = False
         self._subagents_rows_by_line = []
@@ -7394,7 +7403,7 @@ class NovaApp(App):
         label = self._agent_label(opened.subagent_type or "subagent")
         label.stylize("bold")
 
-        def snapshot() -> tuple[Text, str, list]:
+        def snapshot() -> tuple[Text, str, list, dict]:
             row = self._subagent_rows.get(task_id, opened)
             title = Text()
             title.append(f"{subagent_tasks.status_glyph(row.status)} ", style="cyan")
@@ -7405,7 +7414,12 @@ class NovaApp(App):
             title.append(f"  {row.status} · {elapsed} · {row.model or '—'}", style="dim")
             # An async row's description is its thread id, not a prompt.
             task = "" if row.phase_kind == "async" else (row.description or row.label)
-            return title, task, self._subagent_previews.get(task_id) or []
+            return (
+                title,
+                task,
+                self._subagent_previews.get(task_id) or [],
+                self._subagent_details.get(task_id) or {},
+            )
 
         screen = SubagentPreviewScreen(snapshot, label=label, palette=self._palette)
         self.push_screen(screen)
@@ -7441,6 +7455,7 @@ class NovaApp(App):
                 state = await client.threads.get_state(thread_id)
                 messages = (state.get("values") or {}).get("messages")
                 self._subagent_previews[task_id] = subagent_tasks.remote_preview(messages)
+                self._subagent_details[task_id] = subagent_tasks.remote_details(messages)
             except Exception as exc:  # noqa: BLE001 — a preview must never break the session
                 self._subagent_previews[task_id] = [
                     ("error", f"Could not read the agent's thread: {exc}", "")
@@ -20501,6 +20516,14 @@ class NovaApp(App):
             if row is not None and row.phase_kind != "team":
                 subagent_tasks.append_preview(
                     self._subagent_previews.setdefault(e.task_id, []), e.kind, e.text, e.call_id
+                )
+                subagent_tasks.record_detail(
+                    self._subagent_details.setdefault(e.task_id, {}),
+                    e.kind,
+                    e.call_id,
+                    name=e.name,
+                    args=e.args,
+                    output=e.output,
                 )
         elif isinstance(e, ev.UsageUpdate):
             if self.token_tracker is not None:

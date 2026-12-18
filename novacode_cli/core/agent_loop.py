@@ -58,6 +58,7 @@ from novacode_cli.core.subagent_tracking import (
 )
 from novacode_cli.core.subagent_tasks import (
     TASK_ID_METADATA_KEY,
+    bounded_output,
     task_from_async_entry,
     task_from_custom_event,
     task_from_sync_completion,
@@ -1879,7 +1880,11 @@ async def _handle_tool_message(
             _line = format_tool_result_preview(tool_name, tool_content, tool_status) or ""
             _failed = tool_status != "success" or _line.startswith("✗")
             yield ev.SubagentPreview(
-                preview_task_id, "error" if _failed else "result", _line, tool_call_id or ""
+                preview_task_id,
+                "error" if _failed else "result",
+                _line,
+                tool_call_id or "",
+                output=bounded_output(tool_content),
             )
 
     # Completed subagent (task tool)
@@ -2082,7 +2087,12 @@ async def _handle_tool_call_chunk(
             )
             if preview_task_id:
                 yield ev.SubagentPreview(
-                    preview_task_id, "tool", f"{icon} {display_str}", buffer_id or ""
+                    preview_task_id,
+                    "tool",
+                    f"{icon} {display_str}",
+                    buffer_id or "",
+                    name=buffer_name,
+                    args=parsed_args,
                 )
 
     if buffer_name == "task" and "subagent_type" in parsed_args:

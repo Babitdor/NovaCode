@@ -14,7 +14,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from rich.console import RenderableType
 from rich.text import Text
@@ -46,6 +46,9 @@ from novacode_cli.tui.auth_display import format_auth_indicator
 from novacode_cli.tui.decision_settings import DecisionSettings
 from novacode_cli.tui.palette import cached_palette
 from novacode_cli.tui.widgets import DEFAULT_THEME, NOVA_TOKYO_NIGHT
+
+if TYPE_CHECKING:
+    from textual.widget import Widget
 
 #: Prefix for the non-selectable rows in `ModelScreen` (provider headers and
 #: section labels). Provider ids in `MODEL_PRESETS` are bare words, so no
@@ -6727,83 +6730,179 @@ class BackgroundTasksScreen(ModalScreen[dict | None]):
 
 
 class SubagentPreviewScreen(ModalScreen[None]):
-    """What one subagent is doing: its text, tool calls and results, live.
+    """What one subagent is doing, drawn with the main page's own widgets.
 
-    Polls a snapshot rather than being pushed to: the app keeps collecting a
-    row's activity whether or not anyone is watching it.
+    The agent's prose is a ``ChatMessage`` under its name and each tool call is the
+    ``CodeModePanel`` row the main transcript shows, completed once its result
+    arrives, so a call reads the same here as it does there. Polls a snapshot
+    rather than being pushed to: the app keeps collecting a row's activity whether
+    or not anyone is watching it.
     """
 
-    BINDINGS = [("escape", "close", "Close")]
-    # A page, not a dialog: it fills the screen and is laid out like the main
-    # transcript (matching its padding and task-message styling).
-    # Its ids are its own so the app's #modal-box rules, which outrank any
-    # DEFAULT_CSS, cannot shrink it back into a box.
+    BINDINGS = [("escape", "close", "Close"), ("ctrl+o", "expand", "Expand output")]
+    # A page, not a dialog: it fills the screen. Its ids are its own so the app's
+    # #modal-box rules, which outrank any DEFAULT_CSS, cannot shrink it into a box.
     DEFAULT_CSS = """
     SubagentPreviewScreen #preview-page { width: 100%; height: 100%; background: $background; }
     SubagentPreviewScreen #preview-head { height: auto; padding: 0 2; background: $surface; }
-    SubagentPreviewScreen #preview-scroll { height: 1fr; padding: 1 2; }
-    SubagentPreviewScreen #preview-task {
-        height: auto; margin: 1 0; padding: 1 2;
-        border-left: none; background: $panel; color: $foreground;
-    }
+    SubagentPreviewScreen #preview-scroll { height: 1fr; padding: 0 2; }
     SubagentPreviewScreen #preview-body { height: auto; }
     SubagentPreviewScreen #preview-hint { height: auto; padding: 0 2; color: $text-muted; }
     """
 
     def __init__(self, snapshot: Any, *, label: Text | None = None, palette: Any = None) -> None:
-        """``snapshot()`` returns the current ``(title, task, preview entries)``.
+        """``snapshot()`` returns ``(title, task, preview entries[, tool details])``.
 
-        ``label`` heads each of the agent's messages, as its name does on the
-        main page; ``palette`` colours the tool lines from the active theme.
+        ``label`` heads each of the agent's messages, as its name does on the main
+        page. ``palette`` colours the notes from the active theme.
         """
         super().__init__()
         self._snapshot = snapshot
         self._label = label
         self._palette = palette
-        self._shown: list | None = None
-        self._rendered: dict = {}
+        self._state: Any = None
+        self._busy = False
+        self._expanded = False
+        # What is mounted: each block's key and signature, and its widget.
+        self._keys: list = []
+        self._sigs: list = []
+        self._widgets: list = []
 
     def compose(self) -> ComposeResult:
         with Vertical(id="preview-page"):
             yield Static("", id="preview-head")
             with VerticalScroll(id="preview-scroll"):
-                yield Static("", id="preview-task")
-                yield Static("", id="preview-body")
-            yield Static(Text("Esc · back to the session", style="dim"), id="preview-hint")
+                yield Vertical(id="preview-body")
+            hint = "ctrl+o · expand or fold every tool's output     Esc · back to the session"
+            yield Static(Text(hint, style="dim"), id="preview-hint")
 
-    def on_mount(self) -> None:
-        self._refresh()
+    async def on_mount(self) -> None:
+        await self._refresh()
         self.set_interval(0.5, self._refresh)
 
-    def _refresh(self) -> None:
-        from novacode_cli.core.subagent_tasks import preview_renderable
-        from novacode_cli.tui.widgets import CachedMarkdown
-
-        title, task, entries = self._snapshot()
-        self.query_one("#preview-head", Static).update(title)
-        if entries == self._shown:
+    async def _refresh(self) -> None:
+        if self._busy:  # A slow mount must not be overtaken by the next tick.
             return
-        self._shown = list(entries)
-        prompt = self.query_one("#preview-task", Static)
-        prompt.display = bool(task)
-        prompt.update(Text.assemble(("Task\n", "bold"), task))
+        self._busy = True
+        try:
+            await self._sync()
+        finally:
+            self._busy = False
+
+    async def _sync(self) -> None:
+        from novacode_cli.core.subagent_tasks import PreviewBlock, preview_blocks
+
+        title, task, entries, *rest = self._snapshot()
+        details = rest[0] if rest else {}
+        self.query_one("#preview-head", Static).update(title)
+        state = (task, list(entries), [(cid, d.done) for cid, d in details.items()])
+        if state == self._state:
+            return
+        self._state = state
+        blocks = preview_blocks(entries)
+        if task:
+            blocks.insert(0, PreviewBlock(("task", 0), "task", task))
+        if not blocks:
+            blocks = [PreviewBlock(("empty", 0), "empty", "No activity yet.")]
+        keys = [block.key for block in blocks]
+        sigs = [(block.text, block.outcome) for block in blocks]
+        body = self.query_one("#preview-body", Vertical)
         scroll = self.query_one("#preview-scroll", VerticalScroll)
         # Follow the output unless the reader has scrolled back to read.
         follow = scroll.scroll_offset.y >= scroll.max_scroll_y - 1
-        body = (
-            preview_renderable(
-                entries,
-                markdown=CachedMarkdown,
-                cache=self._rendered,
-                label=self._label,
-                palette=self._palette,
-            )
-            if entries
-            else Text("  No activity yet.", style="dim")
-        )
-        self.query_one("#preview-body", Static).update(body)
+        if keys[: len(self._keys)] != self._keys:  # Not an extension of what is shown.
+            await body.remove_children()
+            self._keys, self._sigs, self._widgets = [], [], []
+        for index, widget in enumerate(self._widgets):
+            if sigs[index] != self._sigs[index]:
+                self._update(widget, blocks[index], details)
+        fresh = [self._build(block, details) for block in blocks[len(self._widgets) :]]
+        if fresh:
+            await body.mount(*fresh)
+        self._keys, self._sigs, self._widgets = keys, sigs, [*self._widgets, *fresh]
         if follow:
             scroll.scroll_end(animate=False)
+
+    def _note(self, block: Any) -> Text:  # noqa: ANN401 - A PreviewBlock.
+        dim = getattr(self._palette, "dim", "dim")
+        fail = getattr(self._palette, "tool_fail", "red")
+        if block.kind == "empty":
+            return Text(f"  {block.text}", style=dim)
+        style = fail if block.kind == "error" else dim
+        return Text.assemble(("  ⎿ ", dim), (block.text.strip(), style))
+
+    def _build(self, block: Any, details: dict) -> Widget:  # noqa: ANN401 - A PreviewBlock.
+        from novacode_cli.tui.widgets import CachedMarkdown as Markdown
+        from novacode_cli.tui.widgets import ChatMessage
+
+        if block.kind == "task":
+            message = ChatMessage(Text("Task", style="bold"), "user")
+            message.update_body(Text(block.text))
+            return message
+        if block.kind == "text":
+            message = ChatMessage(self._label or Text("agent", style="bold"), "nova")
+            message.update_body(Markdown(block.text.strip()))
+            return message
+        if block.kind == "tool":
+            return self._tool_row(block, details.get(block.call_id))
+        return Static(self._note(block), markup=False)
+
+    def _update(self, widget: Widget, block: Any, details: dict) -> None:  # noqa: ANN401
+        from novacode_cli.tui.widgets import CachedMarkdown as Markdown
+
+        if block.kind == "text":
+            widget.update_body(Markdown(block.text.strip()))  # type: ignore[attr-defined]
+        elif block.kind == "tool":
+            self._finish_tool(widget, block, details.get(block.call_id))
+        elif isinstance(widget, Static):
+            widget.update(self._note(block))
+
+    def _tool_row(self, block: Any, detail: Any) -> Widget:  # noqa: ANN401
+        """The main page's own tool row for this call, once for each call."""
+        from novacode_cli.tui.code_mode_panel import CodeModePanel, ToolTiming
+        from novacode_cli.tui.diff_preview import DiffPreview
+
+        # When a call ran is not recorded here, so no duration is shown for it.
+        timing = ToolTiming(enabled=False)
+        if detail is not None and detail.name:
+            panel = CodeModePanel.for_call(
+                detail.name, detail.args, None, live=False, timing=timing
+            )
+        else:
+            panel = CodeModePanel.from_source(
+                "tool", "(arguments unavailable)", block.text.strip(), live=False, timing=timing
+            )
+        if isinstance(panel.output, DiffPreview):
+            # The edit's diff comes from a file record this preview never receives;
+            # show the call's own arguments and output instead of an empty diff.
+            panel.output = None
+        self._finish_tool(panel, block, detail)
+        panel.collapsed = not self._expanded
+        return panel
+
+    @staticmethod
+    def _finish_tool(panel: Widget, block: Any, detail: Any) -> None:  # noqa: ANN401
+        """Fill in a tool row once its result has arrived; until then it reads as running."""
+        if block.outcome is None and not (detail is not None and detail.done):
+            return
+        kind, summary = block.outcome or ("result", "")
+        summary = summary.strip().lstrip("✓✗ ")
+        done = detail is not None and detail.done
+        failed = kind == "error" or bool(done and detail.is_error)
+        panel.restore_result(  # type: ignore[attr-defined]
+            detail.output if done else summary, is_error=failed, preview=summary or None
+        )
+
+    def action_expand(self) -> None:
+        """ctrl+o, as on the main page, but for this page's rows: all open, or all folded.
+
+        The app's own ctrl+o acts on the transcript underneath, so it is taken here.
+        """
+        from novacode_cli.tui.code_mode_panel import CodeModePanel
+
+        self._expanded = not self._expanded
+        for panel in self.query(CodeModePanel):
+            panel.collapsed = not self._expanded
 
     def action_close(self) -> None:
         self.dismiss(None)

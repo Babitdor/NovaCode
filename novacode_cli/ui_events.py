@@ -207,6 +207,11 @@ class SubagentPreview:
     kind: str  # "text" | "tool" | "result" | "error" | "status"
     text: str = ""
     call_id: str = ""  # ties a "result"/"error" to the "tool" it answers
+    # What the panel needs to draw the call the way the main page does. Local only:
+    # the headless, pipe and phone feeds name their fields and never send these.
+    name: str = ""  # a "tool" entry's tool name
+    args: dict[str, Any] | None = None  # a "tool" entry's arguments
+    output: str = ""  # a "result"/"error" entry's output, cut to a bounded length
 
 
 @dataclass
