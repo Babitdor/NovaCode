@@ -120,6 +120,7 @@ async def test_enabled_bootstrap_registers_real_tools_and_scoped_legacy_roster(
     assert specs[0]["middleware"][-1].agent_name == "general-purpose"
     assert "read_file" in host.initial.capabilities["general-purpose"]
     assert "write_file" not in host.initial.capabilities["general-purpose"]
+    assert "search_tools" in host.initial.capabilities["general-purpose"]  # finds the board tools
     state = SessionState()
     state.session_id = "root"
     host.bind_session(state)

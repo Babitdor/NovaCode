@@ -86,3 +86,26 @@ async def test_manual_teams_do_not_autoclaim_pending_tasks(tmp_path: Path):
         "status"
     ] == "pending"
     await host.close()
+
+
+async def test_blocked_report_leaves_the_task_blocked_not_completed(tmp_path: Path):
+    adapter = ControlledAdapter()
+    host = TeamCoordinator(tmp_path, Identity("p", "r"), {"worktree": adapter}, swarm_enabled=True)
+    team = await host.request(host.lead, "team_create", {"name": "swarm", "swarm": True})
+    done = await host.request(
+        host.lead, "task_create", {"team_id": team["id"], "title": "a", "description": "do a"}
+    )
+    stuck = await host.request(
+        host.lead, "task_create", {"team_id": team["id"], "title": "b", "description": "do b"}
+    )
+    await host.spawn(host.lead, "Follow task constraints.", team["id"], mode="worktree")
+    await host.spawn(host.lead, "Follow task constraints.", team["id"], mode="worktree")
+    assert "BLOCKED" in adapter.handles[0].prompts[0]
+    await adapter.handles[0].event("idle", {"summary": "Implemented a; tests pass"})
+    await adapter.handles[1].event("idle", {"summary": "  blocked: I only have read_file"})
+    tasks = {
+        t["id"]: t["status"]
+        for t in (await host.request(host.lead, "task_list", {"team_id": team["id"]}))["tasks"]
+    }
+    assert tasks == {done["id"]: "completed", stuck["id"]: "blocked"}
+    await host.close()

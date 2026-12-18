@@ -120,3 +120,12 @@ async def test_two_coordinators_cannot_own_the_same_root(tmp_path: Path):
     finally:
         await first.close()
         await second.close()
+
+
+async def test_unknown_agent_type_error_lists_the_valid_types(tmp_path: Path):
+    coordinator = TeamCoordinator(tmp_path, Identity("p", "r"), {"default": AsyncMock()})
+    coordinator.capabilities = {"general-purpose": {"read_file"}, "code-explorer": set()}
+    team = await coordinator.request(coordinator.lead, "team_create", {"name": "test"})
+    with pytest.raises(TeamError, match="Available: code-explorer, general-purpose"):
+        await coordinator.spawn(coordinator.lead, "task", team["id"], agent_type="worker")
+    await coordinator.close()

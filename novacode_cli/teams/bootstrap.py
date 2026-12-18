@@ -14,7 +14,7 @@ from novacode_cli.teams.coordinator import TeamCoordinator
 from novacode_cli.teams.gateway import TEAM_TOOLS, Binding
 from novacode_cli.teams.host import TeamHost
 from novacode_cli.teams.middleware import TeamMiddleware
-from novacode_cli.teams.models import Adapter, Identity, SpawnRequest, TeamError
+from novacode_cli.teams.models import Adapter, Identity, SpawnRequest, TeamError, tool_name
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -144,10 +144,11 @@ def attach(  # noqa: PLR0915 - Ordered runtime assembly.
     from novacode_cli.teams.adapters.inprocess import InProcessAdapter
     from novacode_cli.teams.adapters.process import ProcessAdapter
 
-    common = set(ALWAYS_INCLUDED) | {"shell", "write_todos"}
+    # search_tools is how a worker finds the deferred team tools (task_*, messages);
+    # without it in the grant the broker refuses it and the worker has no board.
+    common = set(ALWAYS_INCLUDED) | {"shell", "write_todos", "search_tools"}
     capabilities = {
-        name: (common | {getattr(tool, "name", "") for tool in role_tools(spec)})
-        - blocked_filesystem(spec)
+        name: (common | {tool_name(tool) for tool in role_tools(spec)}) - blocked_filesystem(spec)
         for name, spec in specs.items()
     }
 
@@ -173,7 +174,7 @@ def attach(  # noqa: PLR0915 - Ordered runtime assembly.
             "system_prompt": spec.get("system_prompt"),
             "allowed_tools": sorted(capabilities.get(spec.get("name", ""), common)),
             "required_tools": sorted(
-                {getattr(tool, "name", "") for tool in role_tools(spec)} - blocked_filesystem(spec)
+                {tool_name(tool) for tool in role_tools(spec)} - blocked_filesystem(spec)
             ),
             "model_options": {
                 key: profile.get(key)

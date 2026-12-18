@@ -215,3 +215,60 @@ async def test_nova_worker_entrypoint_runs_canonical_loop_and_reports_usage(
         assert result["usage_turn"]
     finally:
         assert await handle.stop()
+
+
+def test_every_session_tool_has_a_name_workers_can_require():
+    """Plain-function tools (list_trash) once got the name "", so no worker could start."""
+    from novacode_cli.main import _session_tools
+    from novacode_cli.states.Session import SessionState
+    from novacode_cli.teams.models import tool_name
+
+    names = [tool_name(tool) for tool in _session_tools(SessionState(auto_approve=False))]
+    assert "list_trash" in names
+    assert all(names)
+
+
+async def test_next_turn_assigned_during_idle_event_keeps_its_state(tmp_path: Path):
+    """Swarm hands the next task out inside the idle event; resetting after it wiped that turn."""
+    from novacode_cli.teams.adapters.process import ProcessHandle
+
+    seen: dict[str, object] = {}
+
+    async def event(status: str, _metadata: dict) -> None:
+        if status == "idle":
+            handle._active_turn = "next-turn"  # what send() does for the next task
+
+    async def gateway(*_args: object) -> dict:
+        return {}
+
+    request = SpawnRequest(
+        Identity("p", "r", "w", "team"), "t", "fork", "general-purpose", tmp_path
+    )
+    handle = ProcessHandle(request, {"provider": "p", "model": "m"}, event, gateway)
+    handle.child = object()  # type: ignore[assignment]
+    handle._verified = True
+    handle._active_turn = "first-turn"
+    await handle._message("w", {"t": "turn_done", "ok": True})
+    seen["turn"] = handle._active_turn
+    assert seen["turn"] == "next-turn"
+
+
+async def test_worker_is_refused_when_memory_is_too_low(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import psutil
+
+    class Low:
+        available = 200 * 2**20
+
+    monkeypatch.setattr(psutil, "virtual_memory", Low)
+
+    async def event(*_args: object) -> None:
+        return None
+
+    adapter = ProcessAdapter({"provider": "p", "model": "m"}, argv=[sys.executable, "-c", ""])
+    request = SpawnRequest(
+        Identity("p", "r", "w", "team"), "t", "fork", "general-purpose", tmp_path
+    )
+    with pytest.raises(TeamError, match="200 MB of memory is free"):
+        await adapter.start(request, event, event)

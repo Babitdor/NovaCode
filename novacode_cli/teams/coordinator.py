@@ -278,7 +278,8 @@ class TeamCoordinator:
             message = "Team runtime is draining"
             raise TeamError(message)
         if self.capabilities and agent_type not in self.capabilities:
-            message = f"Unknown configured agent type: {agent_type}"
+            known = ", ".join(sorted(self.capabilities))
+            message = f"Unknown configured agent type: {agent_type}. Available: {known}"
             raise TeamError(message)
         if caller.agent != "lead":
             msg = "Only the lead may expand a team"
@@ -430,7 +431,14 @@ class TeamCoordinator:
                         "error": metadata.get("error", ""),
                         "lead_review_required": True,
                     }
-                    success = status == "idle" and bool(result["agent_report"])
+                    report = result["agent_report"]
+                    # A worker that could not do the task still goes idle with a
+                    # report; only its own BLOCKED marker tells the host.
+                    success = (
+                        status == "idle"
+                        and bool(report)
+                        and not report.lstrip().upper().startswith("BLOCKED")
+                    )
                     await self._db(
                         "update_task",
                         self.lead,
@@ -608,6 +616,8 @@ class TeamCoordinator:
                     f"{member.get('brief', '')}\n\nAssigned task {claimed['id']} "
                     f"(generation {claimed['generation']}): {claimed['title']}\n"
                     f"{claimed['description']}\nReport changes, verification and blockers. "
+                    "If you could not complete the task (missing tools, permissions or "
+                    "inputs), start your final report with the word BLOCKED and say why. "
                     "Do not merge or publish; the lead must review your report."
                 )
                 try:

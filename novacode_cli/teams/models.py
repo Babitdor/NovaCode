@@ -102,3 +102,8 @@ class Adapter(Protocol):
     ) -> AgentHandle:
         """Start without issuing model work until the host accepts the worker."""
         ...
+
+
+def tool_name(tool: object) -> str:
+    """Name of a LangChain tool or a plain function tool (which has only ``__name__``)."""
+    return getattr(tool, "name", None) or getattr(tool, "__name__", "")

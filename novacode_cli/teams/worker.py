@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from novacode_cli.teams.models import Identity, TeamError
+from novacode_cli.teams.models import Identity, TeamError, tool_name
 from novacode_cli.teams.protocol import MAX_CONTROL_BYTES, VERSION, encode_control
 
 
@@ -47,11 +47,20 @@ async def serve(bootstrap: dict[str, Any], output_fd: int) -> int:  # noqa: PLR0
             return bootstrap["model_options"][key]
         if key == "reasoning_effort":
             return bootstrap.get("reasoning_effort")
-        if key in {"agent_teams_enabled", "swarm_enabled"}:
+        if key in {"agent_teams_enabled", "swarm_enabled", "code_mode_enabled"}:
             return False
         return original_get(instance, key, default)
 
     NovaConfig.get = configured_get  # type: ignore[method-assign, assignment]
+    # Code Mode routes every action through `eval`, which the team broker refuses
+    # for workers; with it on a worker could only read files. The live flag is
+    # read straight from the profile file, so the overlay above cannot reach it.
+    from novacode_cli.config import nova_config
+
+    original_flag = nova_config._live_flag
+    nova_config._live_flag = lambda key, **kw: (
+        False if key == "code_mode_enabled" else original_flag(key, **kw)
+    )
     if bootstrap.get("factory"):
         # Factory specialists use one host-budgeted model. Optional background
         # scoring/learning must not create clients outside that exact role route.
@@ -114,7 +123,8 @@ async def serve(bootstrap: dict[str, Any], output_fd: int) -> int:  # noqa: PLR0
     tools = _session_tools(state)
     if "allowed_tools" in bootstrap:
         allowed = set(bootstrap["allowed_tools"])
-        tools = [tool for tool in tools if tool.name in allowed]
+        # Plain functions (e.g. list_trash) carry __name__, not a tool .name.
+        tools = [tool for tool in tools if tool_name(tool) in allowed]
     from novacode_cli.agents.agent_file import ALWAYS_INCLUDED, FilesystemToolFilter
 
     graph, backend = await asyncio.to_thread(

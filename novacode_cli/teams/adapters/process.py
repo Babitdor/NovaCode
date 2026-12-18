@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import sys
 import uuid
 from dataclasses import dataclass, fields, replace
@@ -25,6 +26,22 @@ if TYPE_CHECKING:
 
 
 MAX_RPC_REQUESTS = 16
+#: Free RAM a new worker needs: its process (~310 MB measured) plus the tests and
+#: tools it runs. Starting one below this is what got a benchmark OOM-killed.
+MIN_FREE_MB = int(os.environ.get("NOVA_TEAM_MIN_FREE_MB", "1200"))
+
+
+def require_free_memory() -> None:
+    """Refuse a new worker when the machine cannot afford it, before any worktree exists."""
+    import psutil
+
+    free = psutil.virtual_memory().available // 2**20
+    if free < MIN_FREE_MB:
+        msg = (
+            f"Only {free} MB of memory is free; a worker needs about {MIN_FREE_MB} MB. "
+            "Wait for a worker to finish or cancel one, then spawn again."
+        )
+        raise TeamError(msg)
 
 
 @dataclass
@@ -73,6 +90,7 @@ class ProcessAdapter:
         self, request: SpawnRequest, event: Callable, gateway: Callable
     ) -> ProcessHandle:
         """Negotiate identity and capabilities before submitting any model task."""
+        require_free_memory()
         info = None
         handle = None
         try:
@@ -273,24 +291,24 @@ class ProcessHandle:
             self._usage = message.get("usage", {})
             self._usage_turn = str(message.get("turn_id", ""))
         elif kind == "turn_done":
-            await self.event(
-                "idle" if message.get("ok") and not self._error else "failed",
-                {
-                    "full_output": "".join(self._output)
-                    if self._output
-                    else "\n".join(self._summary),
-                    "summary": "\n".join(self._summary)[-64000:],
-                    "error": self._error,
-                    "model": f"{self.bootstrap['provider']}:{self.bootstrap['model']}",
-                    "usage": self._usage or {"availability": "unavailable"},
-                    "usage_turn": self._usage_turn or uuid.uuid4().hex,
-                },
-            )
+            status = "idle" if message.get("ok") and not self._error else "failed"
+            report = {
+                "full_output": "".join(self._output) if self._output else "\n".join(self._summary),
+                "summary": "\n".join(self._summary)[-64000:],
+                "error": self._error,
+                "model": f"{self.bootstrap['provider']}:{self.bootstrap['model']}",
+                "usage": self._usage or {"availability": "unavailable"},
+                "usage_turn": self._usage_turn or uuid.uuid4().hex,
+            }
+            # Reset before awaiting: the idle event can hand this worker its next
+            # task (swarm), and send() sets the new turn's state. Clearing after the
+            # await wiped it, so every frame of the next turn failed validation.
             self._active_turn = None
             self._output.clear()
             self._output_bytes = 0
             self._summary.clear()
             self._error = ""
+            await self.event(status, report)
         elif kind == "interrupt":
             # Plans/questions remain the lead's job. Tool calls use team RPC.
             if self.child is not None:
