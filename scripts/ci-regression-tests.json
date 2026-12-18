@@ -191,6 +191,7 @@
   "tests/test_team_recovery.py": 1,
   "tests/test_team_runtime.py": 2,
   "tests/test_team_swarm.py": 2,
+  "tests/test_builtin_role_tools.py": 2,
   "tests/test_packaged_main_prompts.py": 1,
   "tests/test_core_prompt_subagents.py": 1,
   "tests/test_prompt_contracts.py": 1,

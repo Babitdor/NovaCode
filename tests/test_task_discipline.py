@@ -709,3 +709,38 @@ def test_a_healthy_history_is_left_alone() -> None:
     call = AIMessage(content="", tool_calls=[{"id": "c", "name": "ls", "args": {}}])
     ok = ToolMessage(content="a.py", tool_call_id="c")
     assert RepairToolCallsEachStep().before_model({"messages": [call, ok]}, None) is None
+
+
+def test_missing_check_nudge_names_the_files_left_unchecked() -> None:
+    history = [
+        HumanMessage(content="fix it"),
+        *_tool_step("edit_file", "a", {"file_path": "src/parse.py"}),
+        *_tool_step("write_file", "b", {"file_path": "src/dates.py"}),
+        AIMessage(content="Done"),
+    ]
+    nudge = _gate(history, todos=None)["messages"][0].content
+    assert nudge.startswith(td.VERIFY_GATE_MARKER)
+    assert "src/parse.py, src/dates.py" in nudge
+
+
+def test_failed_check_nudge_names_the_command_and_its_output() -> None:
+    output = "\n".join(
+        [f"noise {i}" for i in range(30)] + ["FAILED tests/test_x.py::test_a - assert 1 == 2"]
+    )
+    history = [
+        HumanMessage(content="fix it"),
+        *_tool_step("edit_file", "e", {"file_path": "x.py"}),
+        *_tool_step(
+            "bash",
+            "t",
+            {"command": "python -m   pytest tests/test_x.py -q"},
+            output,
+            status="error",
+        ),
+        AIMessage(content="Done"),
+    ]
+    nudge = _gate(history, todos=None)["messages"][0].content
+    assert "`python -m pytest tests/test_x.py -q`" in nudge  # Whitespace is normalized.
+    assert "FAILED tests/test_x.py::test_a - assert 1 == 2" in nudge
+    assert "noise 0" not in nudge  # Only the tail, not the whole log.
+    assert "rerun a focused check" in nudge

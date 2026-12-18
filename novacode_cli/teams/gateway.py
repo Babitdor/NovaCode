@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from langchain.tools import ToolRuntime, tool
 
@@ -56,7 +56,7 @@ async def team_delete(team_id: str) -> dict[str, Any]:
 async def spawn_agent(
     task: str,
     runtime: ToolRuntime,
-    mode: str = "default",
+    mode: Literal["default", "fork", "worktree", "remote"] = "default",
     team_id: str | None = None,
     agent_type: str = "general-purpose",
 ) -> dict[str, Any]:
@@ -167,7 +167,10 @@ async def task_claim(task_id: str, expected_version: int) -> dict[str, Any]:
 
 @tool
 async def task_update(
-    task_id: str, expected_version: int, status: str, result: dict[str, Any] | None = None
+    task_id: str,
+    expected_version: int,
+    status: Literal["completed", "failed", "blocked", "cancelled"],
+    result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Update your owned task with status and verification evidence."""
     return await request(

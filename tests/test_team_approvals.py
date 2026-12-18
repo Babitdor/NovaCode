@@ -373,3 +373,23 @@ async def test_refusals_the_worker_reports_block_the_task(tmp_path: Path):
     assert done["status"] == "blocked"
     assert "execute npm install" in done["result"]["reason"]
     await host.close()
+
+
+async def test_capability_and_policy_refusals_name_the_grant_and_the_rule(tmp_path: Path):
+    host, member = await setup_worker(tmp_path)
+    host.capabilities["general-purpose"] = {"read_file", "grep"}
+    outside = await host.authorize(
+        member, {"tool": "write_file", "args": {"file_path": "/a"}, "tool_call_id": "cap"}
+    )
+    assert not outside["allowed"]
+    assert "not granted to this general-purpose worker" in outside["reason"]
+    assert "Granted: grep, read_file" in outside["reason"]
+    assert "BLOCKED" in outside["reason"]
+    host.capabilities.clear()
+    denied = await host.authorize(
+        member, {"tool": "shell", "args": {"command": "ls"}, "tool_call_id": "deny"}
+    )
+    assert not denied["allowed"]
+    assert denied["reason"].startswith("Denied by policy (")
+    assert "hard rule" in denied["reason"]
+    await host.close()

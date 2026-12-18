@@ -145,10 +145,10 @@ class FilesystemToolFilter(AgentMiddleware):
     the others from the model and refuses a call to one anyway.
     """
 
-    def __init__(self, allowed: set[str]) -> None:
-        """Keep *allowed* of :data:`ALWAYS_INCLUDED`; block the rest."""
+    def __init__(self, allowed: set[str], *, also_block: frozenset[str] = frozenset()) -> None:
+        """Keep *allowed* of :data:`ALWAYS_INCLUDED`; block the rest, and *also_block*."""
         super().__init__()
-        self._blocked = set(ALWAYS_INCLUDED) - allowed
+        self._blocked = (set(ALWAYS_INCLUDED) - allowed) | set(also_block)
 
     def _bind(self, request: ModelRequest) -> ModelRequest:
         keep = [t for t in request.tools if getattr(t, "name", None) not in self._blocked]
@@ -158,8 +158,10 @@ class FilesystemToolFilter(AgentMiddleware):
         call = request.tool_call
         if call["name"] not in self._blocked:
             return None
+        keep = ", ".join(sorted(set(ALWAYS_INCLUDED) - self._blocked)) or "none"
         return ToolMessage(
-            f"{call['name']} is not in this agent's tools.",
+            f"{call['name']} is not available to this role. Your file and shell tools: {keep}. "
+            "Use one of those, or say this role cannot do the step.",
             tool_call_id=call["id"],
             name=call["name"],
             status="error",

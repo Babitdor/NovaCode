@@ -117,3 +117,22 @@ def test_backpressure_does_not_drop_unread_messages(tmp_path: Path):
     with pytest.raises(TeamError):
         store.send(first, team["id"], second.agent, "x" * 20000, "c")
     store.close()
+
+
+def test_task_board_errors_say_what_is_wrong_and_what_to_do_next(tmp_path: Path):
+    store, lead, team, member, other = setup_team(tmp_path)
+    task = store.create_task(lead, team["id"], "review", "check invariants")
+    claimed = store.claim(member, task["id"], 0)
+    with pytest.raises(TeamError, match="task_get") as conflict:
+        store.claim(other, task["id"], 0)
+    assert f"version {claimed['version']}" in str(conflict.value)
+    assert "owner" in str(conflict.value)
+    with pytest.raises(TeamError, match=rf"expected_version={claimed['version']}"):
+        store.update_task(member, task["id"], 0, "completed", {"evidence": "x"})
+    with pytest.raises(TeamError, match=r"owned by .* message the lead"):
+        store.update_task(other, task["id"], claimed["version"], "completed", {"evidence": "x"})
+    with pytest.raises(TeamError, match=r"Use one of: blocked, cancelled, completed, failed"):
+        store.update_task(member, task["id"], claimed["version"], "done")
+    done = store.update_task(member, task["id"], claimed["version"], "completed", {"ok": "yes"})
+    with pytest.raises(TeamError, match=r"already completed.*Create a new task"):
+        store.update_task(lead, task["id"], done["version"], "cancelled")

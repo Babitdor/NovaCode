@@ -6,6 +6,7 @@ import time
 from typing import TYPE_CHECKING
 
 import pytest
+from pydantic import ValidationError
 
 import novacode_cli.daemons.registry as reg
 from novacode_cli.tools import daemon_tool
@@ -60,8 +61,15 @@ class TestStartStatusStop:
         assert "name is required" in out
 
     def test_unknown_action(self):
-        out = daemon_tool.daemon.invoke({"action": "bogus", "name": "x"})
+        # The schema rejects it first; the runtime check is the backstop for direct calls.
+        out = daemon_tool.daemon.func(action="bogus", name="x")
         assert "unknown action" in out
+
+    def test_action_is_an_enum_in_the_schema(self):
+        enum = daemon_tool.daemon.args_schema.model_json_schema()["properties"]["action"]["enum"]
+        assert enum == ["start", "status", "logs", "stop", "list"]
+        with pytest.raises(ValidationError, match="Input should be 'start'"):
+            daemon_tool.daemon.invoke({"action": "bogus", "name": "x"})
 
 
 class TestListAndRegistry:

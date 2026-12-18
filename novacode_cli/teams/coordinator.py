@@ -34,6 +34,15 @@ from novacode_cli.teams.workspace import (
 )
 
 MAX_TASK_PAGE = 50
+
+
+def _names(granted: Any, limit: int = 25) -> str:  # noqa: ANN401 - Any collection of names.
+    """A bounded, sorted list of names for an error message the model will read."""
+    names = sorted(granted)
+    if not names:
+        return "none"
+    more = f" (+{len(names) - limit} more)" if len(names) > limit else ""
+    return ", ".join(names[:limit]) + more
 _AGENT_FIELDS = {
     "id",
     "team",
@@ -724,10 +733,14 @@ class TeamCoordinator:
             }
         allowed_tools = self.capabilities.get(member["name"])
         snapshot = member.get("capabilities")
-        if snapshot is not None and name not in snapshot:
-            return {"allowed": False, "reason": "Tool was not granted when this worker spawned"}
-        if allowed_tools is not None and name not in allowed_tools:
-            return {"allowed": False, "reason": "Tool is outside this teammate's capabilities"}
+        for granted in (snapshot, allowed_tools):
+            if granted is not None and name not in granted:
+                reason = (
+                    f"{name} is not granted to this {member['name']} worker. Granted: "
+                    f"{_names(granted)}. Do not retry it; report BLOCKED naming the tool, or "
+                    "ask the lead for a worker that has it."
+                )
+                return {"allowed": False, "reason": reason}
         if (
             not call_id
             or not isinstance(args, dict)
@@ -745,11 +758,12 @@ class TeamCoordinator:
         policy, generation = await asyncio.to_thread(self._policy_state)
         verdict = policy.evaluate(name, args)
         if verdict.tier == "deny":
-            return {
-                "allowed": False,
-                "reason": "Denied by parent approval policy",
-                "digest": digest,
-            }
+            detail = verdict.reason or verdict.rule or "no reason recorded"
+            reason = (
+                f"Denied by policy ({detail}). This is a hard rule, not a prompt: choose "
+                "another approach, or report BLOCKED naming this action."
+            )
+            return {"allowed": False, "reason": reason, "digest": digest}
         from novacode_cli.teams.workspace import write_boundary
 
         try:

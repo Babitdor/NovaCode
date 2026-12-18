@@ -19,8 +19,15 @@ class ProcessBudget:
     def reserve(self, key: str) -> None:
         """Reserve a unique slot atomically, including concurrent startups."""
         with self._lock:
-            if key in self._keys or len(self._keys) >= self.limit:
-                msg = "Process limit reached or duplicate reservation"
+            if key in self._keys:
+                msg = f"{key} already has a worker slot reserved; do not start it twice."
+                raise TeamError(msg)
+            if len(self._keys) >= self.limit:
+                msg = (
+                    f"Worker limit reached ({len(self._keys)} of {self.limit} running, "
+                    "shared with session tabs). Wait for one to finish or cancel one with "
+                    "cancel_agent, then spawn again."
+                )
                 raise TeamError(msg)
             self._keys.add(key)
 

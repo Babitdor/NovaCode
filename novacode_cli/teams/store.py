@@ -396,7 +396,12 @@ class TeamStore:
             value = self._get(caller, "task", key)
             self._active(caller, value["team"])
             if value["version"] != expected_version or value["status"] != "pending":
-                msg = "Task version conflict or task already claimed"
+                msg = (
+                    f"Task {key} is {value['status']} at version {value['version']} (owner: "
+                    f"{value.get('owner') or 'none'}); you asked for a pending task at version "
+                    f"{expected_version}. Re-read it with task_get and claim it with "
+                    f"expected_version={value['version']} only if it is pending."
+                )
                 raise TeamError(msg)
             for dependency in value["depends_on"]:
                 if self._get(caller, "task", dependency)["status"] != "completed":
@@ -426,19 +431,34 @@ class TeamStore:
             value = self._get(caller, "task", key)
             self._access(caller, value["team"])
             if value["version"] != expected_version:
-                msg = "Task version conflict"
+                msg = (
+                    f"Task {key} is at version {value['version']}, not {expected_version}. "
+                    f"Re-read it with task_get and retry with expected_version={value['version']}."
+                )
                 raise TeamError(msg)
             if caller.agent not in {"lead", value["owner"]}:
-                msg = "Task belongs to another agent"
+                msg = (
+                    f"Task {key} is owned by {value['owner'] or 'no one'}. Only its owner or "
+                    "the lead can update it; message the lead if it should move."
+                )
                 raise TeamError(msg)
             if status not in {"completed", "failed", "blocked", "cancelled"}:
-                msg = "Invalid task transition"
+                msg = (
+                    f"Cannot set a task's status to {status!r}. Use one of: blocked, "
+                    "cancelled, completed, failed."
+                )
                 raise TeamError(msg)
             if value["status"] not in {"pending", "running", "blocked"}:
-                msg = "Task is already terminal"
+                msg = (
+                    f"Task {key} is already {value['status']} and cannot change. "
+                    "Create a new task if more work is needed."
+                )
                 raise TeamError(msg)
             if status == "completed" and (value["status"] != "running" or not result):
-                msg = "Completion requires running ownership and evidence"
+                msg = (
+                    f"Cannot complete task {key}: it is {value['status']} (it must be running "
+                    "and claimed by you) and needs a non-empty result with evidence."
+                )
                 raise TeamError(msg)
             timestamp = time.time() if now is None else now
             if (

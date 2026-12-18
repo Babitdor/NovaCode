@@ -22,6 +22,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Literal
 
 from langchain.tools import tool
 
@@ -106,7 +107,7 @@ def _tail(path: Path, lines: int = 30) -> str:
 
 @tool
 def daemon(
-    action: str,
+    action: Literal["start", "status", "logs", "stop", "list"],
     name: str = "",
     command: str = "",
     cwd: str = "",

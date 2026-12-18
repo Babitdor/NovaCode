@@ -129,3 +129,21 @@ async def test_unknown_agent_type_error_lists_the_valid_types(tmp_path: Path):
     with pytest.raises(TeamError, match="Available: code-explorer, general-purpose"):
         await coordinator.spawn(coordinator.lead, "task", team["id"], agent_type="worker")
     await coordinator.close()
+
+
+def test_worker_limit_error_says_how_to_free_a_slot():
+    budget = ProcessBudget(1)
+    budget.reserve("a")
+    with pytest.raises(TeamError, match=r"1 of 1 running.*cancel_agent"):
+        budget.reserve("b")
+    with pytest.raises(TeamError, match="already has a worker slot"):
+        budget.reserve("a")
+
+
+def test_team_tool_schemas_carry_the_allowed_values():
+    from novacode_cli.teams.gateway import spawn_agent, task_update
+
+    mode = spawn_agent.tool_call_schema.model_json_schema()["properties"]["mode"]
+    assert mode["enum"] == ["default", "fork", "worktree", "remote"]
+    status = task_update.tool_call_schema.model_json_schema()["properties"]["status"]
+    assert status["enum"] == ["completed", "failed", "blocked", "cancelled"]

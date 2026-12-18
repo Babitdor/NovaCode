@@ -1,5 +1,8 @@
 # Failed-check recovery: executable specification
 
+> **Status (2026-12-18): superseded.** The gate described below is no longer experimental or opt-in. `NOVA_VERIFY_AFTER_EDIT` no longer exists: `TaskDisciplineMiddleware` (`novacode_cli/agents/task_discipline.py`) applies the verify-after-edit gate on every turn, once per user turn. Its reminder now names the failing command and the tail of its output, or the edited files that have no check. Kept for the acceptance scenarios and the trace evidence.
+
+
 Scope: the experimental `NOVA_VERIFY_AFTER_EDIT=1` gate. The benchmark trace
 audit found that an attempted check can be mistaken for successful verification;
 this change records the command outcome when it is available. It does not claim

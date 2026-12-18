@@ -229,8 +229,14 @@ def test_cannot_edit_bundled_claude_skill(skill_env):
 
 
 def test_unknown_action(skill_env):
-    result = _run("frobnicate", name="x")
+    # The schema rejects it first; the runtime check is the backstop for direct calls.
+    result = asyncio.run(skill_manage.coroutine(action="frobnicate", name="x"))
     assert "unknown action" in result
+
+
+def test_action_is_an_enum_in_the_schema():
+    schema = skill_manage.args_schema.model_json_schema()["properties"]["action"]
+    assert schema["enum"] == ["create", "patch", "edit", "delete", "history", "rollback"]
 
 
 def test_blank_name(skill_env):

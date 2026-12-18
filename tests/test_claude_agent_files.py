@@ -211,3 +211,14 @@ def test_project_scope_wins_before_execution_mode_filtering(
     else:
         assert [spec["description"] for spec in specs] == ["[project] PROJECT"]
         assert collect_user_async_agents() == []
+
+
+def test_refusal_lists_the_file_tools_the_role_does_have():
+    from novacode_cli.agents.agent_file import FilesystemToolFilter
+
+    mw = FilesystemToolFilter({"read_file", "grep"})
+    call = SimpleNamespace(tool_call={"name": "write_file", "id": "1"})
+    refused = mw.wrap_tool_call(call, lambda _r: "ran")
+    assert "write_file is not available to this role" in refused.content
+    assert "grep, read_file" in refused.content
+    assert "say this role cannot do the step" in refused.content

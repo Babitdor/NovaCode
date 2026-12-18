@@ -1534,7 +1534,27 @@ async def _iterate_agent_events(  # noqa: C901, PLR0912, PLR0915
                                 elif _i < len(_user_decisions):
                                     _final.append(_user_decisions[_i])
                                 else:
-                                    _final.append({"type": "reject", "message": "No decision"})
+                                    _asked = (
+                                        payload.get("action_requests", [])
+                                        if isinstance(payload, dict)
+                                        else []
+                                    )
+                                    _what = (
+                                        _asked[_i].get("name", "this action")
+                                        if _i < len(_asked) and isinstance(_asked[_i], dict)
+                                        else "this action"
+                                    )
+                                    _final.append(
+                                        {
+                                            "type": "reject",
+                                            "message": (
+                                                f"Not approved: nobody answered the request to "
+                                                f"run {_what}, so it did not run. Do not retry "
+                                                "it unchanged; take another approach, or say "
+                                                "what you could not do and why."
+                                            ),
+                                        }
+                                    )
                             _user_decisions = _final
                         hitl_response[interrupt_id] = {"decisions": _user_decisions}
                         if response.get("any_rejected") or any(

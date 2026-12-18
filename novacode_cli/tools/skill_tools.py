@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Literal
 
 from langchain.tools import tool
 
@@ -91,7 +92,7 @@ def _split_frontmatter(content: str) -> tuple[str, str]:
 
 @tool
 async def skill_manage(
-    action: str,
+    action: Literal["create", "patch", "edit", "delete", "history", "rollback"],
     name: str,
     description: str = "",
     body: str = "",

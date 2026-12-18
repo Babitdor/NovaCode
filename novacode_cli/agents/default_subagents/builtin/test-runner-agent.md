@@ -9,7 +9,7 @@ description: |
 
   It can run test-runner commands only (pytest, npm test, go test, cargo test, ...) and
   does not edit files.
-tools: ["run_tests"]
+tools: ["ls", "read_file", "glob", "grep", "run_tests"]
 async: "only"
 skill_names: ["testing", "pytest", "verification-before-completion"]
 ---

@@ -54,6 +54,7 @@ def build_specialist_graph(
         note: Anything the background form does differently from the prompt.
     """
     import novacode_cli.tools as nova_tools
+    from novacode_cli.agents.agent_file import FilesystemToolFilter, filesystem_allowlist
     from novacode_cli.agents.async_agents import _tools as background_tools
     from novacode_cli.agents.async_agents._mcp_tools import mcp_tools_for
     from novacode_cli.security.delegated_approval import DelegatedApprovalMiddleware
@@ -73,12 +74,27 @@ def build_specialist_graph(
     # unreachable MCP server yields fewer tools, never a graph that fails to
     # build (which would stop the whole server from starting).
     mcp = mcp_tools_for(declared)
+    # A tools list that names a file tool is an allowlist (as for an in-process agent):
+    # the ones it leaves out are taken away, so a read-only role cannot write because
+    # it has no write tool, not because its prompt says so. These agents are
+    # auto-approved, so approval is no backstop here.
+    file_filter = []
+    if (allowed_files := filesystem_allowlist(declared)) is not None:
+        # `task` starts a general-purpose helper that has every file tool, so leaving it
+        # in would hand a read-only role its write tools back.
+        file_filter = [FilesystemToolFilter(allowed_files, also_block=frozenset({"task"}))]
     return deepagents.create_deep_agent(
         name=name,
         model=build_async_agent_model(),
         tools=[*named, *mcp, *(extra_tools or [])],
         system_prompt=definition["prompt"] + BACKGROUND_NOTE + note,
         backend=FilesystemBackend(root_dir=str(workspace_root()), virtual_mode=True),
-        middleware=[AsyncModelOverrideMiddleware(), DelegatedApprovalMiddleware(), background_library(name, definition), *background_context_middleware()],
+        middleware=[
+            AsyncModelOverrideMiddleware(),
+            DelegatedApprovalMiddleware(),
+            *file_filter,
+            background_library(name, definition),
+            *background_context_middleware(),
+        ],
         context_schema=NovaAsyncContext,
     )

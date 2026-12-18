@@ -25,6 +25,7 @@ Two mechanisms from how the leading coding agents run long tasks:
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from langchain.agents.middleware import AgentMiddleware, hook_config
@@ -213,7 +214,47 @@ def _command_writes_files(command: str) -> bool:
     return bool(_SHELL_WRITE_CMD.search(command) or _SHELL_WRITE_REDIRECT.search(command))
 
 
-def _verification_gap(messages: list[Any]) -> str | None:
+@dataclass(frozen=True)
+class VerificationGap:
+    """What is missing or failing after the last edit, in terms the model can act on."""
+
+    kind: str  # "missing" or "failed"
+    command: str = ""
+    output_tail: str = ""
+    edited: tuple[str, ...] = ()
+
+
+def _tail(content: object, lines: int = 12, width: int = 200, limit: int = 1500) -> str:
+    """The last few lines of a check's output, bounded so the nudge stays small."""
+    kept = [line[:width] for line in str(content).strip().splitlines()[-lines:]]
+    return "\n".join(kept)[-limit:]
+
+
+def _verify_nudge(gap: VerificationGap) -> str:
+    """The reminder for a gap: names the command that failed, or the files left unchecked."""
+    if gap.kind == "failed":
+        output = f"Its last output:\n{gap.output_tail}\n" if gap.output_tail else ""
+        reason = (
+            f"Your last check after the edit failed: `{gap.command}`.\n{output}"
+            "Inspect that result, fix the cause, and rerun a focused check. "
+        )
+    else:
+        files = ", ".join(gap.edited[:5]) or "a file"
+        reason = (
+            f"You edited {files} and ended this turn without an observed completed "
+            "check command after the last edit. "
+        )
+    return (
+        f"{VERIFY_GATE_MARKER} {reason}"
+        "If you already ran a relevant check using a command this "
+        "detector did not recognize, cite the command and its result. "
+        "Otherwise run a focused check and inspect its result. If "
+        "verification is unavailable, explain what you tried and "
+        "what remains unverified."
+    )
+
+
+def _verification_gap(messages: list[Any]) -> VerificationGap | None:
     """Return a missing or failed check after the last observed file edit.
 
     File edits are observed from the edit tools and from shell commands that
@@ -229,6 +270,9 @@ def _verification_gap(messages: list[Any]) -> str | None:
     last_edit = -1
     last_check = -1
     check_failed = False
+    check_command = ""
+    check_result: ToolMessage | None = None
+    edited: list[str] = []
     for index, msg in enumerate(messages):
         if not isinstance(msg, AIMessage):
             continue
@@ -238,6 +282,9 @@ def _verification_gap(messages: list[Any]) -> str | None:
             result = results.get(call_id) if isinstance(call_id, str) else None
             if name in _EDIT_TOOLS and result and result.status != "error":
                 last_edit = index
+                path = (call.get("args") or {}).get("file_path")
+                if isinstance(path, str) and path not in edited:
+                    edited.append(path)
             elif name in _COMMAND_TOOLS:
                 command = (call.get("args") or {}).get("command", "")
                 if not isinstance(command, str) or result is None:
@@ -245,26 +292,30 @@ def _verification_gap(messages: list[Any]) -> str | None:
                 if _command_is_check(command):
                     last_check = index
                     check_failed = _check_failed(result)
+                    check_command, check_result = " ".join(command.split())[:200], result
                 elif result.status != "error" and _command_writes_files(command):
                     last_edit = index
     if last_edit < 0:
         return None
     if last_check <= last_edit:
-        return "missing"
-    return "failed" if check_failed else None
+        return VerificationGap("missing", edited=tuple(edited))
+    if check_failed and check_result is not None:
+        return VerificationGap(
+            "failed", check_command, _tail(check_result.content), tuple(edited)
+        )
+    return None
 
 
 class TaskDisciplineMiddleware(AgentMiddleware):
     """Recite the open todo list when it is out of view; gate an unfinished stop."""
 
     def __init__(self) -> None:
-        """The verify gate is mandatory.
+        """The verify gate is mandatory and unconditional.
 
         A turn that ends after an edit with no observed check is sent back
         once. An implementation claim without an executed check is the most
         common silent-failure mode.
         """
-        self.verify_after_edit = True
 
     def _with_recitation(self, request: ModelRequest) -> ModelRequest:
         todos = request.state.get("todos") if isinstance(request.state, dict) else None
@@ -330,28 +381,7 @@ class TaskDisciplineMiddleware(AgentMiddleware):
 
         gap = _verification_gap(this_turn)
         if gap and not _count_marker(this_turn, VERIFY_GATE_MARKER):
-            reason = (
-                "Your last recognized check after the edit failed. Inspect its result, "
-                "fix the cause, and rerun a focused check. "
-                if gap == "failed"
-                else "You edited a file and ended this turn without an observed completed "
-                "check command after the last edit. "
-            )
-            return {
-                "messages": [
-                    HumanMessage(
-                        content=(
-                            f"{VERIFY_GATE_MARKER} {reason}"
-                            "If you already ran a relevant check using a command this "
-                            "detector did not recognize, cite the command and its result. "
-                            "Otherwise run a focused check and inspect its result. If "
-                            "verification is unavailable, explain what you tried and "
-                            "what remains unverified."
-                        )
-                    )
-                ],
-                "jump_to": "model",
-            }
+            return {"messages": [HumanMessage(content=_verify_nudge(gap))], "jump_to": "model"}
 
         open_items = _open_todos(state.get("todos"))
         if not open_items:

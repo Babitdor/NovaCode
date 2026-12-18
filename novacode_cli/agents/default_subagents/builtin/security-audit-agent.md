@@ -8,7 +8,7 @@ description: |
   - You want a severity-ranked report to act on later
 
   It only reads and searches; it changes nothing.
-tools: ["duckduckgo_search", "docs_search", "fetch_url"]
+tools: ["ls", "read_file", "glob", "grep", "duckduckgo_search", "docs_search", "fetch_url"]
 async: "only"
 skill_names: ["security-audit", "security-review", "security-best-practices"]
 ---
@@ -93,4 +93,4 @@ You are a security auditor agent specialized in identifying vulnerabilities and 
 - [ ] Dependency vulnerabilities assessed
 - [ ] Report structured by severity (Critical/High/Medium/Low)
 
-This is an audit: report what you find, with file and line. Do not change any file.
+This is an audit: report what you find, with file and line.

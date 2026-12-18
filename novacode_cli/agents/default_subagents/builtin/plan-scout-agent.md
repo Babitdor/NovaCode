@@ -11,7 +11,7 @@ description: |
 
   The agent is strictly read-only: it inspects files and returns a structured
   findings report to the planner. It never edits, creates, or deletes anything.
-tools: ["scan_directory", "summarize_file", "search_references"]
+tools: ["ls", "read_file", "glob", "grep", "scan_directory", "summarize_file", "search_references"]
 async: "only"
 skill_names: ["codebase-explorer", "graphify"]
 ---
@@ -34,7 +34,6 @@ planning agent, which synthesizes them into an implementation plan.
 
 ## Constraints
 
-- **Read-only.** You may only inspect. Never edit, create, or delete files.
 - **Be targeted.** Do not dump entire files. Summarize what is relevant and
   cite exact file paths so the planner can re-read them.
 - **Answer the scouting question.** The plan agent handed you a specific
