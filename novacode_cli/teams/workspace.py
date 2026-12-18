@@ -42,7 +42,16 @@ READ_ONLY_TOOLS = frozenset(
 
 
 def reads_stay_inside(args: dict[str, Any], root: Path) -> bool:
-    """Whether every path a read-only call names stays inside *root* (symlinks resolved)."""
+    """Whether every path a read-only call names stays inside *root* (symlinks resolved).
+
+    A leading-slash path is virtual, as in the file backend: it is read from *root*,
+    except the routes that point elsewhere (``/memories/``, ``/skills/`` ...), which
+    are never inside it.
+    """
+    from novacode_cli.security.paths import virtual_relative_path
+    from novacode_cli.utils.backend_paths import VIRTUAL_ROUTES
+
+    routed = tuple(route.rstrip("/") for route in (*VIRTUAL_ROUTES, "/project-skills-"))
     root = root.resolve()
     for key in ("file_path", "path", "directory", "pattern"):
         raw = args.get(key)
@@ -53,9 +62,16 @@ def reads_stay_inside(args: dict[str, Any], root: Path) -> bool:
         if key == "pattern":
             continue
         candidate = Path(raw)
-        target = (
-            candidate if candidate.is_absolute() and candidate.drive else root / raw.lstrip("/\\")
-        )
+        if candidate.is_absolute() and candidate.drive:  # A real host path.
+            target = candidate
+        else:
+            posix = raw.replace("\\", "/")
+            if posix.startswith(routed):
+                return False
+            try:
+                target = root / virtual_relative_path(raw)
+            except ValueError:
+                return False
         try:
             if not target.resolve().is_relative_to(root):
                 return False

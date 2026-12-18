@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -343,8 +344,19 @@ async def test_reads_inside_the_worktree_never_ask_but_escapes_still_do(tmp_path
     assert (await host.authorize(worker, read("ls", "a", path="/")))["allowed"]
     assert (await host.authorize(worker, read("read_file", "b", file_path="css/a.css")))["allowed"]
     assert (await host.authorize(worker, read("glob", "c", pattern="**/*.py")))["allowed"]
-    outside = str(tmp_path.parent / "elsewhere" / "secret.txt")
-    assert not (await host.authorize(worker, read("read_file", "d", file_path=outside)))["allowed"]
+    assert (await host.authorize(worker, read("read_file", "v", file_path="/toolkit/a.py")))[
+        "allowed"
+    ]
+    # Routes that point outside the worktree are not "inside" it, whatever they look like.
+    for route in ("/memories/agent.md", "/skills/x/SKILL.md", "/project-memory/NOVA.md"):
+        assert not (await host.authorize(worker, read("read_file", route, file_path=route)))[
+            "allowed"
+        ]
+    if os.name == "nt":  # A real host path; on POSIX a leading slash is virtual.
+        outside = str(tmp_path.parent / "elsewhere" / "secret.txt")
+        assert not (await host.authorize(worker, read("read_file", "d", file_path=outside)))[
+            "allowed"
+        ]
     assert not (await host.authorize(worker, read("glob", "e", pattern="../../*")))["allowed"]
     assert not (await host.authorize(worker, read("read_file", "f", file_path="../x")))["allowed"]
     await host.close()

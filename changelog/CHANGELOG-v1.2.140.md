@@ -7,7 +7,7 @@ Agent teams and swarm are still experimental and off by default. Until now a swa
 ## Fixed
 
 - **Workers no longer fail with "No decision".** A worker has nobody to ask, so it now leaves tool approval to the lead, which asks you. Before, a lead without auto-approve made the worker refuse its own edits and commands before the lead was ever asked.
-- **Reads inside a worker's worktree never prompt.** `ls`, `read_file`, `glob`, `grep` and similar no longer ask, as in an ordinary session. A path that leaves the worktree, or a `..` in a pattern, still goes to your policy, and an explicit `read_file: ask` in your policy still wins.
+- **Reads inside a worker's worktree never prompt.** `ls`, `read_file`, `glob`, `grep` and similar no longer ask, as in an ordinary session. A path that leaves the worktree, a `..` in a pattern, or a route that points elsewhere (`/memories/`, `/skills/`, `/project-memory/`) still goes to your policy, and an explicit `read_file: ask` in your policy still wins.
 - **Edits inside a worker's own worktree never prompt** (`worktree` and `remote` workers). Deleting a file, writing outside the worktree and running shell commands still ask, and your deny rules still win over everything. Workers that share your real workspace (`default`, `fork`) still ask for every edit.
 - **A refused or expired approval can no longer pass as success.** Each refusal is recorded against the worker's task, including a call the worker had to refuse because no human could be reached. The task is marked `blocked` with the reason and `permission_denials`, even if the worker reports it is done, and the lead's inbox notice names the action.
 - **A worker that reports `BLOCKED` leaves its task blocked.**
