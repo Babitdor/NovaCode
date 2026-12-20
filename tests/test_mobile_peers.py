@@ -159,6 +159,14 @@ async def test_a_leader_lists_and_reaches_a_followers_sessions(monkeypatch):
         _, error = await rpc(leader, "respond_approval", {"id": "4343:n1", "approve": True})
         assert not error and follower_queue.get_nowait().text == "approve n1"
 
+        # The modes of a follower's session are the follower's, not the leader's.
+        from novacode_cli.tui import phone_modes
+
+        monkeypatch.setattr(phone_modes, "listing", lambda app, sid: [{"id": app, "sid": sid}])
+        leader.app, follower.app = "mine", "theirs"
+        modes, error = await rpc(leader, "read_modes", {"taskId": "4343:cli"})
+        assert not error and modes["modes"] == [{"id": "theirs", "sid": "root"}]
+
         # A session of the leader's own is still the leader's.
         await rpc(leader, "send_message", {"taskId": "cli", "text": "mine"})
         assert leader_queue.get_nowait().text == "mine"

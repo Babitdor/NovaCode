@@ -6097,6 +6097,8 @@ class NovaApp(App):
         session_id = str(getattr(state, "session_id", "") or pane.sid)
         for bridge in NovaApp._remote_topic_bridges(self):
             platform = getattr(getattr(bridge._config, "platform", None), "value", "telegram")
+            if platform == "mobile":
+                bridge.app = self  # the phone's mode switches act on this terminal
             try:
                 tid = await bridge.ensure_session_topic(pane.sid, session_id, pane.display_name)
                 if tid is None:
@@ -13444,13 +13446,18 @@ class NovaApp(App):
         if self._turn_running() or getattr(self, "_profile_ralph_session", None) is session:
             self.notify("Wait for the active agent to finish before switching.")
             return
+        self._set_agent_profile(profile)
+        self._w("#prompt", PromptInput).focus()
+
+    def _set_agent_profile(self, profile: str) -> None:
+        """Give the visible session another agent; the picker and a paired phone share this."""
+        session = self.session_state
         session.browser_mode_enabled = False
         session.serena_mode_enabled = False
         session.agent_profile = profile
         self._update_mode_badge()
         self._refresh_status()
         self._refresh_composer_info()
-        self._w("#prompt", PromptInput).focus()
 
     def _refresh_phone_badge(self) -> None:
         """Show, beside the composer, that NovaConnect is on and how many phones are online."""
@@ -13483,18 +13490,21 @@ class NovaApp(App):
 
     @on(Button.Pressed, "#code-mode-toggle")
     async def _code_mode_toggle_pressed(self, event: Button.Pressed) -> None:
-        from novacode_cli.config.nova_config import NovaConfig
-
         event.stop()
-        enabled = not self._code_mode_enabled
         try:
-            await asyncio.to_thread(lambda: NovaConfig().set_code_mode_enabled(enabled))
+            await self._set_code_mode(not self._code_mode_enabled)
         except OSError as exc:
             self.notify(f"Could not save Code Mode preference: {exc}", severity="error")
             return
+        self.query_one("#prompt", PromptInput).focus()
+
+    async def _set_code_mode(self, enabled: bool) -> None:
+        """Save and show Code Mode; the button and a paired phone share this."""
+        from novacode_cli.config.nova_config import NovaConfig
+
+        await asyncio.to_thread(lambda: NovaConfig().set_code_mode_enabled(enabled))
         self._code_mode_enabled = enabled
         self._refresh_code_mode_toggle()
-        self.query_one("#prompt", PromptInput).focus()
 
     def _refresh_freehand_toggle(self) -> None:
         self.query_one("#freehand-toggle", Button).set_class(self._freehand_enabled, "enabled")
@@ -13506,19 +13516,22 @@ class NovaApp(App):
 
     @on(Button.Pressed, "#freehand-toggle")
     async def _freehand_toggle_pressed(self, event: Button.Pressed) -> None:
-        from novacode_cli.config.nova_config import NovaConfig
-
         event.stop()
-        enabled = not self._freehand_enabled
         try:
-            await asyncio.to_thread(lambda: NovaConfig().set_freehand_enabled(enabled))
+            await self._set_freehand(not self._freehand_enabled)
         except OSError as exc:
             self.notify(f"Could not save Freehand preference: {exc}", severity="error")
             return
+        self.query_one("#prompt", PromptInput).focus()
+
+    async def _set_freehand(self, enabled: bool) -> None:
+        """Save and show Freehand; the button and a paired phone share this."""
+        from novacode_cli.config.nova_config import NovaConfig
+
+        await asyncio.to_thread(lambda: NovaConfig().set_freehand_enabled(enabled))
         self._freehand_enabled = enabled
         self._refresh_freehand_toggle()
         self.notify("Freehand on: one bash tool, self-managed context." if enabled else "Freehand off.")
-        self.query_one("#prompt", PromptInput).focus()
 
     def _refresh_caveman_toggle(self) -> None:
         toggle = self.query_one("#caveman-toggle", Button)

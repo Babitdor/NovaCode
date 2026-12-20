@@ -237,5 +237,6 @@
   "tests/test_image_preview.py": 5,
   "tests/test_agent_profiles.py": 8,
   "tests/test_dispatch_failure_hints.py": 3,
-  "tests/test_mobile_peers.py": 6
+  "tests/test_mobile_peers.py": 6,
+  "tests/test_phone_modes.py": 3
 }

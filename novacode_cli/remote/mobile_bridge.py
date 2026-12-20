@@ -68,6 +68,8 @@ ROUTE_KEY = {
     "read_task": "taskId",
     "read_item": "taskId",
     "send_message": "taskId",
+    "read_modes": "taskId",
+    "set_mode": "taskId",
     "read_image": "id",
     "respond_approval": "id",
 }
@@ -143,6 +145,7 @@ class MobileBridge:
         self._sent: OrderedDict[str, None] = OrderedDict()  # client ids of sends already taken
         self._menu: list[dict] = []
         self._push: asyncio.TimerHandle | None = None
+        self.app = None  # the terminal (NovaApp), once it shares its sessions: the modes are its
         self._runner: web.AppRunner | None = None
         self._ready = asyncio.Event()
         self._connected = False
@@ -184,6 +187,7 @@ class MobileBridge:
             previous._menu,
             previous._approvals,
         )
+        self.app = previous.app
         for feed in self._feeds.values():
             feed.on_change = self._changed
 
@@ -667,9 +671,22 @@ class MobileBridge:
             return {"ok": True}
         if name == "send_message":
             return await self._send(args)
+        if name in ("read_modes", "set_mode"):
+            return await self._modes(name, args)
         if name in ("list_jobs", "job_logs", "stop_job", "restart_job"):
             return self._job_tool(name, args)
         raise ValueError(f"{name} is not available from NovaCode")
+
+    async def _modes(self, name: str, args: dict) -> dict:
+        """The composer's modes (Plan, Lite, Code Mode …): what they are, or one changed."""
+        sid = self._feed_of(args.get("taskId")).sid
+        if self.app is None:
+            raise ValueError("This NovaCode has no modes to switch from the phone.")
+        from novacode_cli.tui import phone_modes
+
+        if name == "set_mode":
+            return {"modes": await phone_modes.change(self.app, sid, args.get("id"), args.get("value"))}
+        return {"modes": await asyncio.to_thread(phone_modes.listing, self.app, sid)}
 
     def _enqueue(self, message: RemoteMessage) -> None:
         try:
