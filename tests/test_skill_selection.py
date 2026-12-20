@@ -288,8 +288,11 @@ def test_real_graph_discloses_candidate_body_and_reference_in_order(tmp_path: Pa
                 "",
                 tool_calls=[
                     {
-                        "name": "skills_read_resource",
-                        "args": {"name": "textual", "path": "reference.md"},
+                        "name": "call_tool",
+                        "args": {
+                            "name": "skills_read_resource",
+                            "arguments": {"name": "textual", "path": "reference.md"},
+                        },
                         "id": "reference",
                     }
                 ],
@@ -308,4 +311,4 @@ def test_real_graph_discloses_candidate_body_and_reference_in_order(tmp_path: Pa
     assert "REFERENCE_BODY" not in outputs["load"]
     assert "REFERENCE_BODY" in outputs["reference"]
     assert "skills_read_resource" not in model.bound[0]
-    assert "skills_read_resource" in model.bound[2]
+    assert model.bound[2] == model.bound[0]

@@ -1096,15 +1096,18 @@ class ContextCompactionMiddleware(AgentMiddleware):
         todos: object = None,
         restored: str = "",
     ) -> HumanMessage:
+        from novacode_cli.agents.tool_dispatch import carried_tools
         from novacode_cli.context.task_progress import render_task_progress, task_progress
 
         progress = task_progress(head, todos)
+        tools_note, tools_record = carried_tools(head)
         said = user_messages(head, budget_chars=limits.keep * 2)
         parts = [_continuation_framing(tail_kept=True)]
         if said:
             parts.append(_historical_user_requests(said))
         parts.append(summary)
         parts.append(render_task_progress(progress))
+        parts.append(tools_note)
         parts.append(restored)
         parts.append(_rehydration_note())
         files = [
@@ -1133,6 +1136,7 @@ class ContextCompactionMiddleware(AgentMiddleware):
                 "user_messages": said,
                 "history_files": files,
                 "user_content_blocks": blocks,
+                **tools_record,
             },
         )
 

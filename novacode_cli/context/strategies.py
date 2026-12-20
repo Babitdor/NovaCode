@@ -258,6 +258,11 @@ def _collapse_turn(
         f"[Collapsed earlier work: {sum(isinstance(m, ToolMessage) for m in loop)} tool calls. "
         "Saved results can be read back with read_file.]\n" + "\n".join(shown)
     )
+    from novacode_cli.agents.tool_dispatch import carried_tools
+
+    tools_note, _ = carried_tools(loop)
+    if tools_note:
+        digest += f"\n{tools_note}"
 
     in_loop = {id(m) for m in loop}
     kept = [m for m in turn if id(m) not in in_loop]

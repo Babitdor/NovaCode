@@ -6,8 +6,8 @@ including skill loading, commands, and file edits. Explicit approval-policy deni
 remain enforced; this does not change workspace grants, tool allowlists, or the
 main session's approval setting.
 
-These tools are discoverable through `search_tools`; their schemas are loaded
-when needed rather than added to every model request.
+These tools are discoverable through `search_tools`; their schemas are shown
+when found rather than added to every model request.
 
 ## NotebookEditTool
 
@@ -99,24 +99,27 @@ application's terminal or an operating-system screenshot.
 The standalone agent server includes enabled inspection tools and MCP routing.
 Cron tools require the interactive session's scheduler queue.
 
-## Tool search variants
+## Tool search
 
-Nova exposes two local callable implementations using the requested variant
-identifiers. They work across providers; they are not Anthropic server-side
-`type` declarations:
+`search_tools(query, queries=[], limit=5, offset=0)` finds tools and subagents by
+capability, exact or partial name, wildcard (`github_*`) or regex (`re:^git_.*`,
+at most 200 characters, with an execution deadline). A page holds at most 50 hits.
+Each hit lists its arguments, and its full schema when the one-line form leaves
+something out.
 
-- `tool_search_tool_regex_20251119(query, limit=5, offset=0)`: case-insensitive
-  Python regex syntax over names, descriptions and argument documentation.
-  Patterns are limited to 200 characters and run under an execution deadline.
-- `tool_search_tool_bm25_20251119(query, limit=5, offset=0)`: independent BM25
-  ranking over the same catalog. Queries are limited to 500 characters and do
-  not load embedding models or download weights.
+With Code Mode off, a found tool runs through `call_tool(name, arguments)`. The
+tool list sent to the model therefore stays the same, which keeps the provider's
+prompt cache valid. Nova rewrites the call to the real tool before anything else
+sees it, so approvals, policies, Plan Mode, history and the interface all use the
+real name. `call_tool` runs nothing itself: an unknown name is an error. Tools
+activated by a skill, and every tool in Serena mode, are still added to the list.
 
-Both variants load the matched schemas for the next model call, including after
-checkpoint restoration. Nova retains its local pagination limit of 50 per page.
-`search_tools` remains a compatible hybrid-search entry point for existing
-prompts and saved sessions. Both new variants reject string numbers for integer
-arguments even on providers without native constrained decoding.
+Tools of an MCP server that connects after the session started are searchable too,
+and calling one asks for approval under its own name like any other tool.
+
+When a conversation is compacted, the summary lists up to 20 found tools with
+their arguments, those already used first, so they can be called without another
+search.
 
 See [Anthropic's native tool search contract](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool)
 for the corresponding provider-side tool types and their different API limits.

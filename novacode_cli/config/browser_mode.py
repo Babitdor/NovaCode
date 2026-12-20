@@ -19,6 +19,7 @@ RESEARCH_TOOLS = (
             "duckduckgo_search",
             "fetch_url",
             "search_tools",
+            "call_tool",  # Runs nothing itself; the real tool is checked by name.
             "tool_search",
             "skills_search",
             "skills_load",

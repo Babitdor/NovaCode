@@ -502,6 +502,42 @@ class MCPMiddleware(AgentMiddleware):
             tool_call_id=request.tool_call["id"], status="error",
         )
 
+    def _resolve(self, request):
+        """``(request, refusal)`` for a call by name, asking first for a late tool.
+
+        Approvals are configured per name when the graph is built, so a tool whose
+        server connected later has none. ToolNode does not know it either (``tool``
+        is None), which is how it is recognised; Code Mode sets ``tool`` itself
+        after its own approval.
+        """
+        call = request.tool_call
+        target = next((t for t in self.tools if t.name == call["name"]), None)
+        if target is None:
+            return request, None
+        if request.tool is None:
+            from langchain_core.messages import ToolMessage
+            from langgraph.types import interrupt
+
+            from novacode_cli.hitl.interrupts import _format_interrupt_description
+
+            action = {
+                "name": call["name"],
+                "args": call["args"],
+                "description": _format_interrupt_description(call, request.state, request.runtime),
+            }
+            review = {"action_name": call["name"], "allowed_decisions": ["approve", "reject"]}
+            answer = interrupt({"action_requests": [action], "review_configs": [review]})
+            decision = answer["decisions"][0]
+            if decision["type"] != "approve":
+                reason = decision.get("message") or (
+                    f"User rejected the tool call for `{call['name']}`. The tool was not "
+                    "executed. Do not retry it unless the user explicitly requests it."
+                )
+                return request, ToolMessage(
+                    content=reason, name=call["name"], tool_call_id=call["id"], status="error"
+                )
+        return request.override(tool=target), None
+
     def wrap_tool_call(self, request, handler):
         """Route generic execution through downstream middleware, synchronously."""
         if request.tool_call["name"] == "MCPTool" and not self._tools_discovered:
@@ -510,8 +546,8 @@ class MCPMiddleware(AgentMiddleware):
             request.tool_call["name"] != "MCPTool"
             or (request.tool_call.get("args") or {}).get("action") != "call"
         ):
-            target = next((t for t in self.tools if t.name == request.tool_call["name"]), None)
-            return handler(request.override(tool=target) if target else request)
+            request, refusal = self._resolve(request)
+            return refusal or handler(request)
         from novacode_cli.mcp.generic import bounded_result, routed_request
 
         try:
@@ -532,8 +568,8 @@ class MCPMiddleware(AgentMiddleware):
             request.tool_call["name"] != "MCPTool"
             or (request.tool_call.get("args") or {}).get("action") != "call"
         ):
-            target = next((t for t in self.tools if t.name == request.tool_call["name"]), None)
-            return await handler(request.override(tool=target) if target else request)
+            request, refusal = self._resolve(request)
+            return refusal or await handler(request)
         from novacode_cli.mcp.generic import bounded_result, routed_request
 
         try:

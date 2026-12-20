@@ -692,7 +692,10 @@ async def _compact_conversation(
         from novacode_cli.agents.context_compaction import user_content_blocks, user_messages
         from novacode_cli.context.task_progress import render_task_progress, task_progress
 
+        from novacode_cli.agents.tool_dispatch import carried_tools
+
         said = user_messages(head, 0)
+        tools_note, tools_record = carried_tools(head)
         progress = task_progress(head, state.values.get("todos"))
         protected = _historical_user_requests(said)
         body = "\n\n".join(
@@ -703,6 +706,7 @@ async def _compact_conversation(
                     protected,
                     summary,
                     render_task_progress(progress),
+                    tools_note,
                     _rehydration_note(),
                     archive_note,
                 ],
@@ -719,6 +723,7 @@ async def _compact_conversation(
                 "nova_task_progress": progress,
                 "history_files": [str(archived)] if archived else [],
                 "user_content_blocks": blocks,
+                **tools_record,
             },
         )
         # Also clear any prior auto-summarization event.

@@ -2035,6 +2035,10 @@ async def _handle_tool_call_chunk(
         return
     if not isinstance(parsed_args, dict):
         parsed_args = {"value": parsed_args}
+    # The stream shows the model's own call; everything downstream knows the real tool.
+    from novacode_cli.agents.tool_dispatch import unwrap_call
+
+    buffer_name, parsed_args = unwrap_call(buffer_name, parsed_args)
 
     async for _e in _drain_flush(flush_text):
         yield _e

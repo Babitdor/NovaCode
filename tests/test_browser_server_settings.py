@@ -160,9 +160,10 @@ async def test_real_graph_discovery_and_revocation_with_previously_loaded_schema
     model = RecordingModel(
         responses=[
             call("search_tools", "search", {"query": "*"}),
-            call(snapshot.name, "first", {}),
+            call("call_tool", "first", {"name": snapshot.name}),
             AIMessage("Findings recorded"),
             call(snapshot.name, "revoked", {}),
+            call("call_tool", "revoked-too", {"name": snapshot.name}),
             AIMessage("No access"),
         ]
     )
@@ -179,16 +180,16 @@ async def test_real_graph_discovery_and_revocation_with_previously_loaded_schema
     try:
         await graph.ainvoke({"messages": [HumanMessage("Read the site")]}, config)
         assert calls == ["read"]
-        assert snapshot.name in model.bound[1]
+        assert snapshot.name not in model.bound[1]  # runs through call_tool
         NovaConfig().set_browser_mode_servers([])
         result = await graph.ainvoke({"messages": [HumanMessage("Read it again")]}, config)
         assert calls == ["read"]
         assert snapshot.name not in model.bound[-1]
-        revoked = next(
-            message
+        revoked = {
+            message.tool_call_id: message.status
             for message in result["messages"]
-            if isinstance(message, ToolMessage) and message.tool_call_id == "revoked"
-        )
-        assert revoked.status == "error"
+            if isinstance(message, ToolMessage) and message.tool_call_id.startswith("revoked")
+        }
+        assert revoked == {"revoked": "error", "revoked-too": "error"}
     finally:
         active_plan_session.reset(token)

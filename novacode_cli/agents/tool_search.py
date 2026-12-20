@@ -10,8 +10,13 @@ Tool schemas and specialist rosters load on demand, independently of provider:
 * ``search_tools`` finds the rest (one tool: names, wildcards, ``re:`` regex and
   plain-language hybrid search shared with skills) and loads them: a tool is loaded once a ``search_tools`` result names it or the model
   has called it. Successful structured results are matched to their calls and
-  retained in checkpoints. Compaction drops visibility when that evidence leaves
-  context; rediscovery restores it. Search uses the owning execution's inventory.
+  retained in checkpoints. Search uses the owning execution's inventory.
+* The bound list stays fixed, so the provider's prompt cache holds: a found tool
+  runs through ``call_tool``, which is rewritten to the real tool before anything
+  else sees it (see ``tool_dispatch``). Where ``call_tool`` is not offered, loaded
+  tools are bound instead.
+* A compaction summary lists the found tools with their arguments, so they stay
+  callable without another search.
 
 Every tool stays registered with the graph, so a call to one that is not bound
 still executes; only the schemas sent to the model shrink.
@@ -19,6 +24,7 @@ still executes; only the schemas sent to the model shrink.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -29,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import ToolRuntime  # noqa: TC002 - Pydantic resolves runtime annotations.
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 from pydantic import ConfigDict, Field, StrictStr
 
@@ -40,9 +46,16 @@ from novacode_cli.agents.provider_caching import (
     unsupported_native_feature,
 )
 from novacode_cli.agents.serena_mode import serena_mode_enabled
+from novacode_cli.agents.tool_dispatch import (
+    CALL_TOOL,
+    LOAD_RECORD,
+    as_dispatched,
+    build_call_tool,
+    load_records,
+    translate_calls,
+)
 from novacode_cli.agents.tool_search_variants import (
     REGEX_TOOL,
-    SEARCH_VARIANTS,
     SearchInput,
     parameter_text,
     regex_matches,
@@ -62,6 +75,7 @@ if TYPE_CHECKING:
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain_core.tools import BaseTool
 
+    from novacode_cli.mcp.middleware import MCPMiddleware
     from novacode_cli.skills.refreshing_middleware import RefreshingSkillsMiddleware
 
 logger = logging.getLogger("nova.tool_search")
@@ -104,6 +118,7 @@ CORE_TOOLS = frozenset(
         "skills_search",
         "skills_load",
         "search_tools",
+        CALL_TOOL,
         "memory_search",
         # The prompt delegates background work proactively and collects it with
         # one short wait, so starting, checking and waiting stay bound.
@@ -139,9 +154,6 @@ DESCRIPTIONS = {
 }
 
 LOADED_MARKER = "Loaded tools:"
-#: Tools whose result can load others with a LOADED_MARKER line: the search,
-#: and create_artifact, whose natural next step is update_artifact.
-LOADING_TOOLS = frozenset({"search_tools", "tool_search", "create_artifact"}) | SEARCH_VARIANTS
 MAX_SEARCH_LIMIT = 50
 MAX_QUERIES = 5
 MAX_SIGNATURE_HITS = 8
@@ -149,7 +161,8 @@ MAX_ANTHROPIC_BREAKPOINTS = 4
 MAX_INVENTORY_CHARS = 2_000
 MAX_INVENTORY_GROUPS = 10
 MAX_GROUP_CHARS = 1_000
-LOAD_RECORD = "nova_tool_search"
+#: Full schemas one search may list; a hit past it keeps its one-line signature.
+MAX_SCHEMA_CHARS = 12_000
 
 
 class RuntimeSearchInput(SearchInput):
@@ -182,6 +195,40 @@ def _alias(tool: Any) -> str:
     return name[len(server) + 1 :] if server and name.startswith(f"{server}_") else ""
 
 
+def _full_schema(tool: Any, shown: str) -> str:
+    """A tool's parameter schema as JSON, or "" when the signature already says it all."""
+    if tool is None:
+        return ""
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+
+    try:
+        schema = convert_to_openai_tool(tool).get("function", {}).get("parameters", {})
+    except (TypeError, ValueError):
+        return ""
+    text = json.dumps(schema, ensure_ascii=False, separators=(",", ":"), default=str)
+    complete = '"description"' not in text and not any(c in shown for c in "{…")
+    return "" if complete else text
+
+
+def _tool_lines(hits: list[dict], schemas: dict[str, Any], *, arguments: bool) -> list[str]:
+    """One entry per tool hit, with its arguments and, while there is room, its schema."""
+    lines: list[str] = []
+    room = MAX_SCHEMA_CHARS
+    for h in hits:
+        lines.append(f"- `{h['name']}`: {first_sentence(h['description'], 200)}")
+        if not (arguments and h.get("signature")):
+            continue
+        lines.append(f"  args: {h['signature']}")
+        schema = _full_schema(schemas.get(h["name"]), h["signature"])
+        # The first one always fits, however large: searching its exact name must work.
+        if schema and (len(schema) <= room or room == MAX_SCHEMA_CHARS):
+            lines.append(f"  schema: {schema}")
+            room -= len(schema)
+        elif schema:
+            lines.append("  (search this exact name for its full schema)")
+    return lines
+
+
 def _with_description(tool: BaseTool | dict, description: str) -> BaseTool | dict:
     """Copy descriptions without mutating registered objects or function schemas."""
     if isinstance(tool, dict):
@@ -192,53 +239,8 @@ def _with_description(tool: BaseTool | dict, description: str) -> BaseTool | dic
 
 
 def loaded_capabilities(messages: list[Any]) -> set[tuple[str, str]]:
-    """Typed schema visibility from calls and their successful structured results.
-
-    Old text-only discovery reports remain readable, but require rediscovery.
-    A marker embedded in tool output is never a loading instruction.
-    """
-    loaded: set[tuple[str, str]] = set()
-    calls: dict[str, str] = {}
-    for msg in messages:
-        if isinstance(msg, AIMessage):
-            for call in msg.tool_calls or []:
-                call_id = call.get("id")
-                if isinstance(call_id, str):
-                    calls[call_id] = call["name"]
-                loaded.add(("tool", call["name"]))
-                if call["name"] in {"task", "start_async_task"}:
-                    agent = call.get("args", {}).get("subagent_type")
-                    if isinstance(agent, str):
-                        loaded.add(("subagent", agent))
-        elif isinstance(msg, ToolMessage):
-            expected = calls.pop(msg.tool_call_id, None)
-            if (
-                msg.status == "error"
-                or msg.name not in LOADING_TOOLS
-                or expected != msg.name
-                or not isinstance(msg.artifact, dict)
-            ):
-                continue
-            record = msg.artifact.get(LOAD_RECORD)
-            if (
-                not isinstance(record, dict)
-                or type(record.get("version")) is not int
-                or record["version"] != 1
-            ):
-                continue
-            capabilities = record.get("capabilities")
-            if not isinstance(capabilities, list):
-                continue
-            for capability in capabilities:
-                if (
-                    isinstance(capability, dict)
-                    and isinstance(capability.get("kind"), str)
-                    and capability.get("kind") in {"tool", "subagent"}
-                    and isinstance(capability.get("name"), str)
-                    and capability["name"]
-                ):
-                    loaded.add((capability["kind"], capability["name"]))
-    return loaded
+    """Typed capabilities loaded by calls and their successful structured results."""
+    return set(load_records(messages))
 
 
 def loaded_names(messages: list[Any]) -> set[str]:
@@ -319,12 +321,14 @@ class ToolSearchMiddleware(AgentMiddleware):
         deferred_subagents: dict[str, str] | None = None,
         async_subagents: set[str] | None = None,
         skills: RefreshingSkillsMiddleware | None = None,
+        mcp: MCPMiddleware | None = None,
     ) -> None:
         """``deferred_subagents``: name -> description, hidden from ``task`` until found."""
         super().__init__()
         self._deferred_subagents = deferred_subagents or {}
         self._async_subagents = async_subagents or set()
         self._skills = skills
+        self._mcp = mcp
         self._frequent: set[str] | None = None  # read once, then frozen
         self._warmed: tuple[str, ...] | None = None
         self._synonyms_failed = False
@@ -343,10 +347,18 @@ class ToolSearchMiddleware(AgentMiddleware):
                     "and offset page results. Each hit lists its arguments (* = required). "
                     "If unsure of the wording, send other phrasings in `queries` "
                     "(synonyms, verbs): one call searches all of them. "
-                    "Found schemas load next step; approvals still apply."
+                    "Run a found tool with call_tool (inside eval: tools.call, or mcp.call "
+                    "for MCP tools); approvals still apply."
                 ),
-            )
+            ),
+            build_call_tool(),
         ]
+
+    def _with_late(self, tools: Sequence[Any]) -> list[Any]:
+        """``tools`` plus those of MCP servers that connected after the graph was built."""
+        names = {_name(tool) for tool in tools}
+        late = self._mcp.tools if self._mcp else ()
+        return [*tools, *(tool for tool in late if tool.name not in names)]
 
     @staticmethod
     def _discovery_tools(tools, *, browsing: bool) -> list[Any]:
@@ -354,7 +366,7 @@ class ToolSearchMiddleware(AgentMiddleware):
         return [
             tool
             for tool in tools
-            if _name(tool)
+            if _name(tool) not in {"", CALL_TOOL}
             and (
                 not browsing
                 or browser_tool_allowed(
@@ -394,6 +406,13 @@ class ToolSearchMiddleware(AgentMiddleware):
             for name, description in sorted(self._deferred_subagents.items())
             if not browsing
         ]
+
+    @staticmethod
+    def _schemas(tools: dict[str, Any]) -> dict[str, Any] | None:
+        """Tools whose full schemas a result should list: none when ``eval`` describes them."""
+        from novacode_cli.config.nova_config import live_code_mode_enabled
+
+        return None if "eval" in tools and live_code_mode_enabled() else tools
 
     def _warm(self, tools: Sequence[Any], model: Any = None) -> None:  # noqa: ANN401
         """Build the search index in the background, once per inventory.
@@ -447,7 +466,7 @@ class ToolSearchMiddleware(AgentMiddleware):
         queries: list[str] | None = None,
     ) -> tuple[str, dict]:
         """Use the owning run's inventory, including its activated skill aliases."""
-        tools = {_name(tool): tool for tool in runtime.tools}
+        tools = {_name(tool): tool for tool in self._with_late(runtime.tools)}
         if self._skills is not None:
             resolved = self._skills._resolve_tools(runtime.state.get("messages", []), runtime)
             for name, tool in resolved.items():
@@ -458,6 +477,7 @@ class ToolSearchMiddleware(AgentMiddleware):
             offset,
             catalog=self._catalog_for(list(tools.values())),
             queries=queries,
+            schemas=self._schemas(tools),
         )
 
     async def _asearch(
@@ -469,7 +489,7 @@ class ToolSearchMiddleware(AgentMiddleware):
         queries: list[str] | None = None,
     ) -> tuple[str, dict]:
         """Resolve async skill aliases in the same invocation context."""
-        tools = {_name(tool): tool for tool in runtime.tools}
+        tools = {_name(tool): tool for tool in self._with_late(runtime.tools)}
         if self._skills is not None:
             resolved = await self._skills._aresolve_tools(
                 runtime.state.get("messages", []), runtime
@@ -482,6 +502,7 @@ class ToolSearchMiddleware(AgentMiddleware):
             offset,
             catalog=self._catalog_for(list(tools.values())),
             queries=queries,
+            schemas=self._schemas(tools),
         )
 
     #: ``re:<pattern>`` (or ``regex:``) matches names, descriptions and parameters by regex.
@@ -597,6 +618,7 @@ class ToolSearchMiddleware(AgentMiddleware):
         *,
         catalog: list[dict],
         queries: list[str] | None = None,
+        schemas: dict[str, Any] | None = None,
     ) -> tuple[str, dict]:
         """Find and load available tools and subagents.
 
@@ -607,6 +629,7 @@ class ToolSearchMiddleware(AgentMiddleware):
             limit: Results per page (1-50).
             offset: Number of matches to skip to reach another page.
             catalog: Metadata from the owning invocation's current tool inventory.
+            schemas: Tools by name, to list the full schema a signature abbreviates.
         """
         if not 1 <= limit <= MAX_SEARCH_LIMIT or offset < 0:
             message = "limit must be between 1 and 50, and offset must be nonnegative."
@@ -639,12 +662,8 @@ class ToolSearchMiddleware(AgentMiddleware):
             ), {}
         tools = [h for h in hits if h["kind"] == "tool"]
         agents = [h for h in hits if h["kind"] == "subagent"]
-        lines = []
-        for h in tools:
-            lines.append(f"- `{h['name']}`: {first_sentence(h['description'], 200)}")
-            # Arguments let a hit be called without a describe; a long browse would bloat.
-            if h.get("signature") and len(hits) <= MAX_SIGNATURE_HITS:
-                lines.append(f"  args: {h['signature']}")
+        # Arguments let a hit be called without a describe; a long browse would bloat.
+        lines = _tool_lines(tools, schemas or {}, arguments=len(hits) <= MAX_SIGNATURE_HITS)
         for agent in agents:
             name = agent["name"]
             dispatch = "start_async_task" if name in self._async_subagents else "task"
@@ -663,7 +682,10 @@ class ToolSearchMiddleware(AgentMiddleware):
         return result, {
             LOAD_RECORD: {
                 "version": 1,
-                "capabilities": [{"kind": hit["kind"], "name": hit["name"]} for hit in hits],
+                "capabilities": [
+                    {"kind": h["kind"], "name": h["name"], "signature": h.get("signature", "")}
+                    for h in hits
+                ],
             }
         }
 
@@ -777,8 +799,13 @@ class ToolSearchMiddleware(AgentMiddleware):
             # Provider search must never reintroduce the host-only inventory.
             return request.override(tools=code_mode_surface(request.tools))
         self._warm(request.tools, request.model)
-        capabilities = loaded_capabilities(request.messages)
-        loaded = {name for kind, name in capabilities if kind == "tool"}
+        # With call_tool on offer the list stays fixed; found tools run through it.
+        dispatch = any(_name(tool) == CALL_TOOL for tool in request.tools)
+        loaded = (
+            set()
+            if dispatch
+            else {name for kind, name in loaded_capabilities(request.messages) if kind == "tool"}
+        )
         # Skill snapshots activate their optional schemas without a second search.
         # Ordinary registered tools remain independently searchable.
         for message in request.messages:
@@ -823,6 +850,8 @@ class ToolSearchMiddleware(AgentMiddleware):
         deferred: list[Any] = []
         for tool in sorted(request.tools, key=_name):
             (bound if _name(tool) in keep else deferred).append(tool)
+        if not deferred:
+            bound = [tool for tool in bound if _name(tool) != CALL_TOOL]
         browsing = browser_mode_enabled()
         # Search results carry specialist details; discovery never rewrites task's schema.
         hidden = [] if (browsing or serena) else sorted(self._deferred_subagents)
@@ -845,9 +874,14 @@ class ToolSearchMiddleware(AgentMiddleware):
             f'wildcards such as "{"*snapshot*" if browsing else "playwright_*"}", '
             "limit and offset inspect further results. "
             'A "re:<pattern>" query matches by regex. '
-            "Search loads schemas, not permission. Normal approvals and execution policy "
-            "still apply. Never guess arguments: load the schema first. "
-            "After compaction, search again for schemas no longer available."
+            + (
+                "Run a found tool with call_tool(name, arguments); it is not added to your "
+                "tool list. "
+                if dispatch
+                else "Search loads schemas, not permission. "
+            )
+            + "Normal approvals and execution policy still apply. "
+            "Never guess arguments: search first."
         )[:MAX_INVENTORY_CHARS]
         blocks = (
             [dict(block) for block in request.system_message.content_blocks]
@@ -892,6 +926,8 @@ class ToolSearchMiddleware(AgentMiddleware):
         tools = []
         hidden = [] if browser_mode_enabled() else sorted(self._deferred_subagents)
         for tool in sorted(inventory, key=_name):
+            if _name(tool) == CALL_TOOL:  # the provider loads found tools itself
+                continue
             if route == "anthropic" and _name(tool) == REGEX_TOOL:
                 continue
             shortened = self._shorten(tool, hidden)
@@ -910,6 +946,14 @@ class ToolSearchMiddleware(AgentMiddleware):
             tools.append({"type": "tool_search"})
         return request.override(tools=tools, model_settings=settings)
 
+    def _send(self, request: ModelRequest, handler: Callable) -> Any:  # noqa: ANN401
+        sent = as_dispatched(self._apply(request))
+        return translate_calls(handler(sent), sent, self._with_late(request.tools))
+
+    async def _asend(self, request: ModelRequest, handler: Callable) -> Any:  # noqa: ANN401
+        sent = as_dispatched(self._apply(request))
+        return translate_calls(await handler(sent), sent, self._with_late(request.tools))
+
     def wrap_model_call(
         self,
         request: ModelRequest,
@@ -919,7 +963,7 @@ class ToolSearchMiddleware(AgentMiddleware):
         if self._frequent is None:
             self._frequent = set()
         try:
-            return handler(self._apply(request))
+            return self._send(request, handler)
         except Exception as exc:
             if (
                 self._route_key(request) in self._portable_routes
@@ -931,7 +975,7 @@ class ToolSearchMiddleware(AgentMiddleware):
             ):
                 raise
             self._portable_routes.add(self._route_key(request))
-            return handler(self._apply(request))
+            return self._send(request, handler)
 
     async def awrap_model_call(
         self,
@@ -941,7 +985,7 @@ class ToolSearchMiddleware(AgentMiddleware):
         """Bind only core, frequent and loaded tools."""
         await self._read_frequent(request)
         try:
-            return await handler(self._apply(request))
+            return await self._asend(request, handler)
         except Exception as exc:
             if (
                 self._route_key(request) in self._portable_routes
@@ -953,4 +997,4 @@ class ToolSearchMiddleware(AgentMiddleware):
             ):
                 raise
             self._portable_routes.add(self._route_key(request))
-            return await handler(self._apply(request))
+            return await self._asend(request, handler)

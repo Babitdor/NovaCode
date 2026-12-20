@@ -44,7 +44,7 @@ def prepare(extra=()):
 
 def test_there_is_one_search_tool_not_three():
     middleware, _ = prepare()
-    assert [t.name for t in middleware.tools] == ["search_tools"]
+    assert [t.name for t in middleware.tools] == ["search_tools", "call_tool"]
 
 
 @pytest.mark.parametrize("query", ["Solstice", "re:Solstice"])
@@ -54,8 +54,10 @@ def test_results_load_real_schemas_and_parameter_descriptions(query):
     assert "database_records" in result
     messages = history(result)
     assert "database_records" in loaded_names(messages)
-    bound = middleware._apply(request.override(messages=messages)).tools
-    assert database_records in bound
+    assert "Solstice collection identifier" in result
+    before = [t.name for t in middleware._apply(request).tools]
+    after = middleware._apply(request.override(messages=messages)).tools
+    assert [t.name for t in after] == before  # found tools run through call_tool
 
 
 def test_regex_is_case_insensitive_and_searches_independent_fields():

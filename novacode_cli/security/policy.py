@@ -116,6 +116,7 @@ _DEFAULT_TOOL_TIERS: dict[str, Tier] = {
     "eval": "allow",  # Every host operation passes through the guarded Code Mode bridge.
     "MCPCode": "allow",  # Isolated JS; every nested native/MCP call has its own policy check.
     "MCPTool": "ask",
+    "call_tool": "allow",  # Rewritten to the real tool, which has its own tier; else an error.
     "CronCreateTool": "ask",
     "CronDeleteTool": "ask",
     "CronListTool": "allow",

@@ -2685,6 +2685,7 @@ This file stores your preferences and context that persist across sessions.
     agent_middleware.append(
         ToolSearchMiddleware(
             skills=skills_middleware,
+            mcp=mcp_middleware if _has_mcp else None,
             deferred_subagents=_deferred_agents,
             async_subagents={
                 s["name"] for s in subagents if isinstance(s, dict) and "graph_id" in s

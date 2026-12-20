@@ -212,7 +212,7 @@ def test_large_inventory_note_is_bounded_and_search_keeps_the_full_catalog():
     assert ("tool", "service999_operation") in loaded_capabilities(messages)
 
 
-def test_compaction_drops_discovered_schema_visibility_until_rediscovery():
+def test_without_call_tool_a_found_schema_is_bound_while_its_evidence_remains():
     tool = _mcp("browser_click", "Click a page.")
     middleware = ToolSearchMiddleware()
     messages = call(middleware, [tool], tool.name)
@@ -300,7 +300,12 @@ async def test_search_schema_loading_does_not_bypass_a_downstream_denial():
                     {"name": "search_tools", "id": "search", "args": {"query": "restricted_write"}}
                 ],
             ),
-            AIMessage("", tool_calls=[{"name": "restricted_write", "id": "write", "args": {}}]),
+            AIMessage(
+                "",
+                tool_calls=[
+                    {"name": "call_tool", "id": "write", "args": {"name": "restricted_write"}}
+                ],
+            ),
             AIMessage("Done"),
         ]
     )
@@ -309,7 +314,7 @@ async def test_search_schema_loading_does_not_bypass_a_downstream_denial():
     )
     result = await graph.ainvoke({"messages": [HumanMessage("Find the fixture writing tool")]})
     assert "restricted_write" not in model.bound[0]
-    assert "restricted_write" in model.bound[1]
+    assert model.bound[1] == model.bound[0]
     assert executions == []
     assert any(isinstance(m, ToolMessage) and m.status == "error" for m in result["messages"])
 
@@ -346,7 +351,16 @@ def test_structured_loading_survives_a_checkpoint_and_rebuilt_graph():
     )
     second = RecordingModel(
         responses=[
-            AIMessage("", tool_calls=[{"name": target.name, "id": "run", "args": {"x": "value"}}]),
+            AIMessage(
+                "",
+                tool_calls=[
+                    {
+                        "name": "call_tool",
+                        "id": "run",
+                        "args": {"name": target.name, "arguments": {"x": "value"}},
+                    }
+                ],
+            ),
             AIMessage("Done"),
         ]
     )
@@ -354,5 +368,5 @@ def test_structured_loading_survives_a_checkpoint_and_rebuilt_graph():
         second, tools=[target], middleware=[ToolSearchMiddleware()], checkpointer=saver
     )
     result = graph.invoke({"messages": [HumanMessage("Continue")]}, config)
-    assert target.name in second.bound[0]
+    assert second.bound[0] == first.bound[0]
     assert any(isinstance(m, ToolMessage) and m.content == "value" for m in result["messages"])
