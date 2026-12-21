@@ -79,6 +79,7 @@ class RemoteControl:
         self.bridge_of = lambda: None  # the live bridge: the watchdog may replace it
         self.sessions = {ROOT: _Session(ROOT, folder.name or str(folder), folder)}
         self._tasks: set[asyncio.Task] = set()
+        self._asks: dict[str, asyncio.Future] = {}  # a worker's answer about its modes
 
     @property
     def bridge(self) -> MobileBridge:
@@ -155,6 +156,57 @@ class RemoteControl:
             self._release(session)
             await self._drop_topic(sid)
             self._spawn(self._end(session))
+
+    async def modes(self, sid: str) -> list[dict]:
+        """The session's modes, as the phone's pill shows them."""
+        from novacode_cli.remote.modes import listing
+
+        values, running = await self._ask_modes(self._session(sid))
+        return await asyncio.to_thread(listing, values, running=running)
+
+    async def set_mode(self, sid: str, mode: object, value: object) -> list[dict]:
+        """Change one mode: the computer's here, the session's in its own process."""
+        from novacode_cli.remote.modes import COMPUTER, choose, find, set_computer
+
+        session = self._session(sid)
+        entry = choose(await self.modes(sid), mode, value)
+        if entry is not None and entry["id"] in COMPUTER:
+            await set_computer(entry["id"], value)  # type: ignore[arg-type]
+        elif entry is not None:
+            await self._ask_modes(session, {"mode": entry["id"], "value": value})
+        modes = await self.modes(sid)
+        if entry is not None and find(modes, mode)["value"] != value:
+            raise ValueError(f"{entry['label']} could not be changed.")
+        return modes
+
+    def _session(self, sid: str) -> _Session:
+        session = self.sessions.get(sid)
+        if session is None:
+            raise ValueError("That session is closed.")
+        return session
+
+    async def _ask_modes(self, session: _Session, change: dict | None = None) -> tuple:
+        """The worker's own modes and whether it is working; none while it is not running."""
+        child = self.supervisor.get(session.key) if session.key else None
+        if child is None or child.status == "starting":  # its modes show once it is up
+            if change is not None:
+                raise ValueError("This session is still starting. Try again in a moment.")
+            return None, False
+        ask = f"m-{uuid.uuid4().hex[:8]}"
+        self._asks[ask] = answer = asyncio.get_running_loop().create_future()
+        try:
+            if not await self.supervisor._send(child, {"t": "modes", "id": ask, **(change or {})}):  # noqa: SLF001
+                return None, False
+            async with asyncio.timeout(15):
+                frame = await answer
+        except TimeoutError:
+            raise ValueError("The session did not answer; try again.") from None
+        finally:
+            self._asks.pop(ask, None)
+        if frame.get("error"):
+            raise ValueError(str(frame["error"]))
+        values = frame.get("values")
+        return (values if isinstance(values, dict) else None), frame.get("running") is True
 
     async def _drop_topic(self, sid: str) -> None:
         with contextlib.suppress(ValueError):  # no bridge at this moment
@@ -318,6 +370,10 @@ class RemoteControl:
             self._event(session, frame)
         elif kind == "interrupt":
             self._spawn(self._interrupt(session, key, frame))
+        elif kind == "modes":
+            answer = self._asks.get(str(frame.get("id")))
+            if answer is not None and not answer.done():
+                answer.set_result(frame)
         elif kind == "turn_done":
             session.resume = session.worker_id or session.resume  # saved with every turn
             turn = session.turns.pop(str(frame.get("id")), None)

@@ -25,6 +25,8 @@ def say(pid, text):
          "agent_name": "Nova", "agent_color": "cyan", "is_subagent": False}})
 out({"t": "ready", "session_id": "saved-1", "thread_id": "t", "cwd": os.getcwd()})
 running, held = None, []
+modes = {"agent": "nova", "plan": False, "browser": False, "serena": False,
+         "oracle": False, "prime": False, "passing": False}
 for line in sys.stdin:
     m = json.loads(line)
     t, pid = m["t"], m.get("id")
@@ -58,6 +60,13 @@ for line in sys.stdin:
         say(running, "decided: " + json.dumps(m["result"]))
         out({"t": "turn_done", "id": running, "ok": True})
         running = None
+    elif t == "modes":
+        reply = {"t": "modes", "id": pid, "running": running is not None}
+        if m.get("mode") == "serena":
+            reply["error"] = "Serena is not set up."
+        elif "mode" in m:
+            modes[m["mode"]] = m["value"]
+        out({**reply, "values": modes})
     elif t == "cancel" and running:
         for p in [running, *held]:
             out({"t": "turn_done", "id": p, "ok": False})
@@ -289,6 +298,69 @@ async def test_the_phone_reaches_nova_rc_behind_another_novacode(phone, monkeypa
         serving.cancel()
         await asyncio.gather(serving, return_exceptions=True)
         await leader.stop()
+
+
+async def test_the_mode_pill_works_without_a_terminal(phone):
+    from novacode_cli.config.nova_config import NovaConfig
+
+    def by_id(answer):
+        return {m["id"]: m for m in answer["modes"]}
+
+    async def put(mode, value):
+        return by_id(await phone.call("set_mode", taskId="cli", id=mode, value=value))
+
+    assert "plan" not in by_id(await phone.call("read_modes", taskId="cli")), "no process yet"
+    phone.control.start()  # as nova rc does when it starts
+    async with asyncio.timeout(30):  # the session's own modes once its process is up
+        while "plan" not in (modes := by_id(await phone.call("read_modes", taskId="cli"))):
+            await asyncio.sleep(0.05)
+    assert modes["agent"]["value"] == "nova" and {"lite", "code", "freehand"} <= set(modes)
+    assert "auto_approve" not in modes, "the phone never loosens approvals here"
+
+    assert (await put("plan", True))["plan"]["value"] is True, "the session's, in its process"
+    assert (await put("agent", "nora"))["agent"]["value"] == "nora"
+    assert (await put("code", False))["code"]["value"] is False, "the computer's, saved here"
+    assert not NovaConfig().get_code_mode_enabled()
+    assert (await put("lite", "ponytail"))["strength"]["value"] == "full"
+    assert "Serena is not set up" in await phone.refused(
+        "set_mode", taskId="cli", id="serena", value=True
+    )
+    assert "no such setting" in await phone.refused(
+        "set_mode", taskId="cli", id="agent", value="mallory"
+    )
+
+    await phone.say("SLOW")
+    await phone.until(lambda p: "working" in words(p))
+    assert "Nova is working" in await phone.refused("set_mode", taskId="cli", id="plan", value=False)
+    assert (await put("oracle", True))["oracle"]["value"] is True, "this one waits for nothing"
+
+
+async def test_a_session_process_switches_its_own_modes(monkeypatch):
+    from novacode_cli.agents import serena_mode
+    from novacode_cli.sessions.worker import SessionWorker
+    from novacode_cli.states.Session import SessionState
+
+    sent: list[dict] = []
+    state = SessionState()
+    worker = SessionWorker(agent=None, assistant_id=None, session_state=state, emit=sent.append)
+
+    async def ask(**change):
+        await worker._modes({"id": "m", **change})
+        return sent.pop()
+
+    assert (await ask())["values"]["agent"] == "nova"
+    state.browser_mode_enabled = True
+    values = (await ask(mode="agent", value="nora"))["values"]
+    assert values["agent"] == "nora" and values["browser"] is False, "as the terminal's picker"
+    for mode, flag in (("plan", "plan_mode_enabled"), ("prime", "prime_enabled"),
+                       ("passing", "handoff_enabled"), ("oracle", "oracle_enabled")):
+        assert (await ask(mode=mode, value=True))["values"][mode] is True, mode
+        assert getattr(state, flag) is True
+        assert (await ask(mode=mode, value=False))["values"][mode] is False, mode
+    monkeypatch.setattr(serena_mode, "serena_mcp_ready", lambda: (False, "Serena is not set up."))
+    assert (await ask(mode="serena", value=True))["error"] == "Serena is not set up."
+    assert "not available" in (await ask(mode="auto_approve", value=True))["error"]
+    assert not state.auto_approve
 
 
 async def test_pairing_is_answered_in_the_terminal():

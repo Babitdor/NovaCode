@@ -447,6 +447,25 @@ class SessionWorker:
         if is_exit:
             await self.inbox.put({"t": "shutdown"})
 
+    async def _modes(self, msg: dict) -> None:
+        """This session's own modes (``nova rc``'s phone pill), one changed first if asked."""
+        from novacode_cli.remote import modes
+
+        reply: dict[str, Any] = {"t": "modes", "id": msg.get("id")}
+        mode = msg.get("mode")
+        try:
+            if mode is not None:
+                if mode != "agent" and mode not in modes.FLAGS:
+                    raise ValueError("That mode is not available in this session.")  # noqa: TRY301
+                if mode in modes.BETWEEN_TURNS and self._turn_running():
+                    raise ValueError("Nova is working. Change this when the turn ends.")  # noqa: TRY301
+                await modes.set_session(self.session_state, mode, msg.get("value"))
+        except (OSError, ValueError) as exc:
+            reply["error"] = str(exc)
+        reply["values"] = modes.session_values(self.session_state)
+        reply["running"] = self._turn_running()
+        self._emit(reply)
+
     def _start_turn(self, prompt_id: str, text: str, images=None, auto_approve=None) -> None:
         self._turn_id = prompt_id
         self._turn = asyncio.create_task(self._run_turn(prompt_id, text, images, auto_approve))
@@ -620,6 +639,9 @@ class SessionWorker:
                     else:
                         asyncio.create_task(self._run_command(pid, text))
 
+                elif kind == "modes":
+                    asyncio.create_task(self._modes(msg))
+
                 elif kind == "approval_mode":
                     enabled = msg.get("enabled")
                     if isinstance(enabled, bool):
@@ -683,7 +705,7 @@ class SessionWorker:
             logger.debug("worker loop failed", exc_info=True)
         finally:
             registry.remove_observer(jobs_changed)
-            from novacode_cli.shell.jobs import request_kill, _kill_pid_tree
+            from novacode_cli.shell.jobs import _kill_pid_tree, request_kill
 
             self._stop = True
             for future in list(self._session_pending.values()):

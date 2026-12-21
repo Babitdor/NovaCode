@@ -730,6 +730,10 @@ class MobileBridge:
     async def _modes(self, name: str, args: dict) -> dict:
         """The composer's modes (Plan, Lite, Code Mode …): what they are, or one changed."""
         sid = self._feed_of(args.get("taskId")).sid
+        if self.app is None and self.launcher is not None:  # nova rc: no terminal, its workers
+            if name == "set_mode":
+                return {"modes": await self.launcher.set_mode(sid, args.get("id"), args.get("value"))}
+            return {"modes": await self.launcher.modes(sid)}
         if self.app is None:
             raise ValueError("This NovaCode has no modes to switch from the phone.")
         from novacode_cli.tui import phone_modes
