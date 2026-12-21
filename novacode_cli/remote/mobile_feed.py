@@ -57,6 +57,7 @@ class Feed:
 
     def __init__(self, sid: str, task_id: str, title: str, tid: int | None = None) -> None:
         self.sid, self.task_id, self.title, self.tid = sid, task_id, title, tid
+        self.group = ""  # the folder it works in, when not its process's own
         self.items: list[dict] = []
         self.rev = 0
         self.running = False

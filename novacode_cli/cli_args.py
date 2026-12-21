@@ -445,6 +445,10 @@ def parse_args() -> argparse.Namespace:  # noqa: PLR0912, PLR0915 — one existi
         help="install registers it to start at login in this folder",
     )
     gateway_parser.add_argument("gateway_args", nargs="*", help="for pair: list | approve CODE | revoke ID")
+    # Dispatched in entrypoint.py, with its own flags; listed here for --help.
+    subparsers.add_parser(
+        "rc", help="Run this folder's sessions and drive them from your phone (nova rc --help)"
+    )
     update_parser = subparsers.add_parser("update", help="Update Nova or check for new code")
     update_parser.add_argument("--check", action="store_true", help="Check without installing")
 

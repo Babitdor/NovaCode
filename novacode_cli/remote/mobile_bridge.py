@@ -70,12 +70,16 @@ ROUTE_KEY = {
     "send_message": "taskId",
     "read_modes": "taskId",
     "set_mode": "taskId",
+    "close_task": "taskId",
+    "launch_options": "host",
+    "create_task": "host",
     "read_image": "id",
     "respond_approval": "id",
 }
 PUSH_DELAY = 0.25
 JOB_LOG_CHARS = 40_000  # the tail of a background job's output the phone reads
 _TERMINAL = "**You · terminal**\n\n"
+LAUNCH_HOST = "rc"
 SENT_KEPT = 64
 SENT_ID_MAX = 64
 _DIFF_POST = re.compile(r"^✏️ `[^`]+`")
@@ -146,6 +150,7 @@ class MobileBridge:
         self._menu: list[dict] = []
         self._push: asyncio.TimerHandle | None = None
         self.app = None  # the terminal (NovaApp), once it shares its sessions: the modes are its
+        self.launcher = None  # what opens new sessions for the phone (rc.RemoteControl)
         self._runner: web.AppRunner | None = None
         self._ready = asyncio.Event()
         self._connected = False
@@ -187,7 +192,7 @@ class MobileBridge:
             previous._menu,
             previous._approvals,
         )
-        self.app = previous.app
+        self.app, self.launcher = previous.app, previous.launcher
         for feed in self._feeds.values():
             feed.on_change = self._changed
 
@@ -214,13 +219,17 @@ class MobileBridge:
         return feed
 
     async def ensure_session_topic(
-        self, sid: str, session_id: str, name: str, *, verify: bool = False
+        self, sid: str, session_id: str, name: str, *, verify: bool = False, group: str = ""
     ) -> int:
-        """Give a session a topic id, as Telegram does, so messages can address it."""
+        """Give a session a topic id, as Telegram does, so messages can address it.
+
+        *group* is the folder it works in, when that is not this process's own.
+        """
         del session_id, verify
         feed = self._feed_for(sid, " ".join((name or "").split())[:80] or sid)
         if sid != ROOT and name:
             feed.title = " ".join(name.split())[:80]
+        feed.group = group or feed.group
         if feed.tid is None:
             self._next_topic += 1
             feed.tid = self._next_topic
@@ -349,7 +358,8 @@ class MobileBridge:
         text = text.replace("Choose Approve or Reject below.\n", "")
         self._approvals[nonce] = (feed.task_id, text[:TEXT])
         self._changed()
-        self._notify(*approval_notice(prompt), feed)
+        title, kind = approval_notice(prompt)
+        self._notify(title, kind, feed, approval=nonce if kind == "approval" else "")
 
         async def retract():
             self._approvals.pop(nonce, None)
@@ -370,19 +380,25 @@ class MobileBridge:
 
     # -- push -------------------------------------------------------------------------------
 
-    def _notify(self, title: str, kind: str, feed: Feed) -> None:
-        """A notification on the paired phones: the type of request, the session's name and where."""
+    def _notify(self, title: str, kind: str, feed: Feed, *, approval: str = "") -> None:
+        """A notification on the paired phones: the type of request, the session's name and where.
+
+        A tool approval's nonce lets the phone answer it from the notification
+        (``respond_approval``); only a paired phone's call over the relay can.
+        """
         if self.relay is None:
             return
         item, multiple = feed.task_id, bool(peers.followers())
         if self.role == peers.FOLLOWER:
             item, multiple = peers.prefixed(os.getpid(), item), True
+            approval = approval and peers.prefixed(os.getpid(), approval)
             self.relay.refresh_devices()
         # With several NovaCode sessions open, the folder tells them apart.
         where = self._group if multiple else "NovaCode"
-        self.relay.notify(
-            title, f"{feed.title} · {where}", {"tab": "code", "item": item, "kind": kind}
-        )
+        data = {"tab": "code", "item": item, "kind": kind}
+        if approval:
+            data["approval"] = approval
+        self.relay.notify(title, f"{feed.title} · {where}", data)
 
     def _changed(self) -> None:
         """Tell online phones to look again, at most every PUSH_DELAY seconds."""
@@ -412,7 +428,8 @@ class MobileBridge:
                 "items": f.visible(),
                 "rev": f.rev,
                 "main": f.sid == ROOT,
-                "group": self._group,
+                "group": f.group or self._group,
+                "closable": self.launcher is not None and f.sid != ROOT,
                 "approvals": sum(task == f.task_id for task, _ in self._approvals.values()),
             }
             for f in feeds
@@ -424,6 +441,8 @@ class MobileBridge:
             "liveTaskId": live,
             "commands": len(self._menu),
             "jobs": sum(j.status == "running" for j in _jobs().list_jobs()),
+            # Who opens a new session: the phone shows the button only when someone does.
+            **({"launch": LAUNCH_HOST} if self.launcher is not None else {}),
         }
 
     # -- background jobs (Ctrl+B, or an agent's background=True command) ---------------------
@@ -541,6 +560,7 @@ class MobileBridge:
         """This process's sessions and every follower's, each follower's ids prefixed with its pid."""
         mine = self._tasks()
         tasks, live, taken = list(mine["tasks"]), mine["liveTaskId"], [self._group]
+        launch = mine.get("launch")
         for peer in peers.followers():
             group = peers.label(peer.name, taken)
             taken.append(group)
@@ -548,17 +568,26 @@ class MobileBridge:
                 theirs = await self._ask(peer, "list_tasks", {}, timeout=3)
             except ValueError:
                 continue  # it is closing: the next listing leaves it out
+            own = next((t.get("group") for t in theirs.get("tasks", []) if t.get("main")), None)
             for task in theirs.get("tasks", []):
                 tasks.append(
                     {
                         **task,
                         "id": peers.prefixed(peer.pid, task["id"]),
-                        "group": group,
+                        # Its own folder's name may be taken; another folder's is kept.
+                        "group": group if task.get("group") in (None, own) else task["group"],
                     }
                 )
             if live is None and theirs.get("liveTaskId"):
                 live = peers.prefixed(peer.pid, theirs["liveTaskId"])
-        return {**mine, "tasks": tasks, "liveTaskId": live}
+            if launch is None and theirs.get("launch"):
+                launch = peers.prefixed(peer.pid, theirs["launch"])
+        return {
+            **mine,
+            "tasks": tasks,
+            "liveTaskId": live,
+            **({"launch": launch} if launch else {}),
+        }
 
     async def _attach(self, peer: peers.Peer, args: dict) -> dict:
         """Attachments arrive here before the phone says which session gets them: pass them on."""
@@ -599,7 +628,7 @@ class MobileBridge:
 
     def _named_for_phone(self, pid: int, name: str, value: dict, bare: str) -> dict:
         """A follower's answer with the ids it handed out (session, approvals, images) prefixed."""
-        if name not in ("read_task", "send_message") or not isinstance(value, dict):
+        if name not in ("read_task", "send_message", "create_task") or not isinstance(value, dict):
             return value
         value = {**value, "taskId": peers.prefixed(pid, str(value.get("taskId", bare)))}
         if "items" in value:
@@ -673,9 +702,30 @@ class MobileBridge:
             return await self._send(args)
         if name in ("read_modes", "set_mode"):
             return await self._modes(name, args)
+        if name in ("launch_options", "create_task", "close_task"):
+            return await self._launch(name, args)
         if name in ("list_jobs", "job_logs", "stop_job", "restart_job"):
             return self._job_tool(name, args)
         raise ValueError(f"{name} is not available from NovaCode")
+
+    async def _launch(self, name: str, args: dict) -> dict:
+        """Open and close sessions, where this process does that (``nova rc``)."""
+        if self.launcher is None:
+            raise ValueError("Run nova rc on the computer to open sessions from the phone.")
+        if name == "launch_options":
+            return {"folders": await self.launcher.folders()}
+        if name == "close_task":
+            feed = self._feed_of(args.get("taskId"))
+            if feed.sid == ROOT:
+                raise ValueError("The main session stays open while nova rc runs.")
+            await self.launcher.close(feed.sid)
+            return {"closed": True}
+        title, folder = (
+            args.get(key) if isinstance(args.get(key), str) else "" for key in ("title", "folder")
+        )
+        title = " ".join(title.split())[:80]
+        sid = await self.launcher.create(title, folder, worktree=args.get("worktree") is True)
+        return {"taskId": sid, "title": title}
 
     async def _modes(self, name: str, args: dict) -> dict:
         """The composer's modes (Plan, Lite, Code Mode …): what they are, or one changed."""

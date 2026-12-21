@@ -72,7 +72,11 @@ def cli_main() -> None:
 
         raise SystemExit(cli(sys.argv[2:]))
     # Upstream skills add owns its flags, including --help.
-    if ("--help" in sys.argv[1:] or "-h" in sys.argv[1:]) and add_arguments(sys.argv[1:]) is None:
+    if (
+        ("--help" in sys.argv[1:] or "-h" in sys.argv[1:])
+        and add_arguments(sys.argv[1:]) is None
+        and sys.argv[1] not in ("rc", "remote-control")  # it has its own
+    ):
         from novacode_cli.cli_args import parse_args
 
         parse_args()
@@ -88,6 +92,10 @@ def cli_main() -> None:
 
     try:
         with installation_lock(exclusive=False):
+            if sys.argv[1:2] in (["rc"], ["remote-control"]):
+                from novacode_cli.remote.rc import main as rc_main
+
+                raise SystemExit(rc_main(sys.argv[2:]))
             with _startup_animation():
                 from novacode_cli.main import cli_main as main
 

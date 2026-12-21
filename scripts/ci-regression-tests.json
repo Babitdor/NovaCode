@@ -1,5 +1,6 @@
 {
   "tests/test_release_version.py": 1,
+  "tests/test_rc.py": 4,
   "tests/test_token_efficiency.py": 3,
   "tests/test_caveman_benchmark.py": 2,
   "tests/test_todo_reconciliation.py": 3,

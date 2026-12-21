@@ -246,3 +246,47 @@ def list_skills(
             all_skills[skill["name"]] = skill
 
     return list(all_skills.values())
+
+
+def installed_skill_names() -> list[str]:
+    """Every installed skill's folder name: the user's, shared, Claude's, project's, plugins'."""
+    from pathlib import Path
+
+    from novacode_cli.config.config import Settings, settings
+
+    dirs: list = []
+    try:
+        dirs.append(settings.ensure_user_skills_dir())
+        dirs.append(settings.get_shared_skills_dir())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        claude_skills_dir = Settings.get_global_claude_skills_dir()
+        if claude_skills_dir.exists():
+            dirs.append(claude_skills_dir)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        dirs.extend(settings.get_project_skills_dirs())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from novacode_cli.plugins.claude_plugins import plugin_skill_dirs
+
+        dirs.extend(d for _, d in plugin_skill_dirs())
+    except Exception:  # noqa: BLE001
+        pass
+
+    names: list[str] = []
+    seen: set[str] = set()
+    for d in dirs:
+        if not d:
+            continue
+        p = Path(d)
+        if not p.exists():
+            continue
+        for sk in sorted(p.iterdir()):
+            if sk.is_dir() and (sk / "SKILL.md").exists() and sk.name not in seen:
+                seen.add(sk.name)
+                names.append(sk.name)
+    return names

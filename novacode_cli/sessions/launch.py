@@ -35,6 +35,19 @@ def validate_approved_folder(folder: str | Path) -> Path:
     return target
 
 
+def trust_worktree(folder: Path) -> None:
+    """Approve a worktree just made from an approved project, so its worker may open it.
+
+    Worktrees live under ``~/.nova``, which nobody approves; ``remove_worktree`` takes the
+    approval back. Callers run this off-thread.
+    """
+    from novacode_cli.path_approval import PathApprovalManager
+
+    manager = PathApprovalManager()
+    if not manager.is_path_approved(folder):
+        manager.approve_path(folder, recursive=True)
+
+
 def prepare_launch(folder: str, name: str | None, task: str, source_cwd: str) -> dict:
     """Resolve an existing project folder and freeze the details shown for approval."""
     candidate = Path(folder).expanduser()

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -266,6 +265,15 @@ def test_keeps_worktree_with_commits(repo):
 
 def test_remove_missing_path_is_not_an_error(repo):
     assert "already gone" in wt.remove_worktree(repo / "nope", repo=repo)
+
+
+def test_files_a_session_writes_itself_are_not_work(repo):
+    info = wt.create_worktree("serena", repo=repo)
+    (info.path / ".serena").mkdir()
+    (info.path / ".serena" / "project.yml").write_text("x", encoding="utf-8")
+    assert wt.worktree_status(info.path, base_branch="main") == (False, 0)
+    assert wt.remove_worktree(info.path, repo=repo).startswith("removed")
+    assert not info.path.exists()
 
 
 def test_status_reports_dirty(repo):

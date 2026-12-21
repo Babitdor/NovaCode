@@ -536,11 +536,14 @@ class RelayHost:
         """Tell the phones that asked, through Expo's push service.
 
         The type of request, a session name and where to open leave the encrypted link,
-        never the request's content (see ``notices``). ``data["kind"]`` picks the channel.
+        never the request's content (see ``notices``). ``data["kind"]`` picks the channel;
+        an approval's id gives the notification Approve and Deny buttons.
         """
         channel = channel_for(str(data.get("kind", "")))
+        category = {"categoryId": "approval"} if data.get("approval") else {}
         messages = [
             {
+                **category,
                 "to": device["push"]["token"],
                 "title": title[:120],
                 "body": body[:120],

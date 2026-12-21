@@ -138,7 +138,8 @@ async def _revoke(who: str, manager, console) -> None:
     console.print(f"Revoked {names}. It can no longer reach this computer.", markup=False)
 
 
-async def handle_mobile_remote(args: str, state, manager, console) -> bool:
+async def handle_mobile_remote(args: str, state, manager, console, *, confirm=None) -> bool:
+    """*confirm* asks before a phone is paired; by default the terminal interface does."""
     if re.fullmatch(r"devices\s*", args, re.I):
         await _devices(manager, console)
         return True
@@ -197,7 +198,7 @@ async def handle_mobile_remote(args: str, state, manager, console) -> bool:
         # A running connection to the same relay is kept: it owns the paired phones in memory.
         running = getattr(_mobile_bridge(manager), "relay", None)
         relay = running if running is not None and running.relay == relay_url else None
-        relay = relay or RelayHost(relay_url, confirm=_confirmer())
+        relay = relay or RelayHost(relay_url, confirm=confirm or _confirmer())
         if new_code:
             for device in relay.devices():
                 await relay.revoke(device["id"])  # offline: sent at the next hello
@@ -247,7 +248,7 @@ async def handle_mobile_remote(args: str, state, manager, console) -> bool:
         )
     else:
         console.print(
-            "Anyone with this link can drive this session. /remote start mobile --new-code revokes it.",
+            "Anyone with this link can drive this session. Starting again with --new-code revokes it.",
             markup=False,
         )
     return True

@@ -4570,6 +4570,10 @@ class NovaApp(App):
                 info = await asyncio.to_thread(
                     lambda: wt.create_worktree(name, repo=wt.repo_root(start), session_id=sid)
                 )
+                if info.branch:
+                    from novacode_cli.sessions.launch import trust_worktree
+
+                    await asyncio.to_thread(trust_worktree, info.path)
             except Exception as e:  # noqa: BLE001 — surface, don't crash the TUI
                 self._log(Text(f"✖ could not create worktree: {e}", style="bold #f7768e"))
                 return None
@@ -20072,46 +20076,9 @@ class NovaApp(App):
             composer.focus()
 
     def _collect_skill_names(self) -> list[str]:
-        from pathlib import Path
+        from novacode_cli.skills.load import installed_skill_names
 
-        from novacode_cli.config.config import Settings, settings
-
-        dirs: list = []
-        try:
-            dirs.append(settings.ensure_user_skills_dir())
-            dirs.append(settings.get_shared_skills_dir())
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            claude_skills_dir = Settings.get_global_claude_skills_dir()
-            if claude_skills_dir.exists():
-                dirs.append(claude_skills_dir)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            dirs.extend(settings.get_project_skills_dirs())
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            from novacode_cli.plugins.claude_plugins import plugin_skill_dirs
-
-            dirs.extend(d for _, d in plugin_skill_dirs())
-        except Exception:  # noqa: BLE001
-            pass
-
-        names: list[str] = []
-        seen: set[str] = set()
-        for d in dirs:
-            if not d:
-                continue
-            p = Path(d)
-            if not p.exists():
-                continue
-            for sk in sorted(p.iterdir()):
-                if sk.is_dir() and (sk / "SKILL.md").exists() and sk.name not in seen:
-                    seen.add(sk.name)
-                    names.append(sk.name)
-        return names
+        return installed_skill_names()
 
     def _get_skill_names(self) -> list[str]:
         if self._skill_names_cache is None:
@@ -20956,28 +20923,10 @@ class NovaApp(App):
 
     async def _ask_remote_question(self, question_request: dict) -> dict:
         """Route an agent question to the remote user via Discord/Telegram."""
-        prompt = (
-            question_request.get("question")
-            or question_request.get("prompt")
-            or "The agent has a question:"
-        )
-        opts = question_request.get("options") or []
-        context = question_request.get("context")
-
+        from novacode_cli.remote.questions import question_text, read_answer
         from novacode_cli.ui.question_prompt import QuestionResponse
 
-        # Real markdown: the bridge renders it. Single asterisks are *italic*
-        # there, so the old "*Question:*" labels came out italic, not bold.
-        lines = []
-        if context:
-            lines.append(f"ℹ️ **Context:** {context}\n")
-        lines.append(f"❓ **Question:** {prompt}")
-        if opts:
-            lines.append("\n**Options:**")
-            for i, opt in enumerate(opts, 1):
-                lines.append(f"{i}. {opt}")
-            lines.append("\n_Reply with the number or the option text._")
-        message_text = "\n".join(lines)
+        message_text = question_text(question_request)
 
         retract = None
         try:
@@ -21003,22 +20952,7 @@ class NovaApp(App):
                 with contextlib.suppress(Exception):
                     await retract()
 
-        text = (getattr(m, "text", "") or "").strip()
-        selected = None
-        answer = text
-        if text.isdigit() and opts:
-            idx = int(text) - 1
-            if 0 <= idx < len(opts):
-                selected = idx
-                answer = opts[idx]
-        elif opts:
-            for i, opt in enumerate(opts):
-                if opt.lower() == text.lower():
-                    selected = i
-                    answer = opt
-                    break
-
-        return {"response": QuestionResponse(answer=answer, selected_index=selected)}
+        return read_answer(getattr(m, "text", "") or "", question_request.get("options") or [])
 
     @on(QuestionDock.Answered)
     def _on_question_answered(self, message: QuestionDock.Answered) -> None:

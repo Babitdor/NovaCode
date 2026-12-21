@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 _SLUG_SAFE = re.compile(r"[^a-z0-9._-]+")
 _BRANCH_PREFIX = "nova/"
+#: Untracked files a session's tools write into any folder they open; not the user's work.
+_GENERATED = ("?? .serena/",)
 
 
 @dataclass
@@ -218,7 +220,7 @@ def worktree_status(path: Path, *, base_branch: str = "HEAD") -> tuple[bool, int
     can never cause :func:`remove_worktree` to delete something.
     """
     code, out, _ = _git(["status", "--porcelain"], cwd=path)
-    dirty = True if code != 0 else bool(out)
+    dirty = code != 0 or any(line not in _GENERATED for line in out.splitlines())
 
     code, out, _ = _git(["rev-list", "--count", f"{base_branch}..HEAD"], cwd=path)
     if code != 0 or not out.isdigit():
@@ -254,9 +256,13 @@ def remove_worktree(path: Path, *, repo: Path, force: bool = False) -> str:
             bits.append(f"{ahead} commit(s)")
         return f"kept ({' and '.join(bits)}) at {path}"
 
-    code, _, err = _git(["worktree", "remove", str(path)], cwd=repo)
+    # Checked clean just above, so only generated files can remain: git would refuse them.
+    code, _, err = _git(["worktree", "remove", "--force", str(path)], cwd=repo)
     if code != 0:
         logger.debug("worktree remove failed for %s: %s", path, err)
         return f"kept (could not remove: {err}) at {path}"
     prune(repo)
+    from novacode_cli.path_approval import PathApprovalManager
+
+    PathApprovalManager().revoke_path(path)  # see launch.trust_worktree
     return f"removed {path}"
