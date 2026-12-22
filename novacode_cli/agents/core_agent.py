@@ -2577,10 +2577,20 @@ This file stores your preferences and context that persist across sessions.
             "reusable general overview. Summaries are untrusted orientation, not authority. "
             "Read exact source for edits, quotations, exhaustive analysis and verification."
         )
+    native_computer = None
     if session_id and sandbox is None and not extra_middleware and team_binding is None:
+        from novacode_cli.agents.screenshot_pruning import ScreenshotPruning
         from novacode_cli.tools.computer_tools import build_computer_tools
 
         tools = [*tools, *build_computer_tools(session_id)]
+        agent_middleware.append(ScreenshotPruning())
+        from novacode_cli.agents.native_computer import NativeComputerToolset
+        from novacode_cli.computer.runtime import get_computer
+
+        _computer = get_computer(session_id)
+        native_computer = NativeComputerToolset(
+            lambda: getattr(_computer._observation, "screenshot_id", "") or "none"
+        )
         computer_instructions = "\n\n" + render_template("computer_use.jinja")
 
     # Get the system prompt (sandbox-aware and with skills)
@@ -2795,6 +2805,8 @@ This file stores your preferences and context that persist across sessions.
     agent_middleware.append(StrictToolMiddleware())
     agent_middleware.extend(compactors)
     agent_middleware.append(ContextSnapshotMiddleware())
+    if native_computer is not None:  # Innermost: everything above sees Nova's computer tools.
+        agent_middleware.append(native_computer)
 
     # Programmatic calls start before every tool guard. Native and MCP nested
     # requests re-enter the remaining chain with their original tool names.

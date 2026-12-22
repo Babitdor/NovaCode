@@ -19,7 +19,18 @@ class ComputerActionInput(BaseModel):
     """One bounded desktop input; shared by execution validation and approval UI."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["click", "double_click", "right_click", "move", "drag", "type", "key", "scroll"]
+    action: Literal[
+        "click",
+        "double_click",
+        "right_click",
+        "move",
+        "drag",
+        "type",
+        "key",
+        "scroll",
+        "open_url",
+        "zoom",
+    ]
     screenshot_id: str = Field(min_length=1, max_length=200)
     x: int = Field(default=0, ge=0)
     y: int = Field(default=0, ge=0)
@@ -31,6 +42,7 @@ class ComputerActionInput(BaseModel):
     )
     dx: int = Field(default=0, ge=-100, le=100)
     dy: int = Field(default=0, ge=-100, le=100)
+    submit: bool = False
 
 
 def build_computer_tools(session_id: str) -> list[BaseTool]:
@@ -67,11 +79,15 @@ def build_computer_tools(session_id: str) -> list[BaseTool]:
 
         Use screenshot_id from the most recent observation. Pixel coordinates
         x/y are required for pointer actions; drag also uses end_x/end_y. Type
-        sends text (at most 10000 characters). Key sends a chord such as
-        ["ctrl", "l"] or ["enter"]. Scroll dx/dy are signed line deltas, at most
-        100 per axis. Other fields keep defaults. Never retry uncertain input:
-        take another screenshot first. User pause blocks input until user resumes.
-        Obtain user approval before purchases, messages, or other external commitments.
+        sends text (at most 10000 characters); submit=true presses Enter after it.
+        Key sends a chord such as ["ctrl", "l"] or ["enter"]. Scroll dx/dy are
+        signed line deltas, at most 100 per axis. open_url opens the http(s) URL
+        in text in the browser. zoom enlarges the region x/y to end_x/end_y of the
+        latest screenshot to read small text; it sends no input. Other fields keep
+        defaults. The result is a screenshot taken once the screen stops changing.
+        Never retry uncertain input: take another screenshot first. User pause
+        blocks input until user resumes. Obtain user approval before purchases,
+        messages, or other external commitments.
         """
         try:
             return await computer.call("action", **arguments)

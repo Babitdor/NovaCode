@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import struct
 import time
 from types import SimpleNamespace
 
@@ -80,11 +79,38 @@ async def test_keys_scroll_and_names_map_to_x11():
     assert len(guest.commands) == before
 
 
-async def test_screenshot_reads_the_png_size():
-    png = shared.PNG_MAGIC + struct.pack(">I4sII", 13, b"IHDR", 1280, 800)
-    shot = await seat(FakeGuest(stdout=png)).screenshot()
+async def test_screenshot_is_a_jpeg_of_the_bots_screen():
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (1280, 800)).save(out, "JPEG")
+    guest = FakeGuest(stdout=out.getvalue())
+    shot = await seat(guest).screenshot()
+    assert last(guest) == ["import", "-window", "root", "-quality", "80", "jpg:-"]
     assert (shot.width, shot.height, shot.scale) == (1280, 800, 1.0)
-    assert shot.image == png and shot.screenshot_id
+    assert shot.image == out.getvalue() and shot.screenshot_id
+
+
+async def test_long_or_non_ascii_text_is_pasted_not_typed():
+    guest = FakeGuest()
+    await seat(guest).type_text("café")
+    copy, paste = (c.args[10:] for c in guest.commands[-2:])
+    assert copy == ["bash", "-c", shared.COPY_SCRIPT, "_", "café"]
+    assert paste[-1] == "ctrl+v"
+
+
+async def test_open_url_starts_chromium_with_the_url_as_one_argument():
+    guest = FakeGuest()
+    await seat(guest).open_url("https://a.example/?q=$(x)")
+    assert last(guest) == ["bash", "-c", shared.OPEN_URL_SCRIPT, "_", "https://a.example/?q=$(x)"]
+    assert "--start-maximized" in shared.OPEN_URL_SCRIPT
+
+
+async def test_window_title_is_empty_when_nothing_has_focus():
+    assert await seat(FakeGuest(code=1, stderr=b"XGetWindowProperty failed")).window_title() == ""
+    assert await seat(FakeGuest(stdout=b"Example - Chromium\n")).window_title() == "Example - Chromium"
 
 
 async def test_a_failed_tool_raises_with_its_error():

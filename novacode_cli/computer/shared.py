@@ -14,14 +14,16 @@ import asyncio
 import contextlib
 import hashlib
 import importlib
+import io
 import json
 import os
 import re
 import secrets
-import struct
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+
+from PIL import Image
 
 from novacode_cli.computer.persistent import PersistentComputer
 from novacode_cli.computer.runtime import ComputerError
@@ -34,7 +36,6 @@ if TYPE_CHECKING:
 OWNER = "nova-shared"
 #: A first start downloads the Linux image (about 20 minutes on a slow link).
 LOCK_WAIT_SECONDS = 45 * 60
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 #: Make the user and a 1280x800 display with a desktop, or reuse them. Prints the display number.
 SEAT_SCRIPT = r"""
@@ -66,6 +67,24 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 getent passwd | grep -c '^nb[0-9a-f]\{10\}:' || true
 """
+
+#: Open a URL in Chromium (a new tab if it runs); wait up to 15 s for the page to have a title.
+OPEN_URL_SCRIPT = r"""
+setsid nohup chromium --start-maximized --no-first-run --no-default-browser-check \
+  --password-store=basic "$1" >/dev/null 2>&1 </dev/null &
+for _ in $(seq 1 50); do
+  case "$(xdotool getactivewindow getwindowname 2>/dev/null)" in
+    Untitled*|"New Tab"*) ;;
+    *Chromium) exit 0 ;;
+  esac
+  sleep 0.3
+done
+"""
+
+#: Put the text on the clipboard; xclip keeps serving it after this returns.
+COPY_SCRIPT = 'printf %s "$1" | xclip -selection clipboard -i >/dev/null 2>&1'
+#: Longer text is pasted rather than typed.
+PASTE_OVER = 100
 
 #: xdotool wants X keysyms; models say "enter" and "cmd".
 KEYS = {
@@ -142,12 +161,34 @@ class SeatDesktop:
     async def _xdo(self, *args: str) -> None:
         await self._run("xdotool", *args)
 
+    #: Xvfb draws no pointer, so `Computer` marks the last pointer position itself.
+    cursorless = True
+
     async def screenshot(self, _options: Any = None) -> SimpleNamespace:
-        png = await self._run("import", "-window", "root", "png:-")
-        width, height = struct.unpack(">II", png[16:24]) if png[:8] == PNG_MAGIC else (0, 0)
+        jpg = await self._run("import", "-window", "root", "-quality", "80", "jpg:-")
+        try:
+            with Image.open(io.BytesIO(jpg)) as image:
+                width, height = image.size
+        except OSError:
+            width = height = 0  # Computer rejects it as an invalid screenshot.
         return SimpleNamespace(
-            image=png, width=width, height=height, scale=1.0, screenshot_id=secrets.token_hex(8)
+            image=jpg, width=width, height=height, scale=1.0, screenshot_id=secrets.token_hex(8)
         )
+
+    async def window_title(self) -> str:
+        try:
+            title = await self._run("xdotool", "getactivewindow", "getwindowname")
+        except ComputerError:
+            return ""  # Nothing focused: just the desktop.
+        return title.decode(errors="replace").strip()[:200]
+
+    async def open_url(self, url: str) -> None:
+        """Open the page in Chromium, maximized, past its first-run prompts.
+
+        The desktop's own web launcher points at a browser that is not installed,
+        and Firefox opens no window here.
+        """
+        await self._run("bash", "-c", OPEN_URL_SCRIPT, "_", url)
 
     # No `--sync` on mousemove: a fresh display's pointer starts at the centre, and sync
     # waits (about 15 s) for a move that never happens when the target is where it already is.
@@ -178,7 +219,13 @@ class SeatDesktop:
         await self._xdo("mousemove", a, b, "mousedown", "1", "mousemove", c, d, "mouseup", "1")
 
     async def type_text(self, text: str) -> None:
-        await self._xdo("type", "--delay", "8", "--clearmodifiers", "--", text)
+        if len(text) <= PASTE_OVER and text.isascii():
+            await self._xdo("type", "--delay", "8", "--clearmodifiers", "--", text)
+            return
+        # Typing is 8 ms a character (long text outruns the call's timeout) and
+        # xdotool garbles some non-ASCII, so paste those instead.
+        await self._run("bash", "-c", COPY_SCRIPT, "_", text)
+        await self.hotkey(["ctrl", "v"])
 
     async def hotkey(self, keys: list[str]) -> None:
         await self._xdo("key", "--clearmodifiers", "+".join(_key(k) for k in keys))

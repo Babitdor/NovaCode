@@ -186,7 +186,7 @@ def sdk(monkeypatch: pytest.MonkeyPatch):
         embedded=lambda: client,
         SandboxCreateOptions=SimpleNamespace,
         ScreenshotOptions=SimpleNamespace,
-        ImageFormat=SimpleNamespace(PNG="png"),
+        ImageFormat=SimpleNamespace(PNG="png", JPEG="jpeg"),
         desktop=desktop,
         guest=guest,
         boxes=boxes,
@@ -261,6 +261,7 @@ async def test_observation_input_pause_and_scaled_coordinates(sdk: SimpleNamespa
         ("move", {"x": 100, "y": 200}, "move_to", (50, 100)),
         ("drag", {"x": 100, "y": 200, "end_x": 300, "end_y": 400}, "drag", (50, 100, 150, 200)),
         ("type", {"text": "hello"}, "type_text", ("hello",)),
+        ("type", {"text": "hi", "submit": True}, "hotkey", (["enter"],)),
         ("key", {"keys": ["ctrl", "l"]}, "hotkey", (["ctrl", "l"],)),
         ("scroll", {"dx": 0, "dy": 3}, "scroll", (0, 3)),
     ],
@@ -600,3 +601,61 @@ async def test_tui_computer_commands_open_private_preview_and_clean_up(
         assert not (await computer.call("status"))["paused"]
     sdk.guest.delete.assert_awaited_once()
     assert computer._closed
+
+
+async def test_open_url_without_a_launcher_uses_the_open_browser(sdk: SimpleNamespace):
+    computer = runtime.get_computer("open-url")
+    await computer.call("start")
+    await computer.call("screenshot")
+    shot = computer._observation.screenshot_id
+    with pytest.raises(runtime.ComputerError, match="http"):
+        await computer.call("action", action="open_url", screenshot_id=shot, text="file:///etc")
+    await computer.call("action", action="open_url", screenshot_id=shot, text="https://a.example/")
+    assert [c.args[0] for c in sdk.desktop.hotkey.await_args_list] == [["ctrl", "l"], ["enter"]]
+    sdk.desktop.type_text.assert_awaited_once_with("https://a.example/")
+
+
+def _jpeg(width: int, height: int, *, caret: bool = False) -> bytes:
+    import io
+
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (width, height), "white")
+    if caret:
+        ImageDraw.Draw(image).line((40, 40, 40, 58), fill="black", width=2)
+    out = io.BytesIO()
+    image.save(out, "JPEG")
+    return out.getvalue()
+
+
+def test_a_blinking_caret_counts_as_a_settled_screen():
+    from PIL import Image, ImageDraw
+
+    plain, caret = _jpeg(800, 600), _jpeg(800, 600, caret=True)
+    assert runtime._same_screen(plain, caret)
+    import io
+
+    page = Image.new("RGB", (800, 600), "white")
+    ImageDraw.Draw(page).rectangle((0, 100, 800, 400), fill="navy")
+    out = io.BytesIO()
+    page.save(out, "JPEG")
+    assert not runtime._same_screen(plain, out.getvalue())
+
+
+def test_zoom_enlarges_a_region_and_keeps_the_observation():
+    computer = runtime.Computer()
+    computer._observation = SimpleNamespace(
+        image=_jpeg(800, 600), width=800, height=600, screenshot_id="s1"
+    )
+    blocks = computer._zoom(screenshot_id="s1", x=100, y=100, end_x=300, end_y=200)
+    data = base64.b64decode(blocks[1]["image_url"]["url"].split(",", 1)[1])
+    import io
+
+    from PIL import Image
+
+    assert Image.open(io.BytesIO(data)).size == (800, 400)
+    assert computer._observation.screenshot_id == "s1"
+    with pytest.raises(runtime.ComputerError, match="region"):
+        computer._zoom(screenshot_id="s1", x=0, y=0, end_x=4, end_y=4)
+    with pytest.raises(runtime.ComputerError, match="fresh"):
+        computer._zoom(screenshot_id="old", x=0, y=0, end_x=40, end_y=40)

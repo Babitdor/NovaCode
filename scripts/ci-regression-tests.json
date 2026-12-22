@@ -119,6 +119,7 @@
   "tests/test_matrix3.py": 22.56,
   "tests/test_computer.py": 5.0,
   "tests/test_computer_background.py": 1,
+  "tests/test_screenshot_pruning.py": 1,
   "tests/test_teammate_computer.py": 1,
   "tests/test_windows_qemu.py": 1.04,
   "tests/test_tui_windows_input.py": 1,

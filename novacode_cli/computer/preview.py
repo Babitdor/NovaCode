@@ -11,6 +11,7 @@ from http.server import ThreadingHTTPServer
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
+from novacode_cli.computer.runtime import media_type
 from novacode_cli.security.local_http import LocalRequestHandler, secure_html
 
 MAX_MANUAL_INPUT_BYTES = 64_000
@@ -224,7 +225,7 @@ class ComputerPreview:
                 try:
                     result = owner.call_sync(operation, **(arguments or {}))
                     if operation in {"frame", "approval_frame"}:
-                        self.respond(200, result, "image/png")
+                        self.respond(200, result, media_type(result))
                     else:
                         self.respond(200, json.dumps(result).encode(), "application/json")
                 except Exception as exc:  # noqa: BLE001 - Return a usable viewer error.
