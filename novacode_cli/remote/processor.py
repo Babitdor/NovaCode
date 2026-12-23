@@ -365,6 +365,18 @@ async def remote_message_processor(
 
                     session_state._remote_image_read = _send_read_image
 
+                    async def _send_inline_images(output: str) -> None:
+                        """Forward a screenshot a tool returned inline to the bridge."""
+                        fn = getattr(remote_msg, "inline_image_fn", None)
+                        if fn is None:
+                            return
+                        from novacode_cli.remote.images import inline_images
+
+                        for data in await asyncio.to_thread(inline_images, output):
+                            await fn(data)
+
+                    session_state._remote_image_inline = _send_inline_images
+
                     previous_approval_handler = getattr(
                         session_state, "_remote_approval_handler", None
                     )

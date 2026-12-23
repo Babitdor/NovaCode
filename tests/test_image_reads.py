@@ -237,3 +237,27 @@ async def test_execution_hook_sends_the_photo(monkeypatch) -> None:
     if _image_read is not None and _image_path:
         await _image_read(str(_image_path))
     assert sent == ["/.shots/x.png"]
+
+
+def test_a_screenshot_a_tool_returned_inline_reaches_the_phone_feed() -> None:
+    import asyncio
+    import base64
+
+    from PIL import Image
+
+    from novacode_cli.remote.images import inline_images
+    from novacode_cli.remote.mobile_bridge import thumbnail
+
+    png = BytesIO()
+    Image.new("RGB", (40, 20), "red").save(png, "PNG")
+    data = base64.b64encode(png.getvalue()).decode()
+    output = (
+        '{"type": "text", "text": "screenshot"}\n'
+        f'{{"type": "image_url", "image_url": {{"url": "data:image/png;base64,{data}"}}}}'
+    )
+    assert inline_images(output) == [png.getvalue()]
+    assert inline_images("no image") == []
+    jpeg, width, height = asyncio.run(
+        asyncio.to_thread(thumbnail, BytesIO(inline_images(output)[0]))
+    )
+    assert (width, height) == (40, 20) and jpeg[:2] == b"\xff\xd8"

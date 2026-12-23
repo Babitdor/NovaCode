@@ -481,6 +481,14 @@ async def execute_task(  # type: ignore
             elif isinstance(event, ev.ToolResult):
                 sty = "red" if event.is_error else f"dim {COLORS['tool']}"
 
+                # A screenshot a tool returned inline: remote bridges show it too.
+                _inline = getattr(session_state, "_remote_image_inline", None)
+                if _inline is not None and "data:image/" in (event.full_output or ""):
+                    try:
+                        await _inline(event.full_output)
+                    except Exception:
+                        pass
+
                 detail = Text()
 
                 detail.append("  ⎿  ", style=sty)

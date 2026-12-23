@@ -115,6 +115,8 @@ class RemoteMessage:
     #: Optional sender for a photo preview when the agent READS an image file.
     #: Called with the read path and the workspace root; best-effort per bridge.
     read_image_fn: Callable[[str, str | None], Awaitable[None]] | None = None
+    #: Optional sender for an image a tool RETURNED inline (a screenshot), as bytes.
+    inline_image_fn: Callable[[bytes], Awaitable[None]] | None = None
     #: Stable platform account ID, used for scoped launch confirmations.
     sender_id: str | int | None = None
     #: Incoming message ID, for requester-specific Telegram picker replies.

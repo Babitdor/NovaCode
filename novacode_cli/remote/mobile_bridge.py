@@ -104,7 +104,7 @@ def lan_address() -> str:
             return "127.0.0.1"
 
 
-def thumbnail(path: Path) -> tuple[bytes, int, int]:
+def thumbnail(path: Path | io.BytesIO) -> tuple[bytes, int, int]:
     """An image as a JPEG of at most IMAGE_SIDE pixels a side."""
     from PIL import Image
 
@@ -327,6 +327,9 @@ class MobileBridge:
             if resolved is not None:
                 await self._add_image(feed, resolved)
 
+        async def inline_image(data: bytes) -> None:
+            await self._add_image(feed, io.BytesIO(data), caption="Screenshot")
+
         route = {"sid": feed.sid} if feed.tid is None else {"sid": feed.sid, "thread": feed.tid}
         message = RemoteMessage(
             RemotePlatform.MOBILE,
@@ -341,6 +344,7 @@ class MobileBridge:
             route=route,
             image_preview_fn=images,
             read_image_fn=read_image,
+            inline_image_fn=inline_image,
             approval_check=lambda _sender: self._connected,
             approval_fn=approval,
         )
@@ -367,7 +371,7 @@ class MobileBridge:
 
         return retract
 
-    async def _add_image(self, feed: Feed, path: Path) -> None:
+    async def _add_image(self, feed: Feed, path: Path | io.BytesIO, caption: str | None = None) -> None:
         try:
             data, width, height = await asyncio.to_thread(thumbnail, path)
         except Exception:  # noqa: BLE001 - a preview is best-effort
@@ -376,7 +380,8 @@ class MobileBridge:
         self._images[image_id] = data
         while len(self._images) > IMAGES_KEPT:
             self._images.popitem(last=False)
-        feed.add("image", image=image_id, width=width, height=height, caption=path.name[:120])
+        name = caption or getattr(path, "name", "") or "Image"
+        feed.add("image", image=image_id, width=width, height=height, caption=name[:120])
 
     # -- push -------------------------------------------------------------------------------
 

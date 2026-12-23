@@ -17,6 +17,25 @@ if TYPE_CHECKING:
     from novacode_cli.input_utils import ImageTracker
 
 
+_INLINE = re.compile(r"data:image/(?:png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=]+)")
+
+
+def inline_images(text: str, limit: int = 4) -> list[bytes]:
+    """Decode the images a tool returned inline (``data:image/...;base64,``).
+
+    A screenshot the agent took, for a phone to show.
+    """
+    found: list[bytes] = []
+    for match in _INLINE.finditer(text or ""):
+        try:
+            found.append(base64.b64decode(match.group(1), validate=True))
+        except ValueError:
+            continue
+        if len(found) >= limit:
+            break
+    return found
+
+
 def resolve_workspace_image(source: str, workspace_root: str | None) -> Path | None:
     """Map an agent-side image path to a real file inside the workspace.
 
