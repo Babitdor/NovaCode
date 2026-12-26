@@ -1,6 +1,6 @@
 """The home banner's saved layout, and the one description the client needs.
 
-The terminal UI's home is fourteen layouts, each a Textual widget tree
+The terminal UI's home is twenty-one layouts, each a Textual widget tree
 (`novacode_cli/tui/home.py`). A socket client cannot mount those widgets, so the
 shared part lives here — Textual-free, importable from the server: which layout
 is saved, whether animation is on, and the facts the banner prints. The Rust
@@ -35,6 +35,13 @@ HOME_STYLES: tuple[tuple[str, str], ...] = (
     ("Studio · constellation portrait and soft controls", "studio"),
     ("Ledger · dense entries and compact command desk", "ledger"),
     ("Blueprint · scanning schematic and double rules", "blueprint"),
+    ("Nightfall · pixel night sky and a welcome line", "nightfall"),
+    ("Meadow · sunny hills, flowers and birds", "meadow"),
+    ("Harbor · sailboat, lighthouse and rolling waves", "harbor"),
+    ("Snowfall · cozy cabin under falling snow", "snowfall"),
+    ("Orbit · ringed planet, rocket and twinkling stars", "orbit"),
+    ("Slash · slanted wordmark and command hints", "slash"),
+    ("Prism · gradient wordmark and session card", "prism"),
     ("Signal · Classic banner with Matrix3 rain", "signal"),
     ("Minimal · compact conversation and controls", "minimal"),
 )

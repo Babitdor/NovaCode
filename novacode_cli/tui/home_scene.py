@@ -10,7 +10,9 @@ from textual.widgets import Static
 if TYPE_CHECKING:
     from novacode_cli.tui.palette import FooterPalette
 
-ANIMATED_HOME_STYLES = frozenset({"terminal", "studio", "blueprint"})
+ANIMATED_HOME_STYLES = frozenset(
+    {"terminal", "studio", "blueprint", "nightfall", "meadow", "harbor", "snowfall", "orbit"}
+)
 HOME_SCENE_FPS = 6
 HOME_MOTION_MIN_WIDTH = 60
 HOME_MOTION_MIN_HEIGHT = 24
@@ -70,6 +72,10 @@ def scene_frame_layout(
 
 def scene_frame(style: str, base: Text, palette: FooterPalette, frame: int) -> Text:
     """Draw one decorative frame without changing the scene's row count."""
+    from novacode_cli.tui.home_pixel import SCENES, pixel_frame
+
+    if style in SCENES:  # glyph swaps in place: the base spans still fit
+        return Text(pixel_frame(style, base.plain, frame), style=base.style, spans=list(base.spans))
     text, spans = scene_frame_layout(style, base.plain, palette.accent, palette.text, frame)
     if style == "terminal":
         return Text(text, style=base.style)

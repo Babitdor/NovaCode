@@ -12,6 +12,7 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.message import Message
 from textual.widgets import Button, Static
 
+from novacode_cli.tui.home_pixel import HEADER_CHROME
 from novacode_cli.tui.home_scene import PORTRAIT_HOME_MIN_WIDTH
 from novacode_cli.ui.home import HOME_STYLES, home_style
 
@@ -37,7 +38,18 @@ CONVERSATION_STYLES = frozenset(key for _, key in HOME_STYLES) - {
     "centered",
 }
 STYLED_HOME_STYLES = (CONVERSATION_STYLES - {"signal"}) | {"centered"}
-LAUNCHPAD_STYLES = CONVERSATION_STYLES - {"banner", "minimal", "signal"}
+LAUNCHPAD_STYLES = CONVERSATION_STYLES - {
+    "banner",
+    "minimal",
+    "signal",
+    "nightfall",
+    "meadow",
+    "harbor",
+    "snowfall",
+    "orbit",
+    "slash",
+    "prism",
+}
 
 
 @dataclass(frozen=True)
@@ -62,13 +74,128 @@ class HomePresentation:
     metadata: Text
 
 
+def home_metadata(identity: HomeIdentity, palette: FooterPalette) -> Text:
+    """The composer's one-line session facts, shared by every styled home."""
+    metadata = Text("Nova", style=palette.accent)
+    metadata.append(f"  ·  {identity.provider}  ·  {identity.model}", style=palette.text)
+    if identity.context_percent is not None:
+        metadata.append(f"  ·  ctx {identity.context_percent:.0f}%", style=palette.muted)
+    return metadata
+
+
+def _clip(text: str, width: int) -> str:
+    return text if len(text) <= width else text[: max(0, width - 1)] + "…"
+
+
+def _blend(start: str, end: str, amount: float) -> str:
+    """A colour between two ``#rrggbb`` theme colours; the start one otherwise."""
+    try:
+        a = [int(start[i : i + 2], 16) for i in (1, 3, 5)]
+        b = [int(end[i : i + 2], 16) for i in (1, 3, 5)]
+    except (ValueError, IndexError):
+        return start
+    return "#" + "".join(f"{round(x + (y - x) * amount):02x}" for x, y in zip(a, b, strict=True))
+
+
+def _slash(
+    width: int, _height: int | None, identity: HomeIdentity, palette: FooterPalette
+) -> HomePresentation:
+    from novacode_cli.brand import WORDMARK_LINES
+
+    # Nova's wordmark redrawn in strokes and sheared into italics; its
+    # shadow row is all box glyphs, so it drops out.
+    rows = [line for line in WORDMARK_LINES if "█" in line]
+    if width - HEADER_CHROME >= len(WORDMARK_LINES[0]) + len(rows):
+        mark = "\n".join(
+            " " * (len(rows) - 1 - index) + "".join("/" if c == "█" else " " for c in line)
+            for index, line in enumerate(rows)
+        )
+    else:
+        mark = "// NOVA"
+    art = Text(mark, style=f"bold {palette.accent}", no_wrap=True)
+    art.append(f"\n\nv{identity.version}", style=palette.muted)
+    details = Text()
+    for key, label in (
+        ("/", "available commands"),
+        ("@", "attach a file or a folder"),
+        ("!", "run a shell command"),
+        ("/help", "show help"),
+    ):
+        details.append(key, style=f"bold {palette.accent}")
+        details.append(f" {label}\n", style=palette.muted)
+    details.rstrip()
+    tip = Text("Welcome to Nova Code!\n", style=f"bold {palette.text}")
+    tip.append("What are we building today?", style=palette.text)
+    return HomePresentation(art, details, tip, home_metadata(identity, palette))
+
+
+def _prism(
+    width: int, _height: int | None, identity: HomeIdentity, palette: FooterPalette
+) -> HomePresentation:
+    from novacode_cli.brand import WORDMARK_LINES, WORDMARK_WIDTH
+
+    room = width - HEADER_CHROME
+    tip = Text("Tips: Type / for commands, @ to attach a file, ! to run a shell command.")
+    tip.stylize(palette.muted)
+    if room < WORDMARK_WIDTH:
+        art = Text("◆ NOVA", style=f"bold {palette.accent}")
+        art.append(f"  v{identity.version}  ·  {identity.model}", style=palette.muted)
+        return HomePresentation(art, Text(), tip, home_metadata(identity, palette))
+    end = palette.primary if palette.primary != palette.accent else palette.success
+    colours = [_blend(palette.accent, end, i / (WORDMARK_WIDTH - 1)) for i in range(WORDMARK_WIDTH)]
+    beside = room >= WORDMARK_WIDTH + 2 + 28  # a card of at least 24 columns
+    inner = min(44, room - WORDMARK_WIDTH - 6) if beside else min(44, room - 4)
+    card = [
+        [
+            (">_ ", f"bold {palette.accent}"),
+            ("Nova Code", f"bold {palette.text}"),
+            (f" (v{identity.version})", palette.muted),
+        ],
+        [],
+        [(_clip(f"{identity.provider} | {identity.model}", inner), palette.muted)],
+        [(_clip(identity.workspace, inner), palette.muted)],
+    ]
+    box: list[list[tuple[str, str]]] = [[("╭" + "─" * (inner + 2) + "╮", palette.faint)]]
+    for parts in card:
+        used = sum(len(part) for part, _ in parts)
+        line = [("│ ", palette.faint), *parts, (" " * max(0, inner - used) + " │", palette.faint)]
+        box.append(line)
+    box.append([("╰" + "─" * (inner + 2) + "╯", palette.faint)])
+    art = Text(no_wrap=True, overflow="ellipsis")
+    for index, line in enumerate(WORDMARK_LINES):
+        for column, char in enumerate(line):
+            art.append(char, style=f"bold {colours[column]}")
+        if beside:
+            art.append("  ")
+            for part, style in box[index]:
+                art.append(part, style=style)
+        art.append("\n")
+    if not beside:
+        for line in box:
+            for part, style in line:
+                art.append(part, style=style)
+            art.append("\n")
+    art.rstrip()
+    return HomePresentation(art, Text(), tip, home_metadata(identity, palette))
+
+
+_SCENE_HOMES = {"slash": _slash, "prism": _prism}
+
+
 def home_presentation(
     style: str,
     width: int,
     identity: HomeIdentity,
     palette: FooterPalette,
+    height: int | None = None,
 ) -> HomePresentation:
     """Apply Nova's branding to each layout without inventing session metrics."""
+    from novacode_cli.tui.home_pixel import SCENES, pixel_home
+
+    if style in SCENES:
+        return pixel_home(style, width, height, identity, palette)
+    if style in _SCENE_HOMES:
+        return _SCENE_HOMES[style](width, height, identity, palette)
     from novacode_cli.brand import WORDMARK_LINES, compact_mark, lockup, portrait, wordmark
 
     logo = wordmark() if width >= _WORDMARK_MIN_WIDTH else compact_mark()
@@ -126,15 +253,11 @@ def home_presentation(
                 f"SESSION    {identity.session_id[:12] or 'New session'}"
             )
     tip = "Explore this project: /onboard"
-    metadata = Text("Nova", style=palette.accent)
-    metadata.append(f"  ·  {identity.provider}  ·  {identity.model}", style=palette.text)
-    if identity.context_percent is not None:
-        metadata.append(f"  ·  ctx {identity.context_percent:.0f}%", style=palette.muted)
     return HomePresentation(
         art,
         Text(details, style=palette.muted),
         Text(tip, style=palette.muted),
-        metadata,
+        home_metadata(identity, palette),
     )
 
 

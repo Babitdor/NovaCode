@@ -44,7 +44,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, saved: dict[str, object] | None) -
 
 
 def test_every_layout_key_is_unique_and_kebab_safe() -> None:
-    assert len(KEYS) == len(home.HOME_STYLES) == 14
+    assert len(KEYS) == len(home.HOME_STYLES) == 21
     assert all(key.islower() and " " not in key for key in KEYS)
     # The three banner layouts are keys the terminal UI also knows.
     assert set(home.BANNER_STYLES) <= KEYS

@@ -212,6 +212,72 @@ Screen.blueprint-ui #home-style-actions .home-action {
     border: double $border; text-style: bold;
 }
 
+/* Nightfall: a pixel night sky over a welcome line; the chat stays plain. */
+Screen.nightfall-ui #home-style-header { padding: 1 2; }
+Screen.conversation-style.nightfall-ui #prompt-row.normal-mode {
+    border: round $border; background: transparent; padding: 0;
+}
+Screen.conversation-style.nightfall-ui #prompt.normal-mode,
+Screen.conversation-style.nightfall-ui #prompt:focus.normal-mode { background: transparent; }
+Screen.nightfall-ui #home-composer-meta { background: transparent; }
+
+/* Meadow: sunny hills; a green, rounded composer. */
+Screen.meadow-ui #home-style-header { padding: 1 2; }
+Screen.conversation-style.meadow-ui #prompt-row.normal-mode {
+    border: round $success; background: transparent; padding: 0;
+}
+Screen.conversation-style.meadow-ui #prompt.normal-mode,
+Screen.conversation-style.meadow-ui #prompt:focus.normal-mode { background: transparent; }
+Screen.meadow-ui #home-composer-meta { background: transparent; }
+
+/* Harbor: a sailboat at sunset; a sea-coloured composer. */
+Screen.harbor-ui #home-style-header { padding: 1 2; }
+Screen.conversation-style.harbor-ui #prompt-row.normal-mode {
+    border: round $primary; background: transparent; padding: 0;
+}
+Screen.conversation-style.harbor-ui #prompt.normal-mode,
+Screen.conversation-style.harbor-ui #prompt:focus.normal-mode { background: transparent; }
+Screen.harbor-ui #home-composer-meta { background: transparent; }
+
+/* Snowfall: a cabin in the snow; a soft, quiet composer. */
+Screen.snowfall-ui #home-style-header { padding: 1 2; }
+Screen.conversation-style.snowfall-ui #prompt-row.normal-mode {
+    border: round $foreground 50%; background: transparent; padding: 0;
+}
+Screen.conversation-style.snowfall-ui #prompt.normal-mode,
+Screen.conversation-style.snowfall-ui #prompt:focus.normal-mode { background: transparent; }
+Screen.snowfall-ui #home-composer-meta { background: transparent; }
+
+/* Orbit: a rocket and a ringed planet; a heavy-framed composer. */
+Screen.orbit-ui #home-style-header { padding: 1 2; }
+Screen.conversation-style.orbit-ui #prompt-row.normal-mode {
+    border: heavy $primary; background: transparent; padding: 0;
+}
+Screen.conversation-style.orbit-ui #prompt.normal-mode,
+Screen.conversation-style.orbit-ui #prompt:focus.normal-mode { background: transparent; }
+Screen.orbit-ui #home-composer-meta { background: transparent; }
+
+/* Slash: a slanted stroke wordmark, command hints and a filled composer. */
+Screen.slash-ui #home-style-tip { margin-top: 2; }
+Screen.conversation-style.slash-ui #prompt-row.normal-mode {
+    border: none; background: $panel; padding: 1;
+}
+Screen.conversation-style.slash-ui #prompt.normal-mode,
+Screen.conversation-style.slash-ui #prompt:focus.normal-mode,
+Screen.conversation-style.slash-ui #prompt-prefix.normal-mode { background: $panel; }
+Screen.slash-ui #home-composer-meta { background: transparent; }
+
+/* Prism: a gradient wordmark beside a session card; two rules frame the composer. */
+Screen.prism-ui #home-style-details { display: none; }
+Screen.prism-ui #home-style-tip { margin-top: 1; }
+Screen.conversation-style.prism-ui #prompt-row.normal-mode {
+    border: none; border-top: solid $accent; border-bottom: solid $accent;
+    background: transparent; padding: 0;
+}
+Screen.conversation-style.prism-ui #prompt.normal-mode,
+Screen.conversation-style.prism-ui #prompt:focus.normal-mode { background: transparent; }
+Screen.prism-ui #home-composer-meta { background: transparent; }
+
 /* Signal: Nova's editorial identity, with a code-stream banner above a quiet desk. */
 Screen.signal-ui { align-horizontal: center; }
 Screen.signal-ui #panes > VerticalScroll { align-horizontal: left; }

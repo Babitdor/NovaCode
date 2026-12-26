@@ -17584,7 +17584,9 @@ class NovaApp(App):
         if signature == getattr(self, "_home_style_signature", None):
             return
         self._home_style_signature = signature
-        presentation = home_presentation(self._home_style, self.size.width, identity, pal)
+        presentation = home_presentation(
+            self._home_style, self.size.width, identity, pal, self.size.height
+        )
         art.configure(self._home_style, presentation.art, pal, time.monotonic())
         art.advance(time.monotonic(), animated=self._home_scene_can_animate())
         details.update(presentation.details)
