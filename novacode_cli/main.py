@@ -484,6 +484,11 @@ def _session_tools(session_state: SessionState) -> list:
     return tools
 
 
+def _prefetch_tui() -> None:
+    with contextlib.suppress(Exception):
+        import novacode_cli.tui.app  # noqa: F401
+
+
 async def _run_agent_session(
     model,
     assistant_id: str,
@@ -545,6 +550,11 @@ async def _run_agent_session(
     apply_filesystem_host_path_patch()
     apply_write_file_dict_content_patch()
     mark("boot_animation_start")
+
+    if not session_state.headless and not getattr(session_state, "gateway", False):
+        # The TUI import (~1.5 s, mostly Windows file I/O) overlaps the agent
+        # build instead of following it; a failure just surfaces at run_tui.
+        threading.Thread(target=_prefetch_tui, name="nova-tui-import", daemon=True).start()
 
     with BootAnimation.start():
         agent, composite_backend = create_agent_with_config(

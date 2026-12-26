@@ -121,7 +121,7 @@ async def measure(tabs: int, events: int, history: int) -> dict:
             burst_ms = (time.perf_counter() - started) * 1000
             cpu_ms = (time.process_time() - cpu) * 1000
             event_refreshes = refreshes
-            switch_ms, remaining = None, 0
+            switch_ms, remaining, replay_ms = None, 0, None
             if children:
                 pane = children[0]
                 for i in range(history):
@@ -137,9 +137,11 @@ async def measure(tabs: int, events: int, history: int) -> dict:
                 await app._switch_to(pane)
                 switch_ms = (time.perf_counter() - started) * 1000
                 remaining = len(pane.buffer)
-                deadline = time.monotonic() + 30
+                replay_started = time.perf_counter()
+                deadline = time.monotonic() + 120
                 while pane.buffer and time.monotonic() < deadline:
                     await asyncio.sleep(0.01)
+                replay_ms = (time.perf_counter() - replay_started) * 1000
                 if pane.buffer:
                     raise RuntimeError("History replay did not finish")
             await pilot.pause()
@@ -155,6 +157,7 @@ async def measure(tabs: int, events: int, history: int) -> dict:
                 "tab_refresh_calls_during_burst": event_refreshes,
                 "switch_ms": round(switch_ms, 2) if switch_ms is not None else None,
                 "history_remaining_when_switch_returned": remaining,
+                "replay_ms": round(replay_ms, 2) if replay_ms is not None else None,
                 "loop_delay_max_ms": round(max(delays, default=0), 2),
             }
 

@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Iterator, Sequence
 
     from textual.screen import Screen
     from textual.timer import Timer
@@ -1321,6 +1321,27 @@ class DesktopNotificationClicked(Message):
         super().__init__()
         self.sid = sid
         self.notification_id = notification_id
+
+
+@contextlib.contextmanager
+def _batched_restyle(app: Any) -> Iterator[None]:  # noqa: ANN401
+    """Coalesce screen restyles inside the block into one per node.
+
+    Textual restyles a node's whole subtree on every class change, and
+    startup/tab switches flip several screen classes in a row (home, style,
+    breakpoints) — each flip re-applied the stylesheet to the full tree.
+    ``NovaApp.update_styles`` defers into ``_restyle_batch`` while it is set.
+    """
+    if getattr(app, "_restyle_batch", None) is not None:
+        yield
+        return
+    app._restyle_batch = batch = {}
+    try:
+        yield
+    finally:
+        app._restyle_batch = None
+        for node, animate in batch.items():
+            App.update_styles(app, node, animate=animate)
 
 
 class NovaApp(App):
@@ -3115,9 +3136,13 @@ class NovaApp(App):
         self._apply_saved_theme()
         self.set_interval(5, self._schedule_session_autosave)
         from novacode_cli.config.config import settings
-        from novacode_cli.tui.proactive import start_proactive
 
-        await start_proactive(self)
+        # Importing the proactive screen costs ~0.4 s on the loop; without a
+        # store there is no runtime to start (start_proactive returns None).
+        if (settings.user_deepagents_dir / "proactive.sqlite3").is_file():
+            from novacode_cli.tui.proactive import start_proactive
+
+            await start_proactive(self)
 
         self._ui_harness = await asyncio.to_thread(
             lambda: UIHarness(self, settings.get_workspace_root() or Path.cwd())
@@ -3408,8 +3433,13 @@ class NovaApp(App):
         finally:
             self._hover_restyle = False
 
+    _restyle_batch: dict[Any, bool] | None = None
+
     def update_styles(self, node: Any, animate: bool = True) -> None:  # noqa: ANN401
         """See :meth:`_set_mouse_over`: a hover change restyles the node alone."""
+        if self._restyle_batch is not None and node is not self:
+            self._restyle_batch[node] = animate
+            return
         if getattr(self, "_hover_restyle", False) and node is not self:
             self.stylesheet.update_nodes([node], animate=animate)
             return
@@ -13587,7 +13617,14 @@ class NovaApp(App):
             if str(toggle.label) != label:
                 toggle.label = label
             toggle.set_class(enabled, "enabled")
-            self._w("#oracle-panel", OraclePanel).update_report(self.session_state)
+            # Runs on every keystroke. A disabled panel is hidden, so once it
+            # has been painted off for this session/run there is nothing to redo
+            # (update_report walks ~25 widgets); enabling goes through here again.
+            run = getattr(self.session_state, "oracle_run", None)
+            painted = getattr(self, "_oracle_painted_off", None)
+            if enabled or painted is None or painted != (self.session_state, run):
+                self._w("#oracle-panel", OraclePanel).update_report(self.session_state)
+                self._oracle_painted_off = None if enabled else (self.session_state, run)
         except NoMatches:
             pass
 
@@ -17278,6 +17315,10 @@ class NovaApp(App):
 
     def _set_home_visible(self, *, visible: bool) -> None:
         """Keep the dashboard tied to the empty-chat state."""
+        with _batched_restyle(self):
+            NovaApp._set_home_visible_now(self, visible=visible)
+
+    def _set_home_visible_now(self, *, visible: bool) -> None:
         self._home_visible = visible
         root = self._root_screen or self.screen
         styled = visible and self._home_style in STYLED_HOME_STYLES
@@ -17549,6 +17590,10 @@ class NovaApp(App):
         self.call_after_refresh(self._apply_responsive_layout)
 
     def _apply_responsive_layout(self, event: events.Resize | None = None) -> None:
+        with _batched_restyle(self):
+            NovaApp._apply_responsive_layout_now(self, event)
+
+    def _apply_responsive_layout_now(self, event: events.Resize | None = None) -> None:
         """Toggle breakpoint classes from the terminal size.
 
         - ``narrow`` and ``compact`` progressively shed footer columns.
