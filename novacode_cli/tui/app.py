@@ -5376,6 +5376,8 @@ class NovaApp(App):
         from novacode_cli.remote.streaming import RemoteAnswerStream
 
         try:
+            if isinstance(event, ev.FileOp) and getattr(event.record, "read_image", None):
+                self._remote_read_image(pane, str(event.record.read_image))
             owner = pane or getattr(self, "_root_pane", None)
             if owner is not None:
                 if getattr(owner, "remote_snapshot", None) is None:
@@ -5406,6 +5408,33 @@ class NovaApp(App):
                     turn.answer = event.text  # the last one is the answer
         except Exception:  # noqa: BLE001 — the chat mirror must never break rendering
             pass
+
+    def _remote_read_image(self, pane, path: str) -> None:
+        """Send an image the agent read to every remote showing this session.
+
+        The bridges' own turns do this in ``remote.processor``; a TUI turn
+        reaches them only through these targets.
+        """
+        from novacode_cli.config.config import settings
+
+        owner = pane or getattr(self, "_root_pane", None)
+        targets = [target for target, _s, _a in getattr(owner, "remote_mirrors", {}).values()]
+        if pane is None or pane.kind == "root":
+            root = settings.get_workspace_root() or Path.cwd()
+            targets += [target for target, _s, _a in self._local_remote_streams]
+            if self._remote_msg is not None:
+                targets.append(self._remote_msg)
+        else:
+            root = pane.worktree or getattr(pane.child, "worktree", None)
+            event_pid = getattr(pane, "event_prompt_id", None)
+            if pane.remote_turns and getattr(pane.remote_turns[0], "prompt_id", event_pid) == event_pid:
+                targets.append(pane.remote_turns[0].msg)
+        for target in {id(t): t for t in targets}.values():
+            send = getattr(target, "read_image_fn", None)
+            if send is not None and root is not None:
+                task = asyncio.create_task(send(path, str(root)))
+                self._bg_tasks.add(task)
+                task.add_done_callback(self._bg_tasks.discard)
 
     async def _remote_route(self, msg: Any) -> bool:
         """Send ``msg`` to its session. True when it was handled here (another

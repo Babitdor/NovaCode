@@ -614,3 +614,27 @@ async def test_an_empty_edit_deletes_every_page():
     await editor("hello world")
     await editor("")
     assert deleted == [2, 1] and editor.pages == []
+
+
+async def test_an_image_the_agent_read_reaches_each_remote_once():
+    from novacode_cli.file_ops import FileOperationRecord
+
+    def read(path):
+        return FileOperationRecord("read_file", path, None, None)
+
+    app = _app()
+    phone = SimpleNamespace(read_image_fn=AsyncMock())
+    chat = SimpleNamespace(read_image_fn=AsyncMock())
+    image = read("shot.png")
+    image.read_image = "shot.png"
+    async with app.run_test():
+        app._remote_msg = phone
+        app._local_remote_streams = [(phone, None, None), (chat, None, None)]
+        app._feed_remote(app._root_pane, ev.FileOp(record=image))
+        app._feed_remote(app._root_pane, ev.FileOp(record=read("a.py")))
+        await asyncio.sleep(0)
+        app._remote_msg = None
+        app._local_remote_streams = []
+    phone.read_image_fn.assert_awaited_once()
+    chat.read_image_fn.assert_awaited_once()
+    assert phone.read_image_fn.call_args.args[0] == "shot.png"
