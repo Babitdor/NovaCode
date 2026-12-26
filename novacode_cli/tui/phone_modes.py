@@ -55,6 +55,9 @@ async def _apply(app: NovaApp, mode: str, value: bool | str) -> None:  # noqa: F
         if mode == "agent":
             app._set_agent_profile(value)
             return
+        if mode == "approval":
+            await _approval(app, str(value))
+            return
         if mode == "serena" and value:
             from novacode_cli.agents.serena_mode import serena_mcp_ready
 
@@ -65,6 +68,20 @@ async def _apply(app: NovaApp, mode: str, value: bool | str) -> None:  # noqa: F
         # "/plan on" would send "on" to Nova as a prompt: bare /plan is its "on".
         argument = "off" if not value else "" if mode == "plan" else "on"
         await getattr(app, handler)(f"{command} {argument}".strip())
+
+
+async def _approval(app: NovaApp, value: str) -> None:
+    """Manual, Accept edits or Plan, through the same handlers as Shift+Tab."""
+    state = app.session_state
+    if why := shared.refuse_approval(shared.approval_of(state), value, running=app._turn_running()):
+        raise ValueError(why)
+    if value != "acceptEdits" and not await app._apply_auto_approve(state, enabled=False):
+        raise ValueError("Could not reach this session.")
+    plan = value == "plan"
+    if plan != (getattr(state, "plan_mode_enabled", False) is True):
+        await app._run_plan("/plan" if plan else "/plan off")
+    if value == "acceptEdits" and not await app._apply_auto_approve(state, enabled=True):
+        raise ValueError("Could not reach this session.")
 
 
 async def change(app: NovaApp, sid: str, mode: object, value: object) -> list[dict[str, Any]]:

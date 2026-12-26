@@ -2,8 +2,9 @@
 
 One listing for the terminal (``tui/phone_modes``), a session process and ``nova rc``,
 so each offers the same modes under the same rules. The phone draws whatever is
-listed here, so a new mode needs no app release. Auto-approve is left out on
-purpose: the phone never loosens approvals.
+listed here, so a new mode needs no app release. Approvals are one choice
+(Manual, Accept edits, Plan), the composer's Shift+Tab cycle, which the phone's
+hand button switches.
 """
 
 from __future__ import annotations
@@ -41,6 +42,30 @@ ABOUT = {
 }
 #: Saved for the whole computer rather than held by a session.
 COMPUTER = frozenset({"lite", "strength", "code", "freehand"})
+#: The composer's approval states, as Shift+Tab cycles them. Accept edits is auto-approve.
+APPROVAL = [
+    {"id": "manual", "label": "Manual", "detail": "Nova asks before it edits or runs anything."},
+    {"id": "acceptEdits", "label": "Accept edits", "detail": "Nova runs its tools without asking."},
+    {"id": "plan", "label": "Plan", "detail": ABOUT["plan"][1]},
+]
+
+
+def approval_of(state: Any) -> str:  # noqa: ANN401 - session proxies
+    """Which approval choice a session is on."""
+    if getattr(state, "plan_mode_enabled", False) is True:
+        return "plan"
+    return "acceptEdits" if getattr(state, "auto_approve", False) is True else "manual"
+
+
+def refuse_approval(current: str, value: str, *, running: bool) -> str | None:
+    """Why the approval choice may not move from *current* to *value* now, if it may not."""
+    if "plan" not in (current, value):
+        return None  # approvals alone change at once, even mid-turn
+    if running:
+        return "Nova is working. Plan mode changes when the turn ends."
+    if value == "plan" and NovaConfig().get_freehand_enabled():
+        return "Freehand is on. Turn it off to use Plan mode."
+    return None
 
 
 def _strength(level: str) -> str:
@@ -58,6 +83,7 @@ def session_values(state: Any) -> dict[str, Any]:  # noqa: ANN401 - session prox
     """A session's own modes, as the listing takes them."""
     values: dict[str, Any] = {mode: getattr(state, flag, False) is True for mode, flag in FLAGS.items()}
     values["agent"] = getattr(state, "agent_profile", None) or "nova"
+    values["approval"] = approval_of(state)
     return values
 
 
@@ -91,8 +117,20 @@ def listing(session: dict[str, Any] | None, *, running: bool) -> list[dict[str, 
                 for name, summary in AGENT_SUMMARIES.items()
             ],
         )
+        # Plan is one of the approval choices, not a switch of its own.
+        modes.append(
+            {
+                "id": "approval",
+                "label": "Permissions",
+                "detail": "How Nova asks before it acts.",
+                "value": session["approval"],
+                "scope": "session",
+                "options": APPROVAL,
+            }
+        )
         for mode in FLAGS:
-            add(mode, *ABOUT[mode], session[mode], scope="session")
+            if mode != "plan":
+                add(mode, *ABOUT[mode], session[mode], scope="session")
 
     style = config.get_compression_mode()
     add(
@@ -177,7 +215,11 @@ async def set_session(state: Any, mode: str, value: bool | str) -> None:  # noqa
     from novacode_cli.commands.prime_handler import handle_prime_command
 
     word = "on" if value else "off"
-    if mode == "agent":
+    if mode == "approval":
+        state.auto_approve = False  # before Plan, as Shift+Tab does
+        await set_session(state, "plan", value == "plan")
+        state.auto_approve = value == "acceptEdits"
+    elif mode == "agent":
         state.browser_mode_enabled = False
         state.serena_mode_enabled = False
         state.agent_profile = value

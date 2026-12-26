@@ -166,10 +166,21 @@ class RemoteControl:
 
     async def set_mode(self, sid: str, mode: object, value: object) -> list[dict]:
         """Change one mode: the computer's here, the session's in its own process."""
-        from novacode_cli.remote.modes import COMPUTER, choose, find, set_computer
+        from novacode_cli.remote.modes import (
+            COMPUTER,
+            choose,
+            find,
+            listing,
+            refuse_approval,
+            set_computer,
+        )
 
         session = self._session(sid)
-        entry = choose(await self.modes(sid), mode, value)
+        values, running = await self._ask_modes(session)
+        entry = choose(await asyncio.to_thread(listing, values, running=running), mode, value)
+        approval = entry is not None and entry["id"] == "approval"
+        if approval and (why := refuse_approval(entry["value"], str(value), running=running)):
+            raise ValueError(why)
         if entry is not None and entry["id"] in COMPUTER:
             await set_computer(entry["id"], value)  # type: ignore[arg-type]
         elif entry is not None:

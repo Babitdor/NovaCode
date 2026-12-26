@@ -57,7 +57,7 @@ async def test_the_phone_switches_the_terminals_modes(monkeypatch):
         assert modes["code"]["value"] is True and modes["freehand"]["value"] is False
         assert modes["agent"]["value"] == "nova" and modes["lite"]["value"] == "off"
         assert "strength" not in modes, "nothing to tune while Lite Mode is off"
-        assert "auto_approve" not in modes, "the phone never loosens approvals here"
+        assert modes["approval"]["value"] == "manual" and "plan" not in modes
 
         # A saved preference: the file, the terminal's button and the answer agree.
         assert (await put("code", False))["code"]["value"] is False
@@ -70,9 +70,12 @@ async def test_the_phone_switches_the_terminals_modes(monkeypatch):
         assert app.query_one("#caveman-toggle", Button).has_class("mode-ponytail")
 
         # Session modes go through the same handlers as the buttons.
-        assert (await put("plan", True))["plan"]["value"] is True
+        assert (await put("approval", "plan"))["approval"]["value"] == "plan"
         assert app.query_one("#plan-toggle", Button).has_class("enabled")
-        assert (await put("plan", False))["plan"]["value"] is False
+        assert (await put("approval", "acceptEdits"))["approval"]["value"] == "acceptEdits"
+        assert app.session_state.auto_approve is True and not app.session_state.plan_mode_enabled
+        assert (await put("approval", "manual"))["approval"]["value"] == "manual"
+        assert app.session_state.auto_approve is False
         for mode, flag in (
             ("oracle", "oracle_enabled"),
             ("prime", "prime_enabled"),
@@ -93,22 +96,26 @@ async def test_the_phone_switches_the_terminals_modes(monkeypatch):
             ("strength", "wenyan-full"),
             ("lite", None),
             ("auto_approve", True),
+            ("approval", "auto"),
+            ("approval", True),
         ):
             assert isinstance(await put(mode, value), str), (mode, value)
 
         # A running turn holds the modes that swap the toolset, not the others.
         app._turn_active = True
-        assert "Nova is working" in await put("plan", True)
+        assert "Nova is working" in await put("approval", "plan")
+        assert (await put("approval", "acceptEdits"))["approval"]["value"] == "acceptEdits", "mid-turn"
+        assert (await put("approval", "manual"))["approval"]["value"] == "manual"
         assert (await put("code", True))["code"]["value"] is True
         app._turn_active = False
 
         # Freehand replaces the rest, as it greys out their buttons.
         modes = await put("freehand", True)
-        assert modes["plan"]["locked"] and modes["code"]["locked"] and modes["strength"]["locked"]
+        assert modes["code"]["locked"] and modes["strength"]["locked"]
         assert app.query_one("#plan-toggle", Button).disabled
-        assert "Freehand is on" in await put("plan", True)
+        assert "Freehand is on" in await put("approval", "plan")
         assert not app.session_state.plan_mode_enabled
-        assert not (await put("freehand", False))["plan"].get("locked")
+        assert (await put("freehand", False))["freehand"]["value"] is False
 
         # A session tab has only what its own process reads; the main session's modes
         # still reach the main session while that tab is on screen.
@@ -116,10 +123,10 @@ async def test_the_phone_switches_the_terminals_modes(monkeypatch):
         pane.state["session_state"] = type(app.session_state)()
         bridge._feed_for("child-1", "child")
         assert set(await read("child-1")) == {"lite", "strength", "code", "freehand"}
-        assert isinstance(await put("plan", True, "child-1"), str)
+        assert isinstance(await put("approval", "plan", "child-1"), str)
         main = app.session_state
         await app._switch_to(pane)
-        assert (await put("plan", True))["plan"]["value"] is True
+        assert (await put("approval", "plan"))["approval"]["value"] == "plan"
         assert main.plan_mode_enabled is True and app._active_pane is app._root_pane
 
 

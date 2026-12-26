@@ -25,7 +25,7 @@ def say(pid, text):
          "agent_name": "Nova", "agent_color": "cyan", "is_subagent": False}})
 out({"t": "ready", "session_id": "saved-1", "thread_id": "t", "cwd": os.getcwd()})
 running, held = None, []
-modes = {"agent": "nova", "plan": False, "browser": False, "serena": False,
+modes = {"agent": "nova", "approval": "manual", "plan": False, "browser": False, "serena": False,
          "oracle": False, "prime": False, "passing": False}
 for line in sys.stdin:
     m = json.loads(line)
@@ -309,15 +309,16 @@ async def test_the_mode_pill_works_without_a_terminal(phone):
     async def put(mode, value):
         return by_id(await phone.call("set_mode", taskId="cli", id=mode, value=value))
 
-    assert "plan" not in by_id(await phone.call("read_modes", taskId="cli")), "no process yet"
+    assert "approval" not in by_id(await phone.call("read_modes", taskId="cli")), "no process yet"
     phone.control.start()  # as nova rc does when it starts
     async with asyncio.timeout(30):  # the session's own modes once its process is up
-        while "plan" not in (modes := by_id(await phone.call("read_modes", taskId="cli"))):
+        while "approval" not in (modes := by_id(await phone.call("read_modes", taskId="cli"))):
             await asyncio.sleep(0.05)
     assert modes["agent"]["value"] == "nova" and {"lite", "code", "freehand"} <= set(modes)
-    assert "auto_approve" not in modes, "the phone never loosens approvals here"
+    assert modes["approval"]["value"] == "manual"
 
-    assert (await put("plan", True))["plan"]["value"] is True, "the session's, in its process"
+    assert (await put("approval", "acceptEdits"))["approval"]["value"] == "acceptEdits"
+    assert (await put("approval", "plan"))["approval"]["value"] == "plan", "the session's, in its process"
     assert (await put("agent", "nora"))["agent"]["value"] == "nora"
     assert (await put("code", False))["code"]["value"] is False, "the computer's, saved here"
     assert not NovaConfig().get_code_mode_enabled()
@@ -331,7 +332,7 @@ async def test_the_mode_pill_works_without_a_terminal(phone):
 
     await phone.say("SLOW")
     await phone.until(lambda p: "working" in words(p))
-    assert "Nova is working" in await phone.refused("set_mode", taskId="cli", id="plan", value=False)
+    assert "Nova is working" in await phone.refused("set_mode", taskId="cli", id="approval", value="manual")
     assert (await put("oracle", True))["oracle"]["value"] is True, "this one waits for nothing"
 
 
@@ -361,6 +362,12 @@ async def test_a_session_process_switches_its_own_modes(monkeypatch):
     assert (await ask(mode="serena", value=True))["error"] == "Serena is not set up."
     assert "not available" in (await ask(mode="auto_approve", value=True))["error"]
     assert not state.auto_approve
+    assert (await ask(mode="approval", value="acceptEdits"))["values"]["approval"] == "acceptEdits"
+    assert state.auto_approve is True
+    assert (await ask(mode="approval", value="plan"))["values"]["approval"] == "plan"
+    assert state.plan_mode_enabled is True and state.auto_approve is False
+    assert (await ask(mode="approval", value="manual"))["values"]["approval"] == "manual"
+    assert not state.plan_mode_enabled and not state.auto_approve
 
 
 async def test_pairing_is_answered_in_the_terminal():

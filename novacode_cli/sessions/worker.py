@@ -455,10 +455,18 @@ class SessionWorker:
         mode = msg.get("mode")
         try:
             if mode is not None:
-                if mode != "agent" and mode not in modes.FLAGS:
+                if mode not in ("agent", "approval") and mode not in modes.FLAGS:
                     raise ValueError("That mode is not available in this session.")  # noqa: TRY301
                 if mode in modes.BETWEEN_TURNS and self._turn_running():
                     raise ValueError("Nova is working. Change this when the turn ends.")  # noqa: TRY301
+                if mode == "approval" and (
+                    why := modes.refuse_approval(
+                        modes.approval_of(self.session_state),
+                        str(msg.get("value")),
+                        running=self._turn_running(),
+                    )
+                ):
+                    raise ValueError(why)  # noqa: TRY301
                 await modes.set_session(self.session_state, mode, msg.get("value"))
         except (OSError, ValueError) as exc:
             reply["error"] = str(exc)
