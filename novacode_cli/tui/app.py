@@ -17468,8 +17468,9 @@ class NovaApp(App):
             pal = self._palette
             # A resource sample can arrive after shutdown has removed the panel.
             with suppress(NoMatches):
-                self.query_one("#home-system", Static).update(
-                    system_text(snapshot, accent=pal.accent, muted=pal.muted)
+                _paint(
+                    self.query_one("#home-system", Static),
+                    system_text(snapshot, accent=pal.accent, muted=pal.muted),
                 )
 
     @on(HomeNavItem.Activated)

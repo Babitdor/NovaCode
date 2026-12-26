@@ -7,6 +7,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Link, ProgressBar, Static
 
+from novacode_cli.tui.voice_downloads import QuietProgressBar
 from novacode_cli.updates import UpdateStatus
 
 
@@ -103,7 +104,7 @@ class UpdateDownload(Vertical):
 
     def compose(self) -> ComposeResult:
         yield Static("", id="update-download-label")
-        yield ProgressBar(total=100, show_eta=False, id="update-download-bar")
+        yield QuietProgressBar(total=100, show_eta=False, id="update-download-bar")
         with Horizontal(id="update-download-buttons"):
             yield Button("Restart and install", variant="primary", id="update-restart", compact=True)
             yield Button("What's new", id="update-whats-new", compact=True)

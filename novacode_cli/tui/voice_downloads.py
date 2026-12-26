@@ -13,6 +13,7 @@ from textual.widgets import ProgressBar, Static
 from novacode_cli.audio.providers import STT_PROVIDERS, TTS_PROVIDERS
 
 if TYPE_CHECKING:
+    from textual import events
     from textual.app import ComposeResult
 
     from novacode_cli.audio.downloads import ModelDownload
@@ -26,6 +27,16 @@ class VoiceModelProgress(Message):
         super().__init__()
         self.progress = progress
         self.owner = owner
+
+
+class QuietProgressBar(ProgressBar):
+    """ProgressBar without Textual's 1 Hz ETA timer (these bars never show an ETA)."""
+
+    def on_mount(self, event: events.Mount) -> None:
+        """Mount like ProgressBar, minus ``set_interval(1, self.update)``."""
+        event.prevent_default()
+        self.update()
+        self._clock.reset()
 
 
 class VoiceDownloads(Vertical):
@@ -59,13 +70,15 @@ class VoiceDownloads(Vertical):
         for kind in ("stt", "tts"):
             with Vertical(id=f"voice-{kind}-download", classes="voice-download-entry"):
                 yield Static("", id=f"voice-{kind}-download-label")
-                yield ProgressBar(total=None, show_eta=False, id=f"voice-{kind}-download-bar")
+                yield QuietProgressBar(total=100, show_eta=False, id=f"voice-{kind}-download-bar")
 
     def dismiss(self, operation_id: str) -> None:
         """Dismiss only the matching operation, never a newer model's progress."""
         for kind, current in self._operations.items():
             if current.operation_id == operation_id:
                 self.query_one(f"#voice-{kind}-download").display = False
+                bar = self.query_one(f"#voice-{kind}-download-bar", ProgressBar)
+                bar.update(total=100, progress=0)
         self.display = any(row.display for row in self.query(".voice-download-entry"))
 
     def update_download(self, event: ModelDownload) -> None:
@@ -90,6 +103,9 @@ class VoiceDownloads(Vertical):
         title = f"{event.kind} · {provider}"
         bar = self.query_one(f"#voice-{kind}-download-bar", ProgressBar)
         bar.display = event.state in {"loading", "downloading"}
+        if not bar.display:
+            # A hidden indeterminate bar would keep its 15 Hz repaint timer alive.
+            bar.update(total=100, progress=0)
         style = "cyan"
         if event.state == "error":
             title += f" — failed: {' '.join(event.error.split())}"
