@@ -62,7 +62,7 @@ def usage_markdown(tasks: list[dict]) -> tuple[str, str]:
         for snapshot in history.values():
             tree = UsageTree.from_dict(snapshot)
             for key, value in tree.root.totals().items():
-                totals[key] += value
+                totals[key] = totals.get(key, 0) + value
             amount = tree.root.cost(recursive=True)
             unknown_cost |= amount is None
             cost += amount or 0
