@@ -2739,6 +2739,8 @@ class NovaApp(App):
         #: model screen writes role models back.
         self._panel_model_cache: dict[tuple[str, str], str] = {}
         self._panel_config: Any = None
+        self._panel_model_pending: set[tuple[str, str]] = set()
+        self._panel_model_generation = 0
 
     def _current_agent_info(self) -> tuple[str, str | None]:
         """The speaking assistant's display name and its identity colour.
@@ -3283,18 +3285,18 @@ class NovaApp(App):
         if loop is None or loop.is_closed():
             return
 
-        async def run() -> None:
+        def run() -> None:
             try:
                 with self._context():
                     callback(*args)
             except Exception:  # noqa: BLE001 — a UI update must never kill the caller
                 logger.debug("UI update failed", exc_info=True)
 
-        update = run()
-        try:
-            asyncio.run_coroutine_threadsafe(update, loop)
-        except RuntimeError:  # loop closed between the check and the call
-            update.close()
+        # A plain loop callback: run_coroutine_threadsafe built a coroutine,
+        # Future and Task per post, which a chatty producer paid thousands of
+        # times a second on both threads.
+        with suppress(RuntimeError):  # loop closed between the check and the call
+            loop.call_soon_threadsafe(run)
 
     def _on_tool_output(self, call_id: str, text: str) -> None:
         """Queue a chunk of live tool output; it is painted in batches (<=20/s)."""
@@ -7144,25 +7146,59 @@ class NovaApp(App):
         self._schedule_subagents_paint()
 
     def _panel_model_for(self, phase_kind: str) -> str:
-        """Resolve a panel row's MODEL by role, memoized.
+        """Resolve a panel row's MODEL by role, memoized, without blocking the UI.
 
         ``panel_row_model`` builds a NovaConfig when no config is passed, and
-        that construction reads the keychain (~8 ms measured) — per row, per
-        event, on the UI thread. The config is built once and reused; the
-        cache is cleared when the model screen writes role models back.
+        that construction reads the keychain (~8 ms, seconds when the keychain
+        is slow) — so a cache miss resolves on a thread. The row shows the
+        session model until the answer arrives; the cache is cleared when the
+        model screen writes role models back.
         """
         key = (phase_kind, self.model_name)
         cached = self._panel_model_cache.get(key)
-        if cached is None:
-            from novacode_cli.config.role_models import panel_row_model
+        if cached is not None:
+            return cached
+        if key not in self._panel_model_pending:
+            self._panel_model_pending.add(key)
+            generation = self._panel_model_generation
+            config = self._panel_config
 
-            if self._panel_config is None:
-                from novacode_cli.config.nova_config import NovaConfig
+            def resolve() -> None:
+                from novacode_cli.config.role_models import panel_row_model
 
-                self._panel_config = NovaConfig()
-            cached = panel_row_model(phase_kind, self.model_name, self._panel_config)
-            self._panel_model_cache[key] = cached
-        return cached
+                try:
+                    if config is None:
+                        from novacode_cli.config.nova_config import NovaConfig
+
+                        built = NovaConfig()
+                    else:
+                        built = config
+                    model = panel_row_model(phase_kind, key[1], built)
+                except Exception:  # noqa: BLE001 — the row keeps the session model
+                    logger.debug("Panel model lookup failed", exc_info=True)
+                    built, model = None, None
+                self._post_to_ui(self._panel_model_ready, key, built, model, generation)
+
+            threading.Thread(target=resolve, name="nova-panel-model", daemon=True).start()
+        return self.model_name
+
+    def _panel_model_ready(
+        self, key: tuple[str, str], config: object, model: str | None, generation: int
+    ) -> None:
+        """Adopt a resolved role model and relabel the rows that showed the placeholder."""
+        self._panel_model_pending.discard(key)
+        if model is None or generation != self._panel_model_generation:
+            return  # Failed, or role models were rewritten while it ran.
+        if self._panel_config is None:
+            self._panel_config = config
+        self._panel_model_cache[key] = model
+        relabelled = False
+        for row in self._subagent_rows.values():
+            if row.phase_kind == key[0] and row.model == key[1] and row.model != model:
+                row.model = model
+                relabelled = True
+        if relabelled:
+            self._schedule_subagents_paint()
 
     def _subagent_task_list(self) -> list[Any]:
         """Active rows in arrival order, capped for a runaway fan-out.
@@ -7456,13 +7492,19 @@ class NovaApp(App):
             return
         client = get_client(url=spec.get("url"), headers=spec.get("headers") or {})
         thread_id = row.description or task_id.removeprefix("async:")
+        shown: object = None
         while screen in self.screen_stack:
             try:
                 state = await client.threads.get_state(thread_id)
                 messages = (state.get("values") or {}).get("messages")
-                self._subagent_previews[task_id] = subagent_tasks.remote_preview(messages)
-                self._subagent_details[task_id] = subagent_tasks.remote_details(messages)
+                # A step takes seconds; most polls return the thread unchanged,
+                # and rebuilding the whole preview is O(messages) on the UI loop.
+                if task_id not in self._subagent_previews or messages != shown:
+                    self._subagent_previews[task_id] = subagent_tasks.remote_preview(messages)
+                    self._subagent_details[task_id] = subagent_tasks.remote_details(messages)
+                    shown = messages
             except Exception as exc:  # noqa: BLE001 — a preview must never break the session
+                shown = None
                 self._subagent_previews[task_id] = [
                     ("error", f"Could not read the agent's thread: {exc}", "")
                 ]
@@ -14813,6 +14855,7 @@ class NovaApp(App):
             # New rows must resolve against the written config, not the cached one.
             self._panel_config = None
             self._panel_model_cache.clear()
+            self._panel_model_generation += 1
             from novacode_cli.agents.core_agent import clear_named_subagents_cache
 
             clear_named_subagents_cache()

@@ -1780,6 +1780,10 @@ class TaskLogCard(ChatMessage):
         """Registry events arrive on the job's thread; repaint on the UI loop."""
         if job is not self._job:
             return
+        if _event == "output" and self._paint_timer is not None:
+            # A paint is already queued and reads the whole output when it
+            # runs, so a chatty job need not post one UI callback per chunk.
+            return
         post = getattr(self.app, "_post_to_ui", None)
         if post is not None:
             post(self._schedule_paint)
