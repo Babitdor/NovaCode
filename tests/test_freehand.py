@@ -297,6 +297,35 @@ async def test_model_summarizes_what_the_window_edge_cuts(tmp_path, monkeypatch)
     assert "SUMMARY" in update["messages"][2].content
 
 
+async def test_the_summary_gets_time_for_what_was_cut(tmp_path, monkeypatch):
+    """Not a flat minute: the cap grows with the messages the window edge trimmed."""
+    from novacode_cli.compaction import SUMMARY_TIMEOUT_SECONDS, summary_timeout
+
+    asked = []
+
+    async def fake(_model, _messages, **_kwargs):
+        return "SUMMARY"
+
+    def timeout(tokens):
+        asked.append(tokens)
+        return 5.0
+
+    monkeypatch.setattr("novacode_cli.compaction.summarize_conversation", fake)
+    monkeypatch.setattr("novacode_cli.compaction.summary_timeout", timeout)
+    middleware = FreehandMiddleware(str(tmp_path), context_window=20_000)
+
+    class _M:
+        def with_config(self, **_kw):
+            return self
+
+    middleware._models["t"] = _M()
+    removed = [ToolMessage("x " * 4_000, tool_call_id=f"c{i}") for i in range(10)]
+    assert await middleware._summarize("t", removed) == "SUMMARY"
+    assert asked
+    assert asked[0] > 10_000, "it reads ~40k characters of trimmed output"
+    assert summary_timeout(asked[0]) > SUMMARY_TIMEOUT_SECONDS
+
+
 async def test_harness_nudges_are_not_sent(tmp_path, monkeypatch):
     agent, recorder, _seen, _transcript = _run(tmp_path, monkeypatch, [AIMessage(content="done")])
     hint = HumanMessage("Internal context: skills that may apply. load with skills_load")

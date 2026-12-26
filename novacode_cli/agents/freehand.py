@@ -315,19 +315,22 @@ class FreehandMiddleware(AgentMiddleware):
 
     async def _summarize(self, thread: str, removed: Sequence[AnyMessage]) -> str:
         """The model's own summary of the messages cut at the window's edge."""
-        from novacode_cli.agents.context_compaction import SUMMARY_SOURCE
-        from novacode_cli.compaction import SUMMARY_TIMEOUT_SECONDS, summarize_conversation
+        from novacode_cli.agents.context_compaction import SUMMARY_SOURCE, _request_size_tokens
+        from novacode_cli.compaction import summarize_conversation, summary_timeout
 
         model = self._models.get(thread)
         if model is None:
             raise ValueError("no model to summarize with yet")
         # `nostream`: the summary must not reach the UI as the assistant's reply.
         quiet = model.with_config(tags=["nostream"], metadata={"lc_source": SUMMARY_SOURCE})
+        # As long as it takes to read what was cut: a flat minute timed out on a full
+        # window and left only the mechanical digest. ponytail: one cap for the whole
+        # summary; a summary chunked into several calls shares it.
         return await asyncio.wait_for(
             summarize_conversation(
                 quiet, list(removed), context_window=self._window or None, tail_kept=True
             ),
-            SUMMARY_TIMEOUT_SECONDS,
+            summary_timeout(_request_size_tokens(list(removed))),
         )
 
     # ── a prompt that describes, one tool ──────────────────────────────────
