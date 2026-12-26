@@ -39,10 +39,7 @@ def _isolate_vision_config(tmp_path, monkeypatch):
     """Config round-trips must never clear the developer's saved vision model."""
     from novacode_cli.config import nova_config
 
-    monkeypatch.setattr(
-        nova_config, "Settings",
-        SimpleNamespace(from_environment=lambda: SimpleNamespace(user_deepagents_dir=tmp_path)),
-    )
+    monkeypatch.setattr(nova_config, "_home_dir", lambda: tmp_path)
 
 
 @pytest.fixture(autouse=True)

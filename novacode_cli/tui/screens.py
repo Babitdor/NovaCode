@@ -4298,15 +4298,19 @@ class AgentsScreen(ModalScreen[None]):
 
             from novacode_cli.config.config import settings
 
-            if scope == "project":
-                agents_dir = settings.ensure_project_agents_dir()
-            else:
-                agents_dir = settings.get_agents_root_dir()
-            # New agents are flat files (Claude Code's form); an older
-            # <name>/agent.md folder is the same agent, so it blocks the name too.
-            agent_md = agents_dir / f"{name}.md"
+            def _locate() -> tuple[Path, bool]:
+                if scope == "project":
+                    agents_dir = settings.ensure_project_agents_dir()
+                else:
+                    agents_dir = settings.get_agents_root_dir()
+                # New agents are flat files (Claude Code's form); an older
+                # <name>/agent.md folder is the same agent, so it blocks the name too.
+                agent_md = agents_dir / f"{name}.md"
+                return agent_md, agent_md.exists() or (agents_dir / name).exists()
 
-            if agent_md.exists() or (agents_dir / name).exists():
+            # Directory creation and the existence checks hit the disk: not on the loop.
+            agent_md, taken = await asyncio.to_thread(_locate)
+            if taken:
                 if self.is_mounted:
                     try:
                         hint = self.query_one("#agents-hint", Static)
@@ -4452,11 +4456,17 @@ class AgentsScreen(ModalScreen[None]):
             try:
                 from novacode_cli.agents.user_async_agents import is_async, read_agent_safe
 
-                was_async = is_async(read_agent_safe(_agent_md(path))[0])
+                was_async = await asyncio.to_thread(
+                    lambda: is_async(read_agent_safe(_agent_md(path))[0])
+                )
             except Exception:  # noqa: BLE001 — deleting must still work
                 was_async = False
-            try:
+
+            def _remove() -> None:
                 path.unlink() if path.is_file() else shutil.rmtree(path)
+
+            try:
+                await asyncio.to_thread(_remove)
                 if was_async:
                     self._notify_async_agents_changed()
                 self.app._log(Text(f"● Deleted subagent '@{name}'!", style="green"))
@@ -5315,7 +5325,7 @@ class SkillsScreen(ModalScreen[None]):
                 base_dir = settings.ensure_user_skills_dir(self.app.assistant_id)
 
             skill_dir = base_dir / name
-            if skill_dir.exists():
+            if await asyncio.to_thread(skill_dir.exists):
                 if self.is_mounted:
                     try:
                         hint = self.query_one("#skills-hint", Static)
@@ -5344,7 +5354,7 @@ class SkillsScreen(ModalScreen[None]):
             self.app._log(Text(f"Generating skill '{name}' using AI...", style="cyan"))
 
             try:
-                skill_dir.mkdir(parents=True, exist_ok=True)
+                await asyncio.to_thread(skill_dir.mkdir, parents=True, exist_ok=True)
 
                 from novacode_cli.skills.skill_creation import _generate_skill
 

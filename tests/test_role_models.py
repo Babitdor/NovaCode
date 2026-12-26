@@ -27,17 +27,15 @@ from novacode_cli.config.role_models import (
 def tmp_config(monkeypatch, tmp_path):
     """Point NovaConfig at a throwaway directory, and assert that it did.
 
-    `NovaConfig.__init__` resolves its directory from `Settings.from_environment()`,
+    `NovaConfig.__init__` resolves its directory from `_home_dir()`,
     so that is the name to patch. The assertion is the point: without it a green suite
     cannot distinguish real isolation from the isolation having quietly stopped
     working, which for a test that writes roles is the difference between a temp file
     and someone's real config.
     """
-    from types import SimpleNamespace
-
     monkeypatch.setattr(
-        "novacode_cli.config.nova_config.Settings.from_environment",
-        lambda: SimpleNamespace(user_deepagents_dir=tmp_path / "nova"),
+        "novacode_cli.config.nova_config._home_dir",
+        lambda: tmp_path / "nova",
         raising=True,
     )
     from novacode_cli.config.nova_config import NovaConfig

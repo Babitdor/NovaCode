@@ -148,3 +148,74 @@ async def test_council_context_is_read_off_the_loop(
         context = await asyncio.to_thread(app._council_context)
         assert isinstance(context, str)
         await pilot.pause()
+
+
+def test_nova_config_does_not_read_the_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Building a `NovaConfig` must not touch the OS keychain.
+
+    It used to resolve its directory through `Settings.from_environment()`, which
+    reads every provider key from the keychain (a thread and a round trip each,
+    ~40 ms here and seconds on a busy keychain). `NovaConfig()` is built from UI
+    handlers and from agent middleware on the UI loop, so each construction froze
+    the UI; freeze.log is full of that stack.
+    """
+    from novacode_cli.config import keychain
+    from novacode_cli.config.nova_config import NovaConfig
+
+    def _forbidden(*_a: object, **_k: object) -> None:
+        message = "NovaConfig() read the OS keychain"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(keychain, "keychain_read", _forbidden)
+    NovaConfig()
+
+
+async def test_context_breakdown_projection_runs_off_the_loop() -> None:
+    """`_update_context_breakdown` projects and snips the whole history per turn.
+
+    That is CPU proportional to the conversation, so it has to run in a thread.
+    """
+    import threading
+
+    app = _make_app()
+    async with app.run_test() as pilot:
+        for _ in range(2):
+            await pilot.pause()
+        app.token_tracker.model_name = "gpt-4o"
+        loop_thread = threading.get_ident()
+        seen: list[int] = []
+
+        def _record(messages: list, values: dict) -> tuple[list, dict[str, int]]:  # noqa: ARG001
+            seen.append(threading.get_ident())
+            return [], {"snipped_tokens": 0, "collapsed_tokens": 0, "collapsed_turns": 0}
+
+        app._context_strategies = _record  # type: ignore[method-assign]
+        await app._update_context_breakdown()
+        assert seen, "the projection never ran"
+        assert loop_thread not in seen
+
+
+def test_mcp_poll_waits_for_the_off_loop_import() -> None:
+    """The 1 s MCP poll must not be the first importer of the MCP middleware.
+
+    Importing it (langchain and the MCP adapters) took seconds on the loop;
+    `on_mount` imports it in a thread and the poll skips until that lands.
+    """
+    import threading
+    from types import SimpleNamespace
+
+    from novacode_cli import mcp
+
+    warm = threading.Event()
+    app = SimpleNamespace(_mcp_warm=warm)
+
+    def _forbidden() -> None:
+        message = "polled before the warm-up finished"
+        raise AssertionError(message)
+
+    original = mcp.get_shared_mcp_middleware
+    mcp.get_shared_mcp_middleware = _forbidden  # type: ignore[assignment]
+    try:
+        NovaApp._poll_mcp_connections(app)  # type: ignore[arg-type]
+    finally:
+        mcp.get_shared_mcp_middleware = original
