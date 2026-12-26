@@ -144,6 +144,35 @@ async def test_unexpected_fork_tools_fall_back_to_existing_summary_and_archive()
     assert update["_summarization_event"]["file_path"]
 
 
+async def test_a_fork_that_times_out_falls_back_to_the_direct_summary(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The fork reads the whole request, so it times out first; that must not end compaction."""
+    from novacode_cli import compaction
+
+    request = _request()
+    middleware = ContextCompactionMiddleware(context_window=8192)
+    plan = middleware._plan(request, force=True)
+    plan.cutoff = 2
+    monkeypatch.setattr(compaction, "summary_timeout", lambda _tokens: 1.0)
+
+    async def stalled(_fork: ModelRequest) -> ModelResponse:
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    messages, update = await middleware._compact(request, plan, overflow=False, handler=stalled)
+    assert "fallback summary" in messages[0].content
+    assert update["_summarization_event"]["file_path"]
+    assert "TimeoutError" in caplog.text, "an empty error message still names what failed"
+
+
+def test_summary_timeout_grows_with_what_it_reads() -> None:
+    from novacode_cli.compaction import SUMMARY_TIMEOUT_SECONDS, summary_timeout
+
+    assert summary_timeout(0) == SUMMARY_TIMEOUT_SECONDS
+    assert summary_timeout(180_000) > 3 * SUMMARY_TIMEOUT_SECONDS
+
+
 async def test_legacy_summary_rejects_text_accompanied_by_tool_calls() -> None:
     from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 

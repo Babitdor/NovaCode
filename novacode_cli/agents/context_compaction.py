@@ -948,7 +948,7 @@ class ContextCompactionMiddleware(AgentMiddleware):
         """Summarize through the assembled request without entering the tool graph."""
         from langchain_core.runnables.config import RunnableConfig, var_child_runnable_config
 
-        from novacode_cli.compaction import SUMMARY_TIMEOUT_SECONDS, SummaryUnavailableError
+        from novacode_cli.compaction import SummaryUnavailableError, summary_timeout
         from novacode_cli.context.snapshot import ContextSnapshot
         from novacode_cli.tracking.request_metrics import dispatch
 
@@ -997,7 +997,9 @@ class ContextCompactionMiddleware(AgentMiddleware):
         token = var_child_runnable_config.set(config)
         try:
             with dispatch("summary.prefix_fork"):
-                response = await asyncio.wait_for(handler(fork), SUMMARY_TIMEOUT_SECONDS)
+                response = await asyncio.wait_for(
+                    handler(fork), summary_timeout(snapshot.estimated_input_tokens)
+                )
         except Exception as error:
             if _is_overflow(error):
                 return None
@@ -1017,6 +1019,28 @@ class ContextCompactionMiddleware(AgentMiddleware):
         if not summary:
             raise SummaryUnavailableError
         return summary
+
+    async def _summary(
+        self,
+        request: ModelRequest,
+        plan: _Plan,
+        head: list[AnyMessage],
+        *,
+        overflow: bool,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]] | None,
+    ) -> str:
+        """The summary through the request, else a direct one of ``head``. Raises if neither."""
+        if handler is not None and not overflow:
+            try:
+                summary = await self._fork_summary(request, plan, handler)
+            except Exception as error:  # noqa: BLE001 - the direct summary may still work
+                # It reads the whole request, so it is the one that times out first;
+                # the direct summary reads only the messages being replaced.
+                logger.warning("Context summary through the request failed: %r", error)
+            else:
+                if summary is not None:
+                    return summary
+        return await self._summarize(self._model or request.model, head, plan.limits.window)
 
     async def _archive(self, head: list[AnyMessage]) -> str | None:
         """Save the messages being replaced; the path, or ``None`` if it failed."""
@@ -1176,15 +1200,12 @@ class ContextCompactionMiddleware(AgentMiddleware):
             )
             _announce()
             try:
-                if handler is not None and not overflow:
-                    summary = await self._fork_summary(request, plan, handler)
-                if summary is None:
-                    summary = await self._summarize(
-                        self._model or request.model, head, plan.limits.window
-                    )
+                summary = await self._summary(
+                    request, plan, head, overflow=overflow, handler=handler
+                )
             except Exception as error:  # noqa: BLE001 - a failed summary never fails the turn
                 failures += 1
-                logger.warning("Context summary failed (attempt %d): %s", failures, error)
+                logger.warning("Context summary failed (attempt %d): %r", failures, error)
             finally:
                 _announce(
                     "nova_compaction_end" if summary is not None else "nova_compaction_failed"

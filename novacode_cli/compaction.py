@@ -31,6 +31,19 @@ COMPACTION_SUMMARY_MARKER = "[Conversation context — previous session summariz
 logger = logging.getLogger(__name__)
 SUMMARY_TIMEOUT_SECONDS = 60.0
 SUMMARY_ATTEMPTS = 3
+#: Input a summary call reads per extra second it gets on top of the base.
+SUMMARY_TOKENS_PER_SECOND = 1_000
+
+
+def summary_timeout(input_tokens: int) -> float:
+    """How long one summary call may take: a base, plus time to read its input.
+
+    A summary of a nearly full window (~180k tokens) cannot be read and written in a
+    flat minute on every provider, and timing out there left compaction failing on
+    every try. ponytail: a total cap; an idle cap on a streamed summary would fail
+    faster on a dead provider.
+    """
+    return SUMMARY_TIMEOUT_SECONDS + max(0, input_tokens) / SUMMARY_TOKENS_PER_SECOND
 
 
 async def _summary_call(model: BaseChatModel, prompt: str, purpose: str) -> BaseMessage:
@@ -380,7 +393,8 @@ async def _summarize_text(
     for attempt in range(SUMMARY_ATTEMPTS):
         try:
             response = await asyncio.wait_for(
-                _summary_call(model, prompt, "summary.generate"), SUMMARY_TIMEOUT_SECONDS
+                _summary_call(model, prompt, "summary.generate"),
+                summary_timeout(len(prompt) // 4),
             )
             summary = _format_message_content(response.content).strip()
             if not summary:
