@@ -150,21 +150,15 @@ def test_preview_skips_redraws_without_new_paint_interval(monkeypatch):
     preview.stop()
 
 
-def test_loop_closing_race_closes_unsubmitted_coroutine(monkeypatch):
+def test_loop_closing_race_drops_the_update():
     app = _app()
     app._thread_id = -1
     app._loop = Mock()
     app._loop.is_closed.return_value = False
-    captured = []
-
-    def closed_loop(coroutine, _loop):
-        captured.append(coroutine)
-        message = "loop closed"
-        raise RuntimeError(message)
-
-    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", closed_loop)
-    app._post_to_ui(Mock())
-    assert captured[0].cr_frame is None
+    app._loop.call_soon_threadsafe.side_effect = RuntimeError("loop closed")
+    callback = Mock()
+    app._post_to_ui(callback)
+    callback.assert_not_called()
 
 
 @pytest.mark.parametrize("error", [RuntimeError("failed"), asyncio.CancelledError()])
