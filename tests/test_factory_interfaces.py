@@ -91,10 +91,7 @@ def test_factory_models_are_isolated_and_corruption_does_not_fall_back(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(
-        "novacode_cli.config.nova_config.Settings.from_environment",
-        lambda: SimpleNamespace(user_deepagents_dir=tmp_path),
-    )
+    monkeypatch.setattr("novacode_cli.config.nova_config._home_dir", lambda: tmp_path)
     config = NovaConfig()
     assert config.config_dir == tmp_path
     assert all(config.get_factory_model(role) is None for role in FACTORY_ROLES)

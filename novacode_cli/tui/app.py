@@ -3071,9 +3071,24 @@ class NovaApp(App):
             ThreadPoolExecutor(max_workers=64, thread_name_prefix="nova-loop")
         )
         self._mcp_failure_notices = set()
+        import threading
+
+        # The first poll imports the MCP middleware (langchain and the MCP
+        # adapters): seconds of module loading that froze the UI loop. Import it
+        # here off the loop; polls are skipped until it lands.
+        self._mcp_warm = threading.Event()
+
+        def _warm_mcp() -> None:
+            try:
+                import novacode_cli.mcp.middleware  # noqa: F401
+            except Exception:  # noqa: BLE001 - surfaces from the poll as before
+                logger.debug("MCP middleware warm-up failed", exc_info=True)
+            finally:
+                self._mcp_warm.set()
+
+        threading.Thread(target=_warm_mcp, name="nova-mcp-warm", daemon=True).start()
         self.set_interval(1, self._poll_mcp_connections)
         self.call_after_refresh(self._poll_mcp_connections)
-        import threading
 
         await asyncio.to_thread(self._load_ui_preferences)
         self._refresh_caveman_toggle()
@@ -3115,6 +3130,20 @@ class NovaApp(App):
         self._apply_saved_theme()
         self.set_interval(5, self._schedule_session_autosave)
         from novacode_cli.config.config import settings
+
+        # These imports pull in langchain / langgraph / the tool packages:
+        # measured stalls of several seconds each when first imported on the loop.
+        def _preimport() -> None:
+            import novacode_cli.compaction
+            import novacode_cli.config.model_create
+            import novacode_cli.context.hierarchical
+            import novacode_cli.core.streaming
+            import novacode_cli.session.imported_context
+            import novacode_cli.tools.waiter_tools
+            import novacode_cli.tui.proactive  # noqa: F401
+
+        with suppress(Exception):  # the imports below report a real failure
+            await asyncio.to_thread(_preimport)
         from novacode_cli.tui.proactive import start_proactive
 
         await start_proactive(self)
@@ -11009,7 +11038,8 @@ class NovaApp(App):
             from novacode_cli.context.history import effective_messages
 
             # What the agent sees: after a compaction, its summary and the tail.
-            messages = effective_messages(values)
+            # Off the loop: it hashes every message (50 ms per 1800 on a long chat).
+            messages = await asyncio.to_thread(effective_messages, values)
             if pending_prompt is not None:
                 from langchain_core.messages import HumanMessage
 
@@ -11373,9 +11403,13 @@ class NovaApp(App):
             if not isinstance(snapshot, dict):
                 snapshot = None
             self._refresh_router_model_from_state(values)
-            msgs = effective_messages(values) if state else []
-            # Count what is sent: the same snip and collapse the model sees.
-            msgs, saved = self._context_strategies(msgs, values)
+            # Count what is sent: the same snip and collapse the model sees. Off
+            # the loop: projection and snipping walk the whole history every turn.
+            msgs, saved = await asyncio.to_thread(
+                lambda: self._context_strategies(
+                    effective_messages(values) if state else [], values
+                )
+            )
             # Off the loop: it can shell out to `ollama show`, which hangs
             # while the local daemon is busy (a 42s UI freeze was measured).
             model = self._routed_model_name or self.model_name or tracker.model_name
@@ -15585,6 +15619,9 @@ class NovaApp(App):
 
     def _poll_mcp_connections(self) -> None:
         """Start discovery after paint and surface failures as temporary notices."""
+        warm = getattr(self, "_mcp_warm", None)
+        if warm is not None and not warm.is_set():
+            return  # still importing off the loop; the next poll runs once it lands
         from novacode_cli.mcp import get_shared_mcp_middleware
 
         middleware = get_shared_mcp_middleware()

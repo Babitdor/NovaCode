@@ -100,13 +100,7 @@ async def test_command_persists_only_save_and_preserves_main_model(
     from novacode_cli.council_settings import load_settings
     from novacode_cli.tui.app import NovaApp
 
-    monkeypatch.setattr(
-        nova_config.Settings,
-        "from_environment",
-        lambda: SimpleNamespace(
-            user_deepagents_dir=tmp_path,
-        ),
-    )
+    monkeypatch.setattr(nova_config, "_home_dir", lambda: tmp_path)
     config = nova_config.NovaConfig()
     config.set("model", {"provider": "openai", "model": "keep-main-model"})
     draft = default_settings().to_dict()

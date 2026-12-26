@@ -691,12 +691,10 @@ def test_decision_sse_accepts_clarification_then_finishes(council_server, monkey
 
 
 def test_web_settings_roundtrip_validates_and_preserves_main_model(council_server, monkeypatch, tmp_path):
-    from types import SimpleNamespace
     from novacode_cli.config import nova_config
     from novacode_cli.council_settings import load_settings
 
-    monkeypatch.setattr(nova_config.Settings, 'from_environment',
-        lambda: SimpleNamespace(user_deepagents_dir=tmp_path))
+    monkeypatch.setattr(nova_config, '_home_dir', lambda: tmp_path)
     config = nova_config.NovaConfig()
     config.set('model', {'provider': 'openai', 'model': 'keep-main'})
     url = council_server + '/api/council/settings'
@@ -733,11 +731,10 @@ def test_web_settings_roundtrip_validates_and_preserves_main_model(council_serve
 
 
 def test_workspace_preset_reaches_real_sse_without_saving_it(council_server, monkeypatch, tmp_path):
-    from types import SimpleNamespace
     from novacode_cli.config import nova_config
     from novacode_cli.council_settings import default_settings
 
-    monkeypatch.setattr(nova_config.Settings,'from_environment',lambda:SimpleNamespace(user_deepagents_dir=tmp_path))
+    monkeypatch.setattr(nova_config, '_home_dir', lambda: tmp_path)
     original=default_settings().to_dict()
     nova_config.NovaConfig().set('council',original)
     seen=[]

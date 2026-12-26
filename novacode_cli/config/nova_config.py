@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from novacode_cli.config.config import Settings, console
+from novacode_cli.config.config import console
 
 if TYPE_CHECKING:
     from novacode_cli.security.guardrails import Guardrails
@@ -77,6 +77,18 @@ def _read_flag(path: Path, key: str, default: bool, _version: tuple[int, ...]) -
         if isinstance(values, dict)
         else default
     )
+
+
+def _home_dir() -> Path:
+    """The user-level ``~/.nova`` directory, without detecting the environment.
+
+    ``Settings.from_environment()`` reads every provider key from the OS keychain
+    (a thread and a round trip each) just to learn this path. ``NovaConfig`` is
+    built from UI-loop handlers and agent middleware, so that cost froze the UI.
+    """
+    from novacode_cli.config.config import HOME_DIR
+
+    return HOME_DIR
 
 
 def _live_flag(key: str, *, default: bool) -> bool:
@@ -144,8 +156,7 @@ class NovaConfig:
 
     def __init__(self) -> None:
         """Initialize configuration manager."""
-        settings = Settings.from_environment()
-        self.config_dir = settings.user_deepagents_dir
+        self.config_dir = _home_dir()
         self.config_path = self.config_dir / "Nova.config.json"
         self._config: dict[str, Any] = {}
         self._loaded: dict[str, Any] = {}  # what _config held when last synced with disk

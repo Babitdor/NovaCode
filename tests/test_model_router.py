@@ -12,8 +12,6 @@ assertions below check the *type* and the provider-specific attributes.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -37,8 +35,8 @@ def tmp_config(monkeypatch, tmp_path):
     suite writes routes.
     """
     monkeypatch.setattr(
-        "novacode_cli.config.nova_config.Settings.from_environment",
-        lambda: SimpleNamespace(user_deepagents_dir=tmp_path / "nova"),
+        "novacode_cli.config.nova_config._home_dir",
+        lambda: tmp_path / "nova",
         raising=True,
     )
     cfg = NovaConfig()
