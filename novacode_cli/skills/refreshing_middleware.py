@@ -272,6 +272,7 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
         self._listing_chars = listing_chars
         self._usage: dict[str, int] | None = None  # read once, then frozen
         self._skills: list[SkillMetadata] = []
+        self._manual_names: frozenset[str] = frozenset()  # skills_prefs "manual"
         # Every skill, as loaded from disk. Held HERE, not in graph state: state
         # is serialized into every checkpoint, and 1,089 skills are ~386 KB —
         # written on every agent step and re-read at the start of every turn.
@@ -320,7 +321,11 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
         ``disable-model-invocation: true`` skills stay out of the listing,
         suggestions and search; only the user's ``/name`` pin reaches them.
         """
-        return [s for s in self._skills if not s.get("manual_only")]
+        return [s for s in self._skills if not self._is_manual(s)]
+
+    def _is_manual(self, skill: SkillMetadata) -> bool:
+        """Flagged in its frontmatter, or marked manual in ``skills_prefs.json``."""
+        return bool(skill.get("manual_only")) or skill["name"] in self._manual_names
 
     def _skill_backend(self, state: dict, runtime: Any, config: dict) -> Any:
         """Resolve older factory backends and the current instance-only API."""
@@ -356,7 +361,7 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
         skill = next((s for s in self._skills if s["name"] == name), None)
         if skill is None:
             return f"Error: skill {name!r} is unknown or disabled.", {}
-        if skill.get("manual_only"):
+        if self._is_manual(skill):
             return (
                 f"Error: skill {name!r} is manual-only (disable-model-invocation); "
                 f"the user runs it with /{name}.",
@@ -672,7 +677,7 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
         Blocking (directory walk + a parse per SKILL.md, ~2 s for 1,000 skills),
         so the async path runs it in a worker thread.
         """
-        from novacode_cli.skills.skills_prefs import effective_disabled
+        from novacode_cli.skills.skills_prefs import effective_disabled, effective_manual
 
         with self._load_lock:
             changed = (
@@ -723,6 +728,7 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
                         _disk_put(key, self._all_skills)
             disabled = effective_disabled()
             self._skills = [s for s in self._all_skills if s["name"] not in disabled]
+            self._manual_names = frozenset(effective_manual())
             # Build (or fetch) the search index HERE, on the worker thread. Left
             # to _suggestions it was built on the UI's loop on first use and
             # after every skill change: ~440 ms of BM25 + embeddings for 1,000

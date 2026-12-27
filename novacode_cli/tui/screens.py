@@ -4858,6 +4858,7 @@ class SkillsScreen(ModalScreen[None]):
     BINDINGS = [
         ("escape", "close", "Close"),
         ("space", "toggle", "Toggle on/off"),
+        ("m", "manual", "Manual only"),
         ("delete", "delete", "Archive marked"),
     ]
 
@@ -4894,6 +4895,7 @@ class SkillsScreen(ModalScreen[None]):
                 yield Button("Pin to prompt", id="pin")
                 yield Button("Reload", id="reload")
                 yield Button("Toggle", id="toggle", variant="primary")
+                yield Button("Manual", id="manual")
                 yield Button("Prune", id="prune")
                 yield Button("Restore", id="restore")
                 yield Button("Create", id="create")
@@ -4930,11 +4932,14 @@ class SkillsScreen(ModalScreen[None]):
         from novacode_cli.skills import skills_prefs
 
         disabled = skills_prefs.load_disabled(skills_prefs.scope_path(self._scope))
+        manual = skills_prefs.load_manual(skills_prefs.scope_path(self._scope))
         for name in names:
             on = name not in disabled
             row = Text()
             row.append("[x] " if on else "[ ] ", style="bold green" if on else "bold red")
             row.append(name, style="bold #e0af68" if on else "dim")
+            if name in manual:
+                row.append("  manual", style="dim italic")
             ol.add_option(Option(row))
 
         if keep is not None and 0 <= keep < len(names):
@@ -4948,7 +4953,8 @@ class SkillsScreen(ModalScreen[None]):
         hint.update(
             Text(
                 f"{enabled_count}/{len(names)} enabled in {self._scope} · "
-                "Space toggles · Pin adds $skill to your prompt · reload takes effect next turn",
+                "Space toggles · M hides it from the model (you run it with /name) · "
+                "Pin adds $skill to your prompt · reload takes effect next turn",
                 style="dim",
             )
         )
@@ -5102,6 +5108,25 @@ class SkillsScreen(ModalScreen[None]):
         self.app._status_tail = None
         self.app._refresh_status()
 
+    def action_manual(self) -> None:
+        """Flip whether the model may see and load the highlighted skill."""
+        if self._pruning:
+            return
+        idx = self.query_one("#skills-list", OptionList).highlighted
+        names = self.app._get_skill_names()
+        if idx is None or not names or not (0 <= idx < len(names)):
+            return
+        from novacode_cli.skills import skills_prefs
+
+        name = names[idx]
+        manual = name in skills_prefs.load_manual(skills_prefs.scope_path(self._scope))
+        try:
+            skills_prefs.set_skill_manual(name, manual=not manual, scope=self._scope)
+        except ValueError as e:
+            self.query_one("#skills-hint", Static).update(Text(str(e), style="red"))
+            return
+        self._reload(refresh_names=False)
+
     def action_mark(self) -> None:
         """Toggle the highlighted skill's mark (prune mode only)."""
         if not self._pruning:
@@ -5237,7 +5262,12 @@ class SkillsScreen(ModalScreen[None]):
                             optional = (metadata.get("metadata") or {}).get("include_tools", "")
                             if isinstance(optional, str) and optional:
                                 instructions = f"Optional tools: {optional}\n\n" + instructions
-                            if metadata.get("disable-model-invocation") is True:
+                            from novacode_cli.skills.skills_prefs import effective_manual
+
+                            if (
+                                metadata.get("disable-model-invocation") is True
+                                or skill_name in effective_manual()
+                            ):
                                 instructions = (
                                     f"Manual only: hidden from the model, run with /{skill_name}\n\n"
                                     + instructions
@@ -5290,6 +5320,8 @@ class SkillsScreen(ModalScreen[None]):
             self.run_worker(self._reload_from_disk(), group="skills-reload", exclusive=True)
         elif event.button.id == "toggle":
             self.action_toggle()
+        elif event.button.id == "manual":
+            self.action_manual()
         elif event.button.id == "prune":
             if self._pruning:
                 self.action_delete()

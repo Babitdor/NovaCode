@@ -8,7 +8,11 @@ team can share one curated set.
 
 File format::
 
-    {"disabled": ["docx", "verification-cascade"]}
+    {"disabled": ["docx", "verification-cascade"], "manual": ["deploy"]}
+
+``manual`` names are kept from the model the way ``disable-model-invocation:
+true`` frontmatter keeps them, for skills whose files you don't own (plugins,
+Claude's): the user still runs them with ``/name``. Both scopes union too.
 
 The core load/save helpers take an explicit ``Path`` so they're trivially
 testable; the ``*_prefs_path`` / :func:`effective_disabled` resolvers read the
@@ -54,27 +58,43 @@ def scope_path(scope: Scope) -> Path | None:
 # ── core load / save (path-explicit, side-effect free to test) ───────────────
 
 
-def load_disabled(path: Path | None) -> set[str]:
-    """Return the disabled-skill names in ``path`` (empty set on any problem)."""
+def _read(path: Path | None) -> dict:
     if path is None or not path.exists():
-        return set()
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-        return set()
-    if not isinstance(data, dict):
-        return set()
-    disabled = data.get("disabled", [])
-    if not isinstance(disabled, list):
-        return set()
-    return {str(name) for name in disabled}
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _load(path: Path | None, key: str) -> set[str]:
+    names = _read(path).get(key, [])
+    return {str(name) for name in names} if isinstance(names, list) else set()
+
+
+def _save(path: Path, key: str, names: Iterable[str]) -> None:
+    """Write one list, keeping the file's other lists (creates dirs; sorted, stable)."""
+    payload = _read(path)
+    payload[key] = sorted(set(names))
+    payload = {k: v for k, v in payload.items() if v or k == "disabled"}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def load_disabled(path: Path | None) -> set[str]:
+    """Return the disabled-skill names in ``path`` (empty set on any problem)."""
+    return _load(path, "disabled")
 
 
 def save_disabled(path: Path, disabled: Iterable[str]) -> None:
-    """Write the disabled set to ``path`` (creates parent dirs; sorted, stable)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"disabled": sorted(set(disabled))}
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    """Write the disabled set to ``path``, keeping its ``manual`` list."""
+    _save(path, "disabled", disabled)
+
+
+def load_manual(path: Path | None) -> set[str]:
+    """Return the manual-only skill names in ``path`` (empty set on any problem)."""
+    return _load(path, "manual")
 
 
 # ── effective state (the union the agent actually sees) ──────────────────────
@@ -83,6 +103,29 @@ def save_disabled(path: Path, disabled: Iterable[str]) -> None:
 def effective_disabled() -> set[str]:
     """Disabled names across both scopes (the union of global and project)."""
     return load_disabled(global_prefs_path()) | load_disabled(project_prefs_path())
+
+
+def effective_manual() -> set[str]:
+    """Manual-only names across both scopes (the union of global and project)."""
+    return load_manual(global_prefs_path()) | load_manual(project_prefs_path())
+
+
+def set_skill_manual(name: str, *, manual: bool, scope: Scope) -> None:
+    """Persist whether the model may see and load ``name``, in ``scope``'s file.
+
+    Raises:
+        ValueError: if ``scope`` is "project" but there is no project.
+    """
+    path = scope_path(scope)
+    if path is None:
+        msg = "Cannot write project skill prefs: not inside a project."
+        raise ValueError(msg)
+    names = load_manual(path)
+    if manual:
+        names.add(name)
+    else:
+        names.discard(name)
+    _save(path, "manual", names)
 
 
 def is_skill_enabled(name: str) -> bool:

@@ -70,3 +70,30 @@ def test_load_dir_listing_tags_manual_skills(tmp_path) -> None:  # noqa: ANN001
     _write(tmp_path, "manual", "disable-model-invocation: true\n")
     tags = {s["name"]: bool(s.get("manual_only")) for s in _list_dir(tmp_path)}
     assert tags == {"auto": False, "manual": True}
+
+
+def test_prefs_manual_list_keeps_disabled_and_unions_scopes(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    from novacode_cli.skills import skills_prefs as sp
+
+    g, p = tmp_path / "g.json", tmp_path / "p.json"
+    monkeypatch.setattr(sp, "global_prefs_path", lambda: g)
+    monkeypatch.setattr(sp, "project_prefs_path", lambda: p)
+    sp.save_disabled(g, {"old"})
+    sp.set_skill_manual("deploy", manual=True, scope="global")
+    sp.save_disabled(p, set())
+    sp.set_skill_manual("ship", manual=True, scope="project")
+    assert sp.load_disabled(g) == {"old"}  # writing one list keeps the other
+    assert sp.effective_manual() == {"deploy", "ship"}
+    sp.save_disabled(g, {"old", "new"})
+    assert sp.load_manual(g) == {"deploy"}
+    sp.set_skill_manual("deploy", manual=False, scope="global")
+    assert sp.effective_manual() == {"ship"}
+
+
+def test_a_prefs_manual_skill_is_hidden_but_still_pins(middleware, monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setattr("novacode_cli.skills.skills_prefs.effective_manual", lambda: {"auto"})
+    result = middleware.before_agent({"messages": [HumanMessage("/auto")]}, None, {})
+    assert "**auto**" not in middleware._format_skills_list([])
+    assert "manual-only" in middleware._skill_load("auto", SimpleNamespace(state={}, config={}))[0]
+    pins = [m for m in result["messages"] if m.additional_kwargs.get("lc_source") == "pinned_skill"]
+    assert [p.additional_kwargs["skill"]["name"] for p in pins] == ["auto"]
