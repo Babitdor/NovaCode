@@ -5237,6 +5237,11 @@ class SkillsScreen(ModalScreen[None]):
                             optional = (metadata.get("metadata") or {}).get("include_tools", "")
                             if isinstance(optional, str) and optional:
                                 instructions = f"Optional tools: {optional}\n\n" + instructions
+                            if metadata.get("disable-model-invocation") is True:
+                                instructions = (
+                                    f"Manual only: hidden from the model, run with /{skill_name}\n\n"
+                                    + instructions
+                                )
                     else:
                         instructions = content.strip()
                 except Exception as e:

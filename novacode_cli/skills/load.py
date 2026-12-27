@@ -129,13 +129,16 @@ def _list_dir(directory: Path) -> list:
     started = perf_counter_ns()
     signature = _dir_signature(directory)
     record_timing("skill_definitions", "validation", perf_counter_ns() - started)
-    key = digest(repr(("skill-listing-v1", str(directory.resolve()), sorted(signature or ()))))
+    key = digest(repr(("skill-listing-v2", str(directory.resolve()), sorted(signature or ()))))
     cached = get("skill_definitions", key) if signature is not None else None
     if cached is not None and signature == _dir_signature(directory):
         return cast("list", cached)
     backend = FilesystemBackend(root_dir=str(directory), virtual_mode=True)
     started = perf_counter_ns()
-    skills = list_skills_from_backend(backend=backend, source_path=".")
+    from novacode_cli.skills.runtime import ManualOnlyTagger
+
+    tagger = ManualOnlyTagger(backend)
+    skills = tagger.tag(list_skills_from_backend(backend=tagger, source_path="."))
     record_timing("skill_definitions", "computation", perf_counter_ns() - started)
     # If files changed during the parse, do not associate it with the old key.
     if signature is not None and signature == _dir_signature(directory):

@@ -313,6 +313,15 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
         # Keep search first for integrations that use the original single-tool API.
         self.tools.sort(key=lambda tool: tool.name != "skills_search")
 
+    @property
+    def _model_skills(self) -> list[SkillMetadata]:
+        """Enabled skills the model may see and pick on its own.
+
+        ``disable-model-invocation: true`` skills stay out of the listing,
+        suggestions and search; only the user's ``/name`` pin reaches them.
+        """
+        return [s for s in self._skills if not s.get("manual_only")]
+
     def _skill_backend(self, state: dict, runtime: Any, config: dict) -> Any:
         """Resolve older factory backends and the current instance-only API."""
         getter = getattr(super(), "_get_backend", None)
@@ -347,6 +356,12 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
         skill = next((s for s in self._skills if s["name"] == name), None)
         if skill is None:
             return f"Error: skill {name!r} is unknown or disabled.", {}
+        if skill.get("manual_only"):
+            return (
+                f"Error: skill {name!r} is manual-only (disable-model-invocation); "
+                f"the user runs it with /{name}.",
+                {},
+            )
         try:
             content = self._download_skill(skill, runtime)
         except (OSError, ValueError, UnicodeError) as exc:
@@ -550,7 +565,7 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
         Args:
             query: What you are trying to do, in plain words.
         """
-        hits = get_index(self._skills).search(query, k=5) if self._skills else []
+        hits = get_index(self._model_skills).search(query, k=5) if self._model_skills else []
         from novacode_cli.hermes.activation import active_artifacts
 
         reviewed = [f"- **{name}** (reviewed generated skill; use skills_load): {first_sentence(body, 300)}"
@@ -574,7 +589,7 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
         """The most-used skills that fit the budget; the rest via search."""
         # deepagents passes state["skills_metadata"], which is deliberately empty
         # now (see _all_skills) — the list lives on the instance.
-        skills = skills or self._skills
+        skills = skills or self._model_skills
         usage = self._usage or {}
         ranked = sorted(skills, key=lambda s: -usage.get(s["name"], 0))  # stable: source order
         lines: list[str] = []
@@ -678,8 +693,9 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
                         qualify_skills,
                     )
                     from novacode_cli.skills.libraries import LibraryDiscoveryBackend
+                    from novacode_cli.skills.runtime import ManualOnlyTagger
 
-                    backend = (
+                    backend = ManualOnlyTagger(
                         self._skill_backend({}, runtime, config)
                         if self._library_names is None
                         else LibraryDiscoveryBackend(
@@ -691,6 +707,7 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
                     errors = []
                     for source in self.sources:
                         discovered, source_errors = _list_skills_with_errors(backend, source)
+                        backend.tag(discovered)
                         source_id = source.removeprefix("/plugin-skills-").strip("/")
                         if source.startswith("/plugin-skills-") and source_id in plugin_sources:
                             discovered = qualify_skills(discovered, plugin_sources[source_id])
@@ -711,8 +728,8 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
             # after every skill change: ~440 ms of BM25 + embeddings for 1,000
             # skills, the largest single stall of a session's first turn.
             try:
-                if self._skills:
-                    get_index(self._skills)
+                if self._model_skills:
+                    get_index(self._model_skills)
             except Exception:  # noqa: BLE001 — suggestions are optional
                 logger.debug("skill index warm-up failed", exc_info=True)
 
@@ -724,7 +741,7 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
 
         blob = repr(
             (
-                "plugin-namespaces-v2",
+                "plugin-namespaces-v3",  # v3: manual_only tags
                 list(map(str, self.sources)),
                 self._library_names,
                 sorted(self._last_signature),
@@ -743,8 +760,8 @@ class RefreshingSkillsMiddleware(SkillsMiddleware):
         try:
             # Freehand has no skills_load to act on a suggestion.
             note = (
-                self._suggestions(state, self._skills)
-                if self._skills and not freehand_active()
+                self._suggestions(state, self._model_skills)
+                if self._model_skills and not freehand_active()
                 else None
             )
         except Exception:  # noqa: BLE001 — retrieval must never break a turn

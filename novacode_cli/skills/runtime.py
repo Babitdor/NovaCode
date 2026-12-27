@@ -44,6 +44,63 @@ def reload_generation() -> int:
     return _reload_generation
 
 
+_FRONTMATTER = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|$)", re.DOTALL)
+
+
+def manual_only(content: str | bytes) -> bool:
+    """True if the SKILL.md frontmatter sets ``disable-model-invocation: true``.
+
+    Such a skill is never shown to the model (listing, suggestions, search) and
+    the model cannot load it on its own; the user runs it with ``/name``.
+    """
+    if isinstance(content, bytes):
+        if b"disable-model-invocation" not in content:
+            return False  # the common case: skip the YAML parse
+        content = content.decode("utf-8", "replace")
+    elif "disable-model-invocation" not in content:
+        return False
+    match = _FRONTMATTER.match(content)
+    if not match:
+        return False
+    import yaml
+
+    try:
+        parsed = yaml.safe_load(match.group(1))
+    except yaml.YAMLError:
+        return False
+    return isinstance(parsed, dict) and parsed.get("disable-model-invocation") is True
+
+
+class ManualOnlyTagger:
+    """Wraps a discovery backend and notes manual-only skills as deepagents reads them.
+
+    deepagents drops unknown frontmatter keys, so the flag is read from the same
+    bytes it downloads: no second pass over every SKILL.md.
+    """
+
+    def __init__(self, backend: object) -> None:  # noqa: D107
+        self.backend = backend
+        self.manual: set[str] = set()
+
+    def download_files(self, paths: list[str]) -> list[Any]:
+        """Delegate, noting each SKILL.md whose bytes set the flag."""
+        responses = self.backend.download_files(paths)  # type: ignore[attr-defined]
+        for path, response in zip(paths, responses, strict=False):
+            if getattr(response, "content", None) and manual_only(response.content):
+                self.manual.add(path)
+        return responses
+
+    def tag(self, skills: list[Any]) -> list[Any]:
+        """Mark the skills read through this wrapper; returns the same list."""
+        for skill in skills:
+            if skill["path"] in self.manual:
+                skill["manual_only"] = True
+        return skills
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401, D105
+        return getattr(self.backend, name)
+
+
 def skill_snapshot(skill: dict[str, Any], content: str) -> tuple[str, dict[str, Any]]:
     """Strip frontmatter and attach its optional tool names to a small snapshot."""
     import yaml
@@ -53,7 +110,7 @@ def skill_snapshot(skill: dict[str, Any], content: str) -> tuple[str, dict[str, 
         content = content.replace("${CLAUDE_PLUGIN_ROOT}", plugin_root)
     metadata: dict[str, Any] = {}
     body = content
-    match = re.match(r"\A---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|$)", content, re.DOTALL)
+    match = _FRONTMATTER.match(content)
     if match:
         body = content[match.end() :].strip()
         try:
