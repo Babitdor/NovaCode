@@ -9,7 +9,7 @@ from rich.text import Text
 from textual.widgets import Button, Collapsible, Static
 
 from novacode_cli.config.nova_config import NovaConfig
-from novacode_cli.tui.home import CONVERSATION_STYLES
+from novacode_cli.tui.home import CONVERSATION_STYLES, LAUNCHPAD_STYLES
 from novacode_cli.tui.screens import ThemeScreen
 from novacode_cli.tui.widgets import ChatMessage, PromptInput
 from tests.test_tui_app import _disable_live_update_checks  # noqa: F401
@@ -33,19 +33,25 @@ async def test_preset_chat_modes_dialog_and_small_terminal(  # noqa: PLR0915 -- 
         await pilot.pause()
         assert app.screen.has_class(f"{style}-home")
         assert app._home_banner is None
-        assert "test-model" in str(app.query_one("#home-style-details", Static).render())
+        # The session's model shows on the home: in its details, art or composer line.
+        shown = " ".join(
+            str(app.query_one(f"#{part}", Static).render())
+            for part in ("home-style-art", "home-style-details", "home-composer-meta")
+        )
+        assert "test-model" in shown
         prompt = app.query_one("#prompt", PromptInput)
-        actions = list(app.query_one("#home-style-actions").query(Button))
-        assert len(actions) == 4
         header = app.query_one("#home-style-header")
         assert 0 <= header.region.x < header.region.right <= app.size.width
-        launchpad = app.query_one("#home-style-actions")
-        assert all(action.region.bottom <= launchpad.region.bottom for action in actions)
-        assert all(action.region.height > 0 for action in actions)
-        actions[-1].focus()
-        await pilot.press("enter")
-        assert prompt.value == "Investigate and fix this issue: "
-        assert prompt.has_focus
+        if style in LAUNCHPAD_STYLES:  # the scene and wordmark homes have no task cards
+            actions = list(app.query_one("#home-style-actions").query(Button))
+            assert len(actions) == 4
+            launchpad = app.query_one("#home-style-actions")
+            assert all(action.region.bottom <= launchpad.region.bottom for action in actions)
+            assert all(action.region.height > 0 for action in actions)
+            actions[-1].focus()
+            await pilot.press("enter")
+            assert prompt.value == "Investigate and fix this issue: "
+            assert prompt.has_focus
         (tmp_path / f"{style}-home.svg").write_text(app.export_screenshot(), encoding="utf-8")
         prompt.value = "Review the parser\nand keep this draft."
         app._set_home_visible(visible=False)
