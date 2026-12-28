@@ -334,9 +334,10 @@ def system_text(snapshot: SystemSnapshot | None, *, accent: str = "", muted: str
     body.append_text(_meter("RAM", snapshot.memory, accent, muted))
     body.append("\n")
     body.append("\n↓ ", style=muted)
-    body.append(_rate(snapshot.received_per_second))
+    # Padded to the longest rate so a new sample repaints without a relayout.
+    body.append(f"{_rate(snapshot.received_per_second):<11}")
     body.append("   ↑ ", style=muted)
-    body.append(_rate(snapshot.sent_per_second))
+    body.append(f"{_rate(snapshot.sent_per_second):<11}")
     return body
 
 
