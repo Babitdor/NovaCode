@@ -93,11 +93,12 @@ async def test_event_icon_and_user_draft_stay_separate() -> None:
     async with app.run_test(size=(100, 34)):
         prompt = app.query_one("#prompt", PromptInput)
         prompt.text = "Keep my draft 📁🙂"
+        hint = prompt.placeholder
         event = ev.ContextMessage("Review notes 📁", event_type="nova_review_start", icon="🧠")
         await app._render(event)
         assert app._nova_status == "◈ Review notes 📁"
         assert event.icon == "🧠"
         assert event.message == "Review notes 📁"
         assert prompt.text == "Keep my draft 📁🙂"
-        assert prompt.placeholder == ""
+        assert prompt.placeholder == hint
         assert not prompt.highlight_cursor_line
