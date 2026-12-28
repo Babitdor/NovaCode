@@ -45,6 +45,9 @@ AUTO_APPROVED_KINDS = frozenset({"skill", "lesson"})
 #: The judge sees at most this many episodes and signatures; a review window
 #: can cite dozens, and the failures are what matter.
 _MAX_EVIDENCE = 10
+#: Judges running at once for /learning evaluate all: a backlog of hundreds
+#: must neither flood the provider nor queue behind one slow call.
+_BATCH_CONCURRENCY = 4
 _background: set[asyncio.Task] = set()
 
 
@@ -242,8 +245,12 @@ async def gate(
     store: BaseStore | None,
     auto_approve: bool,
     model: Any = None,  # noqa: ANN401 - any LangChain chat model
+    announce: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate, store the verdict, and approve only a ``pass`` when auto-approval is on."""
+    """Evaluate, store the verdict, and approve only a ``pass`` when auto-approval is on.
+
+    ``announce=False`` skips the per-candidate notice; a batch reports once.
+    """
     result = await evaluate(record, ledger=ledger, store=store, model=model)
     approved = False
     try:
@@ -253,7 +260,8 @@ async def gate(
     except Exception:  # noqa: BLE001 - the candidate simply stays for human review
         logger.warning("Could not store or apply a candidate evaluation", exc_info=True)
     result["approved"] = approved
-    _event(record, result, approved=approved)
+    if announce:
+        _event(record, result, approved=approved)
     return result
 
 
@@ -338,3 +346,64 @@ async def evaluate_now(
     result = await gate(record, ledger=ledger, store=store, auto_approve=auto, model=model)
     suffix = " Approved automatically." if result.get("approved") else ""
     return f"{record.reference}: {evaluation_line(result)}.{suffix}"
+
+
+async def evaluate_all(
+    *,
+    agent_dir: Path,
+    project: str,
+    store: BaseStore | None = None,
+    model: Any = None,  # noqa: ANN401 - any LangChain chat model
+) -> str:
+    """``/learning evaluate all``: judge every pending skill and lesson of this project once.
+
+    Same gate as a single evaluation, so with ``/learning auto`` on each pass is
+    approved. Candidates of other projects are left for a session in that project.
+    """
+    from collections import Counter
+
+    from novacode_cli.hermes.ledger import LearningLedger, auto_approve_enabled
+
+    ledger = LearningLedger(agent_dir / "learning.sqlite3")
+    pending = [
+        record
+        for record in await asyncio.to_thread(ledger.list, project=project)
+        if record.status == "candidate" and record.kind in EVALUATED_KINDS
+    ]
+    if not pending:
+        return "No pending skills or lessons to evaluate in this project."
+    if store is None:
+        from novacode_cli.memory.store import get_async_durable_store
+
+        store = await get_async_durable_store()
+    if model is None:  # one model for the whole batch, not one per candidate
+        from novacode_cli.config.model_create import create_model
+
+        model = await asyncio.to_thread(create_model)
+    auto = auto_approve_enabled()
+    limit = asyncio.Semaphore(_BATCH_CONCURRENCY)
+
+    async def judge(record: LearningRecord) -> dict[str, Any]:
+        async with limit:
+            return await gate(
+                record,
+                ledger=ledger,
+                store=store,
+                auto_approve=auto and record.kind in AUTO_APPROVED_KINDS,
+                model=model,
+                announce=False,
+            )
+
+    results = await asyncio.gather(*(judge(record) for record in pending))
+    verdicts = Counter(result["verdict"] for result in results)
+    approved = sum(1 for result in results if result.get("approved"))
+    summary = (
+        f"Evaluated {len(results)} pending proposals: {verdicts['pass']} passed "
+        f"({approved} approved automatically), {verdicts['fail']} failed, "
+        f"{verdicts['unknown']} could not be judged."
+    )
+    reasons = Counter(r["reason"] for r in results if r["verdict"] == "unknown")
+    if reasons:
+        reason, count = reasons.most_common(1)[0]
+        summary += f" Most common reason: {reason} ({count})."
+    return summary

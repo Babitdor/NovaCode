@@ -110,7 +110,13 @@ async def test_learning_screen_shows_and_runs_the_evaluation(
     prompt = ledger.propose(content="p", kind="prompt", target="x.jinja", scope="shared")
     calls = []
 
-    async def fake_evaluate_now(reference: str, *, agent_dir: Path, project: str) -> str:
+    async def fake_evaluate_now(
+        reference: str,
+        *,
+        agent_dir: Path,
+        project: str,
+        model: object = None,  # noqa: ARG001 - the TUI passes the session's model
+    ) -> str:
         calls.append((reference, agent_dir, project))
         ledger.record_evaluation(
             reference, {"verdict": "pass", "score": 0.9, "addresses": ["a"], "cited": 1}
@@ -169,7 +175,13 @@ async def test_learning_evaluate_command_reports_in_the_transcript(
         config_module, "settings", SimpleNamespace(get_agent_dir=lambda _assistant: tmp_path)
     )
 
-    async def fake_evaluate_now(reference: str, *, agent_dir: Path, project: str) -> str:
+    async def fake_evaluate_now(
+        reference: str,
+        *,
+        agent_dir: Path,
+        project: str,
+        model: object = None,  # noqa: ARG001 - the TUI passes the session's model
+    ) -> str:
         if reference == "bad@1":
             raise ValueError("Proposal does not belong to this project")
         return f"{reference}: fail 0.20"
@@ -178,6 +190,7 @@ async def test_learning_evaluate_command_reports_in_the_transcript(
     logged = []
     fake_app = SimpleNamespace(
         assistant_id="nova-agent",
+        session_state=None,
         notify=lambda *a, **k: logged.append(("toast", str(a[0]))),
         _log=lambda text, **k: logged.append(("log", str(text), k.get("transcript", False))),
     )
@@ -188,7 +201,7 @@ async def test_learning_evaluate_command_reports_in_the_transcript(
     assert logged[-1] == ("log", "Proposal does not belong to this project", False)
     logged.clear()
     await NovaApp._run_learning(fake_app, "/learning evaluate")
-    assert logged == [("log", "Usage: /learning evaluate <id@revision>", False)]
+    assert logged == [("log", "Usage: /learning evaluate <id@revision>|all", False)]
 
 
 @pytest.mark.asyncio
@@ -206,7 +219,13 @@ async def test_learning_screen_stays_responsive_while_the_judge_runs(
         ledger.propose(content=name, kind="lesson", project="project", target=name)
     release = asyncio.Event()
 
-    async def slow_evaluate_now(reference: str, *, agent_dir: Path, project: str) -> str:
+    async def slow_evaluate_now(
+        reference: str,
+        *,
+        agent_dir: Path,
+        project: str,
+        model: object = None,  # noqa: ARG001 - the TUI passes the session's model
+    ) -> str:
         await release.wait()  # a model call that takes as long as it takes
         return f"{reference}: unknown (slow)"
 

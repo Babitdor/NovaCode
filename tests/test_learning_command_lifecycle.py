@@ -167,7 +167,7 @@ async def test_console_learning_evaluate_checks_and_judges_a_revision(tmp_path, 
     )
     ctx = SimpleNamespace(cmd_args="evaluate", session_state=None, assistant_id="assistant")
     await handle_learning_command(ctx)
-    assert print_result.call_args.args[0] == "Usage: /learning evaluate <id@revision>"
+    assert print_result.call_args.args[0] == "Usage: /learning evaluate <id@revision>|all"
     ctx.cmd_args = "evaluate missing@1"
     await handle_learning_command(ctx)
     assert "does not belong" in print_result.call_args.args[0]

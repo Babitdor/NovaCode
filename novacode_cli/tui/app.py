@@ -758,7 +758,7 @@ TUI_COMMANDS: dict[str, SlashCommand] = {
     ),
     "learning": SlashCommand(
         "_run_learning",
-        "Nova's learning loop (/learning on|off|status|auto on|off|review|evaluate)",
+        "Nova's learning loop (/learning on|off|status|auto on|off|review|evaluate [all])",
     ),
     "guardrails": SlashCommand(
         "_passthrough_command",
@@ -17889,20 +17889,30 @@ class NovaApp(App):
 
         if arg.startswith("evaluate"):
             from novacode_cli.config.config import settings
-            from novacode_cli.hermes.candidate_eval import evaluate_now
+            from novacode_cli.hermes.candidate_eval import evaluate_all, evaluate_now
             from novacode_cli.hermes.memory_tiers import project_memory_key
 
             reference = arg.removeprefix("evaluate").strip()
             if not reference:
-                self._log(Text("Usage: /learning evaluate <id@revision>", style=themed("warning")))
+                self._log(
+                    Text("Usage: /learning evaluate <id@revision>|all", style=themed("warning"))
+                )
                 return
-            self.notify(f"Evaluating {reference}…", timeout=4)
+            self.notify(
+                "Evaluating every pending proposal…" if reference == "all"
+                else f"Evaluating {reference}…",
+                timeout=4,
+            )
+            scope = {
+                "agent_dir": settings.get_agent_dir(self.assistant_id),
+                "project": project_memory_key(Path.cwd()),
+                "model": getattr(self.session_state, "_model", None),
+            }
             try:
-                result = await evaluate_now(
-                    reference,
-                    agent_dir=settings.get_agent_dir(self.assistant_id),
-                    project=project_memory_key(Path.cwd()),
-                    model=getattr(self.session_state, "_model", None),
+                result = await (
+                    evaluate_all(**scope)
+                    if reference == "all"
+                    else evaluate_now(reference, **scope)
                 )
                 self._log(Text(result), transcript=True)
             except (ValueError, OSError) as error:

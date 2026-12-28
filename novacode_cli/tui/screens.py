@@ -4826,7 +4826,10 @@ class LearningScreen(ModalScreen[None]):
         message = self.query_one("#learning-message", Static)
         try:
             result = await evaluate_now(
-                record.reference, agent_dir=self._agent_dir, project=self._project
+                record.reference,
+                agent_dir=self._agent_dir,
+                project=self._project,
+                model=getattr(getattr(self.app, "session_state", None), "_model", None),
             )
             message.update(Text(result, style=themed("success")))
         except (OSError, ValueError) as error:

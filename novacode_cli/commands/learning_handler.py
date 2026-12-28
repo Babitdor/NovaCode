@@ -108,7 +108,7 @@ def handle_learning_review(args: str, *, agent_dir: Path, project: str) -> str:
         return f"{record.reference}: {record.status}. Application occurs at the next turn boundary."
     msg = (
         "Usage: /learning review|approve <id@revision>|reject <id@revision>|"
-        "rollback <id@revision>|evaluate <id@revision>"
+        "rollback <id@revision>|evaluate <id@revision>|evaluate all"
     )
     raise ValueError(msg)
 
@@ -137,19 +137,23 @@ async def handle_learning_command(ctx: CommandContext) -> bool:
             "Prompt changes, habits and user notes still require /learning review."
         )
     elif args.startswith("evaluate"):
-        from novacode_cli.hermes.candidate_eval import evaluate_now
+        from novacode_cli.hermes.candidate_eval import evaluate_all, evaluate_now
 
         reference = args.removeprefix("evaluate").strip()
         if not reference:
-            console.print("Usage: /learning evaluate <id@revision>")
+            console.print("Usage: /learning evaluate <id@revision>|all")
             return True
+        scope = {
+            "agent_dir": settings.get_agent_dir(ctx.assistant_id),
+            "project": project_memory_key(Path.cwd()),
+            "model": getattr(ctx.session_state, "_model", None),
+        }
         try:
             console.print(
-                await evaluate_now(
-                    reference,
-                    agent_dir=settings.get_agent_dir(ctx.assistant_id),
-                    project=project_memory_key(Path.cwd()),
-                    model=getattr(ctx.session_state, "_model", None),
+                await (
+                    evaluate_all(**scope)
+                    if reference == "all"
+                    else evaluate_now(reference, **scope)
                 ),
                 markup=False,
             )

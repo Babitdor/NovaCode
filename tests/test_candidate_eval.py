@@ -302,6 +302,47 @@ async def test_learning_evaluate_auto_approves_a_passing_lesson(tmp_path, monkey
     assert ledger.history(record.id)[-1].status == "approved"
 
 
+
+@pytest.mark.asyncio
+async def test_learning_evaluate_all_judges_this_projects_backlog_once(tmp_path, monkeypatch):
+    import novacode_cli.hermes.ledger as ledger_module
+    from novacode_cli.events import nova_event_log
+
+    monkeypatch.setattr(ledger_module, "auto_approve_enabled", lambda: True)
+    store, ledger, skill = await _candidate(tmp_path, project="proj")
+    lesson = ledger.propose(
+        content=skill.content, kind="lesson", project="proj", scope="project",
+        session="s1", evidence=skill.evidence,
+    )
+    unjudged = ledger.propose(
+        content="x", kind="lesson", project="proj", scope="project",
+        evidence=("review:s1:outcome:ok:heuristic",),
+    )
+    habit = ledger.propose(content="h", kind="habit", scope="shared", evidence=skill.evidence)
+    foreign = ledger.propose(
+        content="y", kind="skill", project="other", scope="project", evidence=skill.evidence
+    )
+    events_before = len(nova_event_log)
+
+    summary = await candidate_eval.evaluate_all(
+        agent_dir=tmp_path, project="proj", store=store, model=FairJudge(responses=[])
+    )
+
+    assert summary.startswith("Evaluated 3 pending proposals: 2 passed (2 approved automatically)")
+    assert "1 could not be judged" in summary
+    assert "no failures to replay" in summary
+    status = {r.id: ledger.history(r.id)[-1].status for r in (skill, lesson, unjudged, habit)}
+    assert status == {
+        skill.id: "approved", lesson.id: "approved", unjudged.id: "candidate", habit.id: "candidate"
+    }
+    assert ledger.history(foreign.id)[-1].status == "candidate", "another project's stays"
+    assert ledger.evaluation(foreign.reference) is None
+    assert len(nova_event_log) == events_before, "one summary, not a notice per proposal"
+    assert (
+        await candidate_eval.evaluate_all(agent_dir=tmp_path, project="empty", store=store)
+    ).startswith("No pending")
+
+
 # -- display and storage -----------------------------------------------------------
 
 
