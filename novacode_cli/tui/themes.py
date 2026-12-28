@@ -1,6 +1,7 @@
 """Nova's additional palettes, available through /themes."""
 
 from dataclasses import replace
+from pathlib import Path
 
 from textual.color import Color
 from textual.theme import BUILTIN_THEMES, Theme
@@ -218,3 +219,45 @@ NOVA_EXTRA_THEMES = (
         variables={"text-muted": "#6f685f", "border": "#8c3b3b", "nova-activity": "#5e5473"},
     ),
 )
+
+
+#: Keys a theme file may set; anything else is ignored.
+_THEME_KEYS = (
+    "name", "dark", "primary", "secondary", "accent", "success", "warning", "error",
+    "background", "foreground", "surface", "panel", "boost", "variables",
+)
+
+
+def user_themes(directory: Path | None = None) -> list[Theme]:
+    """Themes from ``~/.nova/themes/*.toml``, one per file, listed in ``/theme``.
+
+    A file holds the same fields as Nova's own themes::
+
+        name = "midnight"
+        dark = true
+        primary = "#7aa2f7"
+        background = "#10111a"
+        foreground = "#d0d6f0"
+
+        [variables]
+        text-muted = "#8089b0"
+
+    A file that does not parse, or lacks a name or a primary colour, is skipped.
+    """
+    import logging
+    import tomllib
+
+    if directory is None:
+        from novacode_cli.config.config import settings
+
+        directory = Path(settings.user_deepagents_dir) / "themes"
+    if not directory.is_dir():
+        return []
+    themes = []
+    for path in sorted(directory.glob("*.toml")):
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            themes.append(Theme(**{key: data[key] for key in _THEME_KEYS if key in data}))
+        except (OSError, ValueError, TypeError, tomllib.TOMLDecodeError) as exc:
+            logging.getLogger(__name__).warning("Skipping theme %s: %s", path.name, exc)
+    return themes

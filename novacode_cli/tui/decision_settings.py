@@ -12,6 +12,7 @@ from textual.message import Message
 from textual.widgets import Button, Input, Select, Static
 
 from novacode_cli.config.nova_config import NovaConfig
+from novacode_cli.tui.palette import themed
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
@@ -228,7 +229,7 @@ class DecisionSettings(VerticalScroll):
 
     def _hint(self, message: str, *, error: bool = False) -> None:
         self.query_one("#decision-status", Static).update(
-            Text(message, style="red" if error else "dim")
+            Text(message, style=themed("error") if error else "dim")
         )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

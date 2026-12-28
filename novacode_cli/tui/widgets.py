@@ -31,6 +31,7 @@ from textual.strip import Strip
 from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import Input, Static, TextArea
+from novacode_cli.tui.palette import themed
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -1767,7 +1768,7 @@ class TaskLogCard(ChatMessage):
 
         job = self._job
         status = getattr(job, "status", "running")
-        tone = {"running": "cyan", "done": "green", "failed": "red", "terminated": "yellow"}
+        tone = {"running": themed("primary"), "done": themed("success"), "failed": themed("error"), "terminated": themed("warning")}
         title = Text()
         title.append(f"{job.status_glyph()} ", style=tone.get(status, "white"))
         title.append(f"{job.task_id} logs", style="bold")
@@ -2515,7 +2516,7 @@ class TuiInitRenderer:
     def result(self, result) -> None:
         """Log the final pipeline outcome."""
         if not result.ok and result.message:
-            self._app._log(Text(result.message, style="yellow"))
+            self._app._log(Text(result.message, style=themed("warning")))
 
     async def run_exploration(
         self,

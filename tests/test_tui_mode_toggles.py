@@ -38,11 +38,16 @@ async def test_mode_toggle_hover_and_focus_use_readable_theme_colors(theme: str)
                 await pilot.hover(button)
                 await pilot.pause()
                 assert button.mouse_hover
-                assert button.styles.background == accent.with_alpha(0.32)
-                assert button.styles.color == accent
+                # An off toggle only lifts on hover; an on toggle lights up.
+                if enabled:
+                    assert button.styles.background == accent.with_alpha(0.34)
+                    assert button.styles.color == accent
+                else:
+                    assert button.styles.background != accent.with_alpha(0.34)
+                    assert button.styles.color != accent
                 await pilot.hover(offset=(0, 0))
                 button.focus()
                 await pilot.pause()
                 assert button.has_focus
-                assert button.styles.background == accent.with_alpha(0.32)
+                assert button.styles.background == accent.with_alpha(0.34)
                 assert button.styles.color == accent

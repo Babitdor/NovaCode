@@ -341,3 +341,41 @@ def apply_markdown_theme(console: Console, theme: TextualTheme) -> None:
         console.push_theme(resolved)
     except Exception:  # noqa: BLE001 — colours must never break a repaint
         return
+
+
+# ── Semantic styles for Rich Text ────────────────────────────────────────────
+
+#: Words a Rich style string may use in place of a colour, resolved against the
+#: active theme by :func:`themed`.
+TONES = frozenset({"error", "warning", "success", "primary", "accent", "muted", "text", "faint"})
+
+_THEMED: dict[tuple[str, FooterPalette], str] = {}
+
+
+def _active_palette() -> FooterPalette:
+    """The running app's theme colours; tokyo-night's outside an app (tests, threads)."""
+    from textual._context import active_app
+
+    try:
+        return cached_palette(active_app.get().current_theme)
+    except Exception:  # noqa: BLE001 — no app, or no theme yet
+        from novacode_cli.tui.widgets import NOVA_TOKYO_NIGHT
+
+        return cached_palette(NOVA_TOKYO_NIGHT)
+
+
+def themed(style: str) -> str:
+    """A Rich style string with its tone words in the active theme's colours.
+
+    ``themed("bold error")`` is ``"bold #f7768e"`` under tokyo-night and the
+    theme's own error colour under any other. Rich ``Text`` styles are plain
+    strings that CSS never reaches, so a literal ``"red"`` or ``"#f7768e"``
+    stayed the same colour under every ``/theme``; tone words do not.
+    """
+    palette = _active_palette()
+    key = (style, palette)
+    hit = _THEMED.get(key)
+    if hit is None:
+        hit = " ".join(getattr(palette, word) if word in TONES else word for word in style.split())
+        _THEMED[key] = hit
+    return hit

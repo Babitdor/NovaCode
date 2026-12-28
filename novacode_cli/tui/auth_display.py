@@ -23,10 +23,11 @@ from novacode_cli.config.provider_auth import (
     ProviderAuthState,
     ProviderAuthStatus,
 )
+from novacode_cli.tui.palette import themed
 
 _BADGE_STYLES: dict[ProviderAuthState, str] = {
-    ProviderAuthState.CONFIGURED: "green",
-    ProviderAuthState.MISSING: "bold yellow",
+    ProviderAuthState.CONFIGURED: "success",  # tone words, resolved by themed()
+    ProviderAuthState.MISSING: "bold warning",
     ProviderAuthState.NOT_REQUIRED: "dim",
     ProviderAuthState.MANAGED: "dim",
     ProviderAuthState.UNKNOWN: "dim",
@@ -54,7 +55,7 @@ def format_auth_badge(status: ProviderAuthStatus) -> Text:
         A styled bracketed badge, e.g. ``[stored]`` or
         ``[env set: OPENAI_API_KEY]``.
     """
-    return Text(f"[{_badge_text(status)}]", style=_BADGE_STYLES[status.state])
+    return Text(f"[{_badge_text(status)}]", style=themed(_BADGE_STYLES[status.state]))
 
 
 def format_auth_indicator(status: ProviderAuthStatus) -> str:

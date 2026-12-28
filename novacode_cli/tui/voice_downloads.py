@@ -11,6 +11,7 @@ from textual.message import Message
 from textual.widgets import ProgressBar, Static
 
 from novacode_cli.audio.providers import STT_PROVIDERS, TTS_PROVIDERS
+from novacode_cli.tui.palette import themed
 
 if TYPE_CHECKING:
     from textual import events
@@ -106,13 +107,13 @@ class VoiceDownloads(Vertical):
         if not bar.display:
             # A hidden indeterminate bar would keep its 15 Hz repaint timer alive.
             bar.update(total=100, progress=0)
-        style = "cyan"
+        style = themed("primary")
         if event.state == "error":
             title += f" — failed: {' '.join(event.error.split())}"
-            style = "red"
+            style = themed("error")
         elif event.state == "ready":
             title += " — ready"
-            style = "green"
+            style = themed("success")
             self.set_timer(3, lambda: self.dismiss(event.operation_id))
         elif event.state == "loading":
             title += " — preparing model…"

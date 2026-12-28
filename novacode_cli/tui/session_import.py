@@ -23,6 +23,7 @@ from novacode_cli.session.imported_context import (
     parse_import,
 )
 from novacode_cli.tui.session_transcript import SessionTranscript, show_imported_history
+from novacode_cli.tui.palette import themed
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
@@ -190,7 +191,7 @@ async def install_context(
     await app._save_session()
     if render_history:
         await show_imported_history(app, context.session)
-    app._log(Text(context.describe(budget), style="cyan"))
+    app._log(Text(context.describe(budget), style=themed("primary")))
     await app._update_context_breakdown()
     app._refresh_status()
 
@@ -243,7 +244,7 @@ async def dispatch_import_command(app: Any, text: str) -> None:  # noqa: PLR0912
                 raise ValueError(message)  # noqa: TRY301 — report command errors locally
             if len(parts) == 2:
                 app._log(
-                    Text(loaded_context.describe(context_budget(app.token_tracker)), style="cyan")
+                    Text(loaded_context.describe(context_budget(app.token_tracker)), style=themed("primary"))
                 )
                 return
             context = replace(
@@ -260,4 +261,4 @@ async def dispatch_import_command(app: Any, text: str) -> None:  # noqa: PLR0912
             prompt = comparison_prompt(contexts, context_budget(app.token_tracker) // 2)
             await app._stream_prompt(prompt)
     except (ValueError, OSError, KeyError, TypeError) as exc:
-        app._log(Text(f"Session import: {exc}", style="yellow"))
+        app._log(Text(f"Session import: {exc}", style=themed("warning")))

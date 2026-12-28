@@ -51,6 +51,7 @@ from novacode_cli.config.provider_auth import (
 from novacode_cli.tui.animations import animate_modal_screen
 from novacode_cli.tui.auth_display import format_auth_badge
 from novacode_cli.tui.screens import ConfirmModal
+from novacode_cli.tui.palette import themed
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
@@ -765,7 +766,7 @@ class AuthPromptScreen(ModalScreen[str | None]):
 
     def _show_error(self, message: str) -> None:
         """Render an error under the key field."""
-        self.query_one("#auth-error", Static).update(Text(message, style="red"))
+        self.query_one("#auth-error", Static).update(Text(message, style=themed("error")))
 
     def _save(self) -> None:
         """Validate and persist the credential."""

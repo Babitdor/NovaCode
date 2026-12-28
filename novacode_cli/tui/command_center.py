@@ -33,6 +33,7 @@ from novacode_cli.ui.command_center import (
 from novacode_cli.ui.command_center import (
     safe_identity as _safe_identity,
 )
+from novacode_cli.tui.palette import themed
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -472,7 +473,7 @@ class CommandCenterScreen(ModalScreen[CommandSession | None]):
         prompt, reply = self._preview
         text = Text("Task details\n\n", style="bold")
         text.append(row.title + "\n", style="bold")
-        color = {"Working": "green", "Needs you": "yellow", "Ready": "cyan"}.get(row.status, "dim")
+        color = {"Working": themed("success"), "Needs you": themed("warning"), "Ready": themed("primary")}.get(row.status, "dim")
         text.append("● ", style=color)
         text.append(f"{row.status}\n\n")
         values = [

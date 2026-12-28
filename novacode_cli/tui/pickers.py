@@ -18,6 +18,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Footer, Input, OptionList, Select, Static
 from textual.widgets.option_list import Option
+from novacode_cli.tui.palette import themed
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -215,7 +216,7 @@ class OnboardingApp(App[bool]):
         if provider == "ollama":
             key = key or DEFAULT_OLLAMA_HOST
         elif not key:
-            status.update(Text(f"{provider.title()} API key is required.", style="red"))
+            status.update(Text(f"{provider.title()} API key is required.", style=themed("error")))
             return
 
         model = str((MODEL_PRESETS.get(provider) or {}).get("default_model") or "")
@@ -223,7 +224,7 @@ class OnboardingApp(App[bool]):
             status.update(Text("Checking…", style="dim"))
             check = await asyncio.to_thread(check_provider, provider, key)
             if check.ok is not True:
-                status.update(Text(check.message, style="red" if check.ok is False else "yellow"))
+                status.update(Text(check.message, style=themed("error") if check.ok is False else themed("warning")))
                 self._offer_save_anyway(True)
                 return
             if provider == "ollama":
@@ -236,7 +237,7 @@ class OnboardingApp(App[bool]):
         try:
             await asyncio.to_thread(self._persist, provider, key, opt, model)
         except Exception as ex:  # noqa: BLE001
-            status.update(Text(f"Setup failed: {ex}", style="red"))
+            status.update(Text(f"Setup failed: {ex}", style=themed("error")))
             return
         self.exit(True)
 

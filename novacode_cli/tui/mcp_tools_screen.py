@@ -9,6 +9,7 @@ from rich.text import Text
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, SelectionList, Static
+from novacode_cli.tui.palette import themed
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -80,7 +81,7 @@ class McpToolsScreen(ModalScreen[list[str] | None]):
             choices.clear_options()
             for name, description, chars in self._visible():
                 label = Text(name)
-                label.append(f"  {_size(chars)}", style="yellow" if chars > 10_000 else "dim")  # noqa: PLR2004
+                label.append(f"  {_size(chars)}", style=themed("warning") if chars > 10_000 else "dim")  # noqa: PLR2004
                 if description:
                     label.append(f"  {' '.join(description.split())[:70]}", style="dim")
                 choices.add_option((label, name, name in self._checked))

@@ -46,6 +46,7 @@ from novacode_cli.tui.auth_display import format_auth_indicator
 from novacode_cli.tui.decision_settings import DecisionSettings
 from novacode_cli.tui.palette import cached_palette
 from novacode_cli.tui.widgets import DEFAULT_THEME, NOVA_TOKYO_NIGHT
+from novacode_cli.tui.palette import themed
 
 if TYPE_CHECKING:
     from textual.widget import Widget
@@ -225,7 +226,7 @@ class ApprovalModal(ModalScreen[str]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="modal-box"):
-            yield Static(Text(f">>> {self._title} <<<", style="bold yellow"), id="modal-title")
+            yield Static(Text(f">>> {self._title} <<<", style=themed("bold warning")), id="modal-title")
             # Bound + scroll the body so a long plan can't push the choices
             # off-screen — the options must always stay visible.
             with VerticalScroll(id="modal-body-scroll"):
@@ -303,7 +304,7 @@ class PlanApprovalModal(ModalScreen[str]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="modal-box"):
-            yield Static(Text(f">>> {self._title} <<<", style="bold yellow"), id="modal-title")
+            yield Static(Text(f">>> {self._title} <<<", style=themed("bold warning")), id="modal-title")
             # Bound + scroll the body so a long plan can't push the choices
             # off-screen — the options must always stay visible.
             with VerticalScroll(id="modal-body-scroll"):
@@ -361,7 +362,7 @@ class RememberRuleModal(ModalScreen[dict | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="modal-box"):
-            yield Static(Text(">>> Always allow <<<", style="bold yellow"), id="modal-title")
+            yield Static(Text(">>> Always allow <<<", style=themed("bold warning")), id="modal-title")
             yield Static(
                 Text(f"{self._rule.human}\n({self._rule.category} rule)", style="dim"),
                 id="modal-body",
@@ -944,7 +945,7 @@ class ModelScreen(ModalScreen[dict | None]):
         status = self._statuses.get(provider)
         indicator = format_auth_indicator(status) if status is not None else ""
         if indicator:
-            text.append(f"  {indicator}", style="yellow")
+            text.append(f"  {indicator}", style=themed("warning"))
         return Option(text, id=f"{_HEADER_PREFIX}{provider}", disabled=True)
 
     @staticmethod
@@ -1095,7 +1096,7 @@ class ModelScreen(ModalScreen[dict | None]):
             # Curated/named lists are a chat-only concern: the voice registry has
             # one list per provider, so the toggle has nothing to narrow there.
             if self._curated_only:
-                info.append("  ·  curated lists only (Ctrl+R for all)", style="yellow")
+                info.append("  ·  curated lists only (Ctrl+R for all)", style=themed("warning"))
         if self._filter.strip():
             info.append(f"  ·  filtered by “{self._filter.strip()}”", style="dim")
         return info
@@ -1114,7 +1115,7 @@ class ModelScreen(ModalScreen[dict | None]):
 
     def _show_hint(self, message: str, *, error: bool = False) -> None:
         """Write a message into the footer, replacing the key hints."""
-        self.query_one("#model-hint", Static).update(Text(message, style="red" if error else "dim"))
+        self.query_one("#model-hint", Static).update(Text(message, style=themed("error") if error else "dim"))
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "model-filter":
@@ -1363,9 +1364,9 @@ class McpScreen(ModalScreen[None]):
         with Vertical(id="modal-box"):
             yield Static(Text("MCP Management", style="bold"), id="modal-title")
             with VerticalScroll(id="mcp-content"):
-                yield Static(Text("Configured Servers:", style="bold cyan"), id="mcp-section")
+                yield Static(Text("Configured Servers:", style=themed("bold primary")), id="mcp-section")
                 yield OptionList(id="mcp-configured")
-                yield Static(Text("Available Presets:", style="bold yellow"), id="preset-section")
+                yield Static(Text("Available Presets:", style=themed("bold warning")), id="preset-section")
                 yield OptionList(id="mcp-presets")
                 yield Static("", id="mcp-hint")
             with Horizontal(id="modal-buttons"):
@@ -1487,24 +1488,24 @@ class McpScreen(ModalScreen[None]):
                 loc = getattr(sc, "url", None) or getattr(sc, "command", None) or ""
                 if is_disabled:
                     status_mark = "\u25cb"
-                    status_style = "#f7768e"
+                    status_style = themed("error")
                     label = Text.assemble(
                         (f"{status_mark}  {name} (disabled)  \u00b7  ", status_style),
                         (f"{transport}  \u00b7  {loc}", "dim strike"),
                     )
                 else:
                     status_mark = "\u25cf" if is_active else "\u25cb"
-                    status_style = "#73daca" if is_active else "#565f89"
+                    status_style = themed("success") if is_active else themed("muted")
                     label = Text.assemble(
                         (f"{status_mark}  {name}  \u00b7  ", status_style),
                         (f"{transport}  \u00b7  {loc}", "dim"),
                     )
                 if not is_disabled and name in connection_status:
-                    label.append(f"  · {connection_status[name]}", style="yellow")
+                    label.append(f"  · {connection_status[name]}", style=themed("warning"))
                 if sc.oauth:
-                    label.append("  · OAuth", style="cyan")
+                    label.append("  · OAuth", style=themed("primary"))
                 if sc.tools is not None:
-                    label.append(f"  · {len(sc.tools)} tools", style="yellow")
+                    label.append(f"  · {len(sc.tools)} tools", style=themed("warning"))
                 configured.add_option(Option(label))
 
             # Show active tool count
@@ -1531,13 +1532,13 @@ class McpScreen(ModalScreen[None]):
             active_section.update(
                 Text(
                     f"Configured Servers: {len(self._config_names)} total" + counts_text,
-                    style="bold cyan",
+                    style=themed("bold primary"),
                 )
             )
         else:
             configured.add_option(Option("(no MCP servers configured)"))
             self.query_one("#mcp-section", Static).update(
-                Text("Configured Servers: (none)", style="bold cyan")
+                Text("Configured Servers: (none)", style=themed("bold primary"))
             )
 
         # Update toggle button dynamically based on reload
@@ -1560,7 +1561,7 @@ class McpScreen(ModalScreen[None]):
             marker = "[\u2713]" if already_configured else "[ ]"
             needs_key = "◇" if preset.get("setup_key") else ""
             label = Text.assemble(
-                (f"{marker}  {pid}  ", "bold #e0af68"),
+                (f"{marker}  {pid}  ", themed("bold warning")),
                 (f"{preset['name']}", ""),
                 (f"  {needs_key}", "dim") if needs_key else ("", ""),
                 (f"\n     {preset['description']}", "dim"),
@@ -1641,10 +1642,10 @@ class McpScreen(ModalScreen[None]):
         button = self.query_one("#authenticate", Button)
         button.disabled = True
         self.query_one("#mcp-hint", Static).update(
-            Text("Opening browser. Follow the sign-in prompt, then return to Nova…", style="cyan")
+            Text("Opening browser. Follow the sign-in prompt, then return to Nova…", style=themed("primary"))
         )
         status = Text(
-            "Authentication failed. Check the server URL and browser sign-in.", style="red"
+            "Authentication failed. Check the server URL and browser sign-in.", style=themed("error")
         )
         try:
             candidate = config.model_copy(update={"oauth": True})
@@ -1653,10 +1654,10 @@ class McpScreen(ModalScreen[None]):
                 # Only this known case is spelled out; raw OAuth errors can hold
                 # callback codes, so anything else keeps the generic message.
                 if "Registration failed: 403" in detail:
-                    status = Text(registration_refused_hint(name, config.url or ""), style="red")
+                    status = Text(registration_refused_hint(name, config.url or ""), style=themed("error"))
                 raise RuntimeError("MCP OAuth sign-in or connection failed")
             await manager.add_server_async(name, candidate)
-            status = Text(f"{name} authenticated. Tokens refresh automatically.", style="green")
+            status = Text(f"{name} authenticated. Tokens refresh automatically.", style=themed("success"))
             if hasattr(self.app, "session_state") and hasattr(
                 self.app.session_state, "reload_mcp_servers"
             ):
@@ -1668,7 +1669,7 @@ class McpScreen(ModalScreen[None]):
                 except Exception:  # noqa: BLE001 - sign-in succeeded; reload can retry next session
                     status = Text(
                         f"{name} authenticated. Restart the session to load its tools.",
-                        style="yellow",
+                        style=themed("warning"),
                     )
         except Exception:  # noqa: BLE001 - OAuth errors may contain secrets or callback codes
             pass
@@ -1695,18 +1696,18 @@ class McpScreen(ModalScreen[None]):
         if config is None:
             return
         hint = self.query_one("#mcp-hint", Static)
-        hint.update(Text(f"Loading {name}'s tools…", style="cyan"))
+        hint.update(Text(f"Loading {name}'s tools…", style=themed("primary")))
         try:
             tools = await list_server_tools(name, config)
         except Exception:  # noqa: BLE001 - a server that cannot be reached is reported, not raised
             if self.is_mounted and self.is_attached:
                 hint.update(
-                    Text(f"Could not list {name}'s tools. Is the server reachable?", style="red")
+                    Text(f"Could not list {name}'s tools. Is the server reachable?", style=themed("error"))
                 )
             return
         if not tools:
             if self.is_mounted and self.is_attached:
-                hint.update(Text(f"{name} offers no tools.", style="yellow"))
+                hint.update(Text(f"{name} offers no tools.", style=themed("warning")))
             return
         chosen = await self.app.push_screen_wait(McpToolsScreen(name, tools, config.tools))
         if chosen is None:
@@ -1717,7 +1718,7 @@ class McpScreen(ModalScreen[None]):
         await manager.add_server_async(name, config.model_copy(update={"tools": allowed}))
         status = Text(
             f"{name}: {'all' if allowed is None else len(allowed)} of {len(tools)} tools enabled.",
-            style="green",
+            style=themed("success"),
         )
         if hasattr(self.app, "session_state") and hasattr(
             self.app.session_state, "reload_mcp_servers"
@@ -1725,7 +1726,7 @@ class McpScreen(ModalScreen[None]):
             try:
                 self.app.agent, self.app.backend = await self.app.session_state.reload_mcp_servers()
             except Exception:  # noqa: BLE001 - saved; the next session picks it up
-                status = Text(f"{name}: saved. Restart the session to apply it.", style="yellow")
+                status = Text(f"{name}: saved. Restart the session to apply it.", style=themed("warning"))
         self._reload()
         if self.is_mounted and self.is_attached:
             hint.update(status)
@@ -1753,7 +1754,7 @@ class McpScreen(ModalScreen[None]):
                 self.app._log(
                     Text(
                         f"\u2713 MCP '{name}' {state_str}!",
-                        style="green",
+                        style=themed("success"),
                     )
                 )
                 if hasattr(self.app, "session_state") and hasattr(
@@ -1763,7 +1764,7 @@ class McpScreen(ModalScreen[None]):
                     self.app.agent = new_agent
                     self.app.backend = new_backend
         except Exception as ex:  # noqa: BLE001
-            self.app._log(Text(f"Toggle failed: {ex}", style="red"))
+            self.app._log(Text(f"Toggle failed: {ex}", style=themed("error")))
         self._reload()
 
     @work
@@ -1789,7 +1790,7 @@ class McpScreen(ModalScreen[None]):
                 self.app._log(
                     Text(
                         f"\u2713 MCP '{name}' removed!",
-                        style="green",
+                        style=themed("success"),
                     )
                 )
                 if hasattr(self.app, "session_state") and hasattr(
@@ -1799,7 +1800,7 @@ class McpScreen(ModalScreen[None]):
                     self.app.agent = new_agent
                     self.app.backend = new_backend
             except Exception as ex:  # noqa: BLE001
-                self.app._log(Text(f"Remove failed: {ex}", style="red"))
+                self.app._log(Text(f"Remove failed: {ex}", style=themed("error")))
             self._reload()
 
     @work
@@ -1844,7 +1845,7 @@ class McpScreen(ModalScreen[None]):
                 self.app._log(
                     Text(
                         f"\u2713 MCP preset '{preset['name']}' installed!",
-                        style="green",
+                        style=themed("success"),
                     )
                 )
                 if hasattr(self.app, "session_state") and hasattr(
@@ -1854,7 +1855,7 @@ class McpScreen(ModalScreen[None]):
                     self.app.agent = new_agent
                     self.app.backend = new_backend
         except Exception as ex:  # noqa: BLE001
-            self.app._log(Text(f"Install failed: {ex}", style="red"))
+            self.app._log(Text(f"Install failed: {ex}", style=themed("error")))
         self._reload()
 
     @work
@@ -1890,7 +1891,7 @@ class McpScreen(ModalScreen[None]):
                 self.app._log(
                     Text(
                         f"\u2713 Custom MCP '{name}' added!",
-                        style="green",
+                        style=themed("success"),
                     )
                 )
                 if hasattr(self.app, "session_state") and hasattr(
@@ -1900,7 +1901,7 @@ class McpScreen(ModalScreen[None]):
                     self.app.agent = new_agent
                     self.app.backend = new_backend
             except Exception as ex:  # noqa: BLE001
-                self.app._log(Text(f"Add custom MCP failed: {ex}", style="red"))
+                self.app._log(Text(f"Add custom MCP failed: {ex}", style=themed("error")))
             self._reload()
 
     def action_close(self) -> None:
@@ -1923,7 +1924,7 @@ class McpInstallModal(ModalScreen[dict | None]):
         preset = self._preset
         with Vertical(id="modal-box"):
             yield Static(
-                Text(f"Install: {preset['name']}", style="bold #e0af68"),
+                Text(f"Install: {preset['name']}", style=themed("bold warning")),
                 id="modal-title",
             )
             yield Static(
@@ -2034,7 +2035,7 @@ class McpCustomModal(ModalScreen[dict | None]):
         except Exception:  # noqa: BLE001
             name = ""
         if not name:
-            hint.update(Text("Server name is required", style="red"))
+            hint.update(Text("Server name is required", style=themed("error")))
             return
         try:
             transport = self.query_one("#mcp-transport", Select).value
@@ -2045,7 +2046,7 @@ class McpCustomModal(ModalScreen[dict | None]):
         except Exception:  # noqa: BLE001
             conn = ""
         if not conn:
-            hint.update(Text("Connection string/URL is required", style="red"))
+            hint.update(Text("Connection string/URL is required", style=themed("error")))
             return
         try:
             desc = self.query_one("#mcp-desc", Input).value.strip()
@@ -2057,7 +2058,7 @@ class McpCustomModal(ModalScreen[dict | None]):
             header_name = self.query_one("#mcp-header-name", Input).value.strip()
             header_value = self.query_one("#mcp-header-value", Input).value.strip()
             if bool(header_name) != bool(header_value):
-                hint.update(Text("Enter both a header name and value", style="red"))
+                hint.update(Text("Enter both a header name and value", style=themed("error")))
                 return
             if header_name:
                 result["header_name"] = header_name
@@ -2072,7 +2073,7 @@ class McpCustomModal(ModalScreen[dict | None]):
 
                 MCPServerConfig.check_command(cmd)
             except ValueError as ex:
-                hint.update(Text(f"Validation failed: {ex}", style="red"))
+                hint.update(Text(f"Validation failed: {ex}", style=themed("error")))
                 return
 
             result = {
@@ -2207,7 +2208,7 @@ class LangSmithSetupModal(ModalScreen[dict[str, str] | None]):
             hint.update(
                 Text(
                     "An API key is required to enable tracing (LANGSMITH_API_KEY).",
-                    style="red",
+                    style=themed("error"),
                 )
             )
             return
@@ -2442,7 +2443,7 @@ class PluginsScreen(ModalScreen[None]):
         for name, spec in self._plugins:
             on = name in enabled
             opt = Text()
-            opt.append("● enabled  " if on else "○ disabled ", style="green" if on else "dim")
+            opt.append("● enabled  " if on else "○ disabled ", style=themed("success") if on else "dim")
             opt.append(str(name), style="bold")
             desc = spec.get("description", "") if isinstance(spec, dict) else ""
             if desc:
@@ -2793,37 +2794,71 @@ class ThemeScreen(ModalScreen[None]):
         self._reload()
 
     def _reload(self) -> None:
-        # available_themes includes builtins *and* Nova's registered tokyo-night.
-        themes = self.app.available_themes
+        """List themes as Nova's own, then other dark, then other light, with swatches.
 
+        Separators (not header rows) split the groups, so a row's position is
+        still its index in ``_theme_names``.
+        """
+        from novacode_cli.tui.palette import _hex
+
+        themes = self.app.available_themes
+        self._original = getattr(self, "_original", None) or self.app.theme
+
+        def group(name: str) -> int:
+            if name.startswith("nova-") or name in {DEFAULT_THEME, "matrix"}:
+                return 0
+            return 1 if themes[name].dark else 2
+
+        self._theme_names = sorted(themes, key=lambda name: (group(name), name))
         ol = self.query_one("#theme-list", OptionList)
         ol.clear_options()
-        self._theme_names = sorted(themes.keys())
-        current = self.app.theme if hasattr(self.app, "theme") else DEFAULT_THEME
+        previous = None
         for name in self._theme_names:
-            # Just the theme name, with a dot marking the active one.
-            is_current = name == current
-            marker = "\u25cf" if is_current else "\u25cb"
-            label = Text(
-                f"{marker}  {name}",
-                style="bold" if is_current else "",
-            )
+            if previous is not None and group(name) != previous:
+                ol.add_option(None)
+            previous = group(name)
+            theme = themes[name]
+            dark = getattr(theme, "dark", True)
+            background = _hex(theme.background or "", "#000000" if dark else "#ffffff")
+            label = Text()
+            current = name == self._original
+            label.append("\u25cf  " if current else "\u25cb  ", style="bold" if current else "dim")
+            label.append(" ", style=f"on {background}")
+            for key in ("primary", "accent", "success", "warning", "error"):
+                color = _hex(getattr(theme, key, "") or "", "#808080", background)
+                label.append("\u25cf ", style=f"{color} on {background}")
+            label.append("  ")
+            label.append(name, style="bold" if current else "")
+            if name == DEFAULT_THEME:
+                label.append("  default", style="dim italic")
             ol.add_option(Option(label))
 
-        # Highlight current theme
-        try:
-            idx = self._theme_names.index(current)
-            ol.highlighted = idx
-        except ValueError:
-            pass
-
+        if self._original in self._theme_names:
+            ol.highlighted = self._theme_names.index(self._original)
         hint = self.query_one("#theme-hint", Static)
         hint.update(
             Text(
-                f"{len(self._theme_names)} themes \u00b7 changes apply instantly \u00b7 persist across restarts",
+                f"{len(self._theme_names)} themes \u00b7 Nova's own, then dark, then light \u00b7 "
+                "arrows preview \u00b7 Enter keeps it \u00b7 Esc puts yours back",
                 style="dim",
             )
         )
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        """Preview the highlighted theme, after a short pause so holding an arrow stays smooth."""
+        if event.option_list.id != "theme-list":
+            return
+        timer = getattr(self, "_preview_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._preview_timer = self.set_timer(0.12, self._preview)
+
+    def _preview(self) -> None:
+        idx = self.query_one("#theme-list", OptionList).highlighted
+        if idx is not None and 0 <= idx < len(self._theme_names):
+            name = self._theme_names[idx]
+            if self.app.theme != name:
+                self.app.theme = name
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_list.id == "theme-list":
@@ -2831,7 +2866,7 @@ class ThemeScreen(ModalScreen[None]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "close":
-            self.dismiss(None)
+            self.action_close()
         elif event.button.id == "apply":
             self._do_apply()
 
@@ -2843,6 +2878,7 @@ class ThemeScreen(ModalScreen[None]):
         name = self._theme_names[idx]
         # Apply instantly — setting App.theme re-renders all themed CSS.
         self.app.theme = name
+        self._original = name
         # Persist to the same config the app reads on startup (Nova.config.json).
         try:
             from novacode_cli.config.nova_config import NovaConfig
@@ -2853,6 +2889,13 @@ class ThemeScreen(ModalScreen[None]):
         self._reload()
 
     def action_close(self) -> None:
+        """Close, putting back the theme in use if a preview changed it."""
+        timer = getattr(self, "_preview_timer", None)
+        if timer is not None:
+            timer.stop()
+        original = getattr(self, "_original", None)
+        if original and self.app.theme != original:
+            self.app.theme = original
         self.dismiss(None)
 
 
@@ -3171,7 +3214,7 @@ class SettingsScreen(ModalScreen[None]):
         try:
             self._config.set(key, value)
         except Exception as exc:  # noqa: BLE001
-            self.app._log(Text(f"Could not save settings: {exc}", style="red"))
+            self.app._log(Text(f"Could not save settings: {exc}", style=themed("error")))
 
     def on_mount(self) -> None:
         animate_modal_screen(self)
@@ -3356,13 +3399,13 @@ class UpdateScreen(ModalScreen[None]):
             status = await asyncio.to_thread(release_details, status)
             self._update_status = status
             if status.error:
-                title, color = "Could not check for updates", "yellow"
+                title, color = "Could not check for updates", themed("warning")
                 detail = Text(status.error)
                 command = "Check your connection, then try again."
             elif status.available:
                 title, color = (
                     f"Update available · {status.release_title or status.latest[:12]}",
-                    "green",
+                    themed("success"),
                 )
                 detail = Text(
                     f"Installed  {status.current[:12] or 'Unknown'}\nLatest     {status.latest[:12]}"
@@ -3377,7 +3420,7 @@ class UpdateScreen(ModalScreen[None]):
                 self.query_one("#update-changelog", Button).disabled = False
                 self.query_one("#update-install", Button).disabled = False
             else:
-                title, color = "NovaCode is up to date.", "green"
+                title, color = "NovaCode is up to date.", themed("success")
                 detail = Text(f"Installed  {status.current[:12] or 'Current release'}")
                 command = "You are running the latest available version."
             self.query_one("#update-status", Static).update(Text(title, style=f"bold {color}"))
@@ -3385,7 +3428,7 @@ class UpdateScreen(ModalScreen[None]):
             self.query_one("#update-command", Static).update(Text(command))
         except Exception as exc:  # noqa: BLE001 — leave a retryable screen
             self.query_one("#update-status", Static).update(
-                Text("Could not check for updates", style="bold yellow")
+                Text("Could not check for updates", style=themed("bold warning"))
             )
             self.query_one("#update-detail", Static).update(Text(str(exc)))
         finally:
@@ -3472,7 +3515,7 @@ class UsageScreen(ModalScreen[None]):
             )
             body.update(Text("\n\n").join([quotas, Text(format_usage_report(trees))]))
         except Exception as exc:  # noqa: BLE001 - leave a retryable screen
-            body.update(Text(f"Could not read usage: {exc}", style="red"))
+            body.update(Text(f"Could not read usage: {exc}", style=themed("error")))
         finally:
             for button in buttons:
                 button.disabled = False
@@ -3527,7 +3570,7 @@ class ContextScreen(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="modal-box"):
-            yield Static(Text("Context Window", style="bold #7aa2f7"), id="modal-title")
+            yield Static(Text("Context Window", style=themed("bold primary")), id="modal-title")
             with VerticalScroll(id="context-content"):
                 yield Static("", id="context-hero")
                 yield Static("Where the context goes", classes="context-section-title")
@@ -3565,13 +3608,13 @@ class ContextScreen(ModalScreen[None]):
         pct = (used / window * 100) if window else 0.0
         remaining = max(0, window - used)
         filled = min(40, round(min(100.0, pct) / 100 * 40))
-        bar = Text("█" * filled, style="bold #7aa2f7")
-        bar.append("░" * (40 - filled), style="#3b4261")
+        bar = Text("█" * filled, style=themed("bold primary"))
+        bar.append("░" * (40 - filled), style=themed("faint"))
         hero = Text()
         model = getattr(tracker, "model_name", None) or self._model_name or "Model unknown"
         hero.append(f"{model}\n", style="bold")
         hero.append_text(bar)
-        hero.append(f"  {pct:.1f}%\n", style="bold #7aa2f7")
+        hero.append(f"  {pct:.1f}%\n", style=themed("bold primary"))
         hero.append(f"{used:,}", style="bold")
         hero.append(f" / {window:,} tokens  ·  {remaining:,} remaining\n", style="dim")
         exact = bool(getattr(tracker, "has_api_data", False))
@@ -3582,7 +3625,7 @@ class ContextScreen(ModalScreen[None]):
         )
         hero.append(
             usage_source,
-            style="dim green" if exact else "dim yellow",
+            style=themed("dim success") if exact else themed("dim warning"),
         )
         snapshot = getattr(tracker, "context_snapshot", None)
         if snapshot:
@@ -3609,11 +3652,11 @@ class ContextScreen(ModalScreen[None]):
         self.query_one("#context-hero", Static).update(hero)
 
         categories = (
-            ("System + memory", "system_prompt_tokens", "#7aa2f7"),
-            ("Tool definitions", "tool_definitions_tokens", "#2ac3de"),
-            ("User messages", "user_message_tokens", "#9ece6a"),
-            ("Assistant messages", "assistant_message_tokens", "#73daca"),
-            ("Tool results", "tool_result_tokens", "#f7768e"),
+            ("System + memory", "system_prompt_tokens", themed("primary")),
+            ("Tool definitions", "tool_definitions_tokens", themed("muted")),
+            ("User messages", "user_message_tokens", themed("success")),
+            ("Assistant messages", "assistant_message_tokens", themed("accent")),
+            ("Tool results", "tool_result_tokens", themed("warning")),
         )
         details = Text("Estimated category shares\n", style="dim")
         for label, attribute, color in categories:
@@ -3634,7 +3677,7 @@ class ContextScreen(ModalScreen[None]):
                 f"  of which MCP       {mcp_tools + mcp_prompt:>9,}  "
                 f"{count} tool schema{'s' if count != 1 else ''} ~{mcp_tools:,}"
                 f" · server list in the prompt ~{mcp_prompt:,}\n",
-                style="dim #2ac3de",
+                style=themed("dim primary"),
             )
         self.query_one("#context-breakdown", Static).update(details)
 
@@ -3664,7 +3707,7 @@ class ContextScreen(ModalScreen[None]):
             f"{getattr(breakdown, 'tool_call_count', 0)} tool calls\n",
             style="dim",
         )
-        metrics.append(status, style="yellow" if compact_pct and pct >= compact_pct else "dim")
+        metrics.append(status, style=themed("warning") if compact_pct and pct >= compact_pct else "dim")
         metrics.append_text(self._strategies_text(breakdown, window, compact_pct))
         cache_summary = tracker.cache_summary() if hasattr(tracker, "cache_summary") else None
         if cache_summary:
@@ -3789,7 +3832,7 @@ class ToolPickerModal(ModalScreen[dict | None]):
         n = len(self._selected)
         note = " (every tool)" if n == total else ""
         self.query_one("#tool-count", Static).update(
-            Text(f"{n} of {total} selected{note}", style="cyan")
+            Text(f"{n} of {total} selected{note}", style=themed("primary"))
         )
 
     def on_input_changed(self, event: Input.Changed) -> None:
@@ -3887,10 +3930,10 @@ class AgentCreateModal(ModalScreen[dict | None]):
                     [
                         ("Sky Blue", "#0ea5e9"),
                         ("Teal", "#14b8a6"),
-                        ("Green", "#22c55e"),
-                        ("Blue", "#3b82f6"),
+                        (themed("success"), "#22c55e"),
+                        (themed("primary"), "#3b82f6"),
                         ("Orange", "#f97316"),
-                        ("Red", "#ef4444"),
+                        (themed("error"), "#ef4444"),
                         ("Purple", "#a855f7"),
                         ("Pink", "#ec4899"),
                         ("Gray", "#6b7280"),
@@ -3977,14 +4020,14 @@ class AgentCreateModal(ModalScreen[dict | None]):
         except Exception:
             name = ""
         if not name:
-            hint.update(Text("Agent name is required", style="red"))
+            hint.update(Text("Agent name is required", style=themed("error")))
             return
 
         from novacode_cli.config.config import settings
 
         if not settings._is_valid_agent_name(name):
             hint.update(
-                Text("Invalid name (use letters, numbers, hyphens, underscores)", style="red")
+                Text("Invalid name (use letters, numbers, hyphens, underscores)", style=themed("error"))
             )
             return
 
@@ -3993,7 +4036,7 @@ class AgentCreateModal(ModalScreen[dict | None]):
         except Exception:
             desc = ""
         if not desc:
-            hint.update(Text("Description is required", style="red"))
+            hint.update(Text("Description is required", style=themed("error")))
             return
 
         try:
@@ -4065,9 +4108,9 @@ class AgentsScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="modal-box"):
             yield Static(Text("Subagents Manager", style="bold"), id="modal-title")
-            yield Static(Text("Configured Subagents:", style="bold cyan"), id="agents-section")
+            yield Static(Text("Configured Subagents:", style=themed("bold primary")), id="agents-section")
             yield OptionList(id="agents-list")
-            yield Static(Text("Subagent Details:", style="bold yellow"), id="agent-detail-header")
+            yield Static(Text("Subagent Details:", style=themed("bold warning")), id="agent-detail-header")
             with VerticalScroll(id="agent-detail-scroll"):
                 yield Static("", id="agent-detail-preview")
             yield Static("", id="agents-hint")
@@ -4118,8 +4161,8 @@ class AgentsScreen(ModalScreen[None]):
         for name, path, scope in self._agents:
             desc, is_async = agent_summary(_agent_md(path))
             label = Text.assemble(
-                (f"@{name} ", "bold #73daca"),
-                (" async ", "bold #f0b429") if is_async else (" sync ", "dim"),
+                (f"@{name} ", themed("bold success")),
+                (" async ", themed("bold warning")) if is_async else (" sync ", "dim"),
                 (f"· {scope} · ", "dim"),
                 (desc, "dim"),
             )
@@ -4189,10 +4232,10 @@ class AgentsScreen(ModalScreen[None]):
 
         preview_text = Text()
         preview_text.append("Name: ", style="bold")
-        preview_text.append(f"@{name}\n", style="bold #73daca")
+        preview_text.append(f"@{name}\n", style=themed("bold success"))
         preview_text.append("Scope: ", style="bold")
         preview_text.append(
-            f"{scope}\n", style="bold yellow" if scope == "project" else "bold blue"
+            f"{scope}\n", style=themed("bold warning") if scope == "project" else themed("bold primary")
         )
         if color:
             preview_text.append("Color: ", style="bold")
@@ -4202,13 +4245,13 @@ class AgentsScreen(ModalScreen[None]):
             "async - agent server, in the background\n"
             if runs_async
             else "in-process, same turn\n",
-            style="bold #f0b429" if runs_async else "dim",
+            style=themed("bold warning") if runs_async else "dim",
         )
         if desc:
             preview_text.append("Description: ", style="bold")
             preview_text.append(f"{desc}\n", style="dim")
         preview_text.append("Tools: ", style="bold")
-        preview_text.append(f"{_tools_summary(chosen)}\n\n", style="cyan")
+        preview_text.append(f"{_tools_summary(chosen)}\n\n", style=themed("primary"))
         preview_text.append("System Prompt:\n", style="bold")
         preview_text.append(system_prompt, style="italic dim")
 
@@ -4270,7 +4313,7 @@ class AgentsScreen(ModalScreen[None]):
                 set_agent_tools(agent_md, result["tools"])
             except Exception as e:  # noqa: BLE001
                 self.query_one("#agents-hint", Static).update(
-                    Text(f"Could not save tools: {e}", style="red")
+                    Text(f"Could not save tools: {e}", style=themed("error"))
                 )
                 return
             self.app._agent_names_cache = None
@@ -4279,7 +4322,7 @@ class AgentsScreen(ModalScreen[None]):
                 Text(
                     f"Tools for @{name}: {_tools_summary(result['tools'])} "
                     "(applies on the next turn)",
-                    style="green",
+                    style=themed("success"),
                 )
             )
 
@@ -4315,11 +4358,11 @@ class AgentsScreen(ModalScreen[None]):
                     try:
                         hint = self.query_one("#agents-hint", Static)
                         hint.update(
-                            Text(f"Agent '{name}' already exists in that scope.", style="yellow")
+                            Text(f"Agent '{name}' already exists in that scope.", style=themed("warning"))
                         )
                     except Exception:
                         pass
-                self.app._log(Text(f"Agent '{name}' already exists in that scope.", style="yellow"))
+                self.app._log(Text(f"Agent '{name}' already exists in that scope.", style=themed("warning")))
                 return
 
             # The user's own prompt, used as written; only an empty one is generated.
@@ -4340,14 +4383,14 @@ class AgentsScreen(ModalScreen[None]):
                         hint.update(
                             Text(
                                 f"Generating system prompt for @{name} using AI... Please wait.",
-                                style="bold cyan",
+                                style=themed("bold primary"),
                             )
                         )
                     except Exception:
                         pass
             if generate:
                 self.app._log(
-                    Text(f"Generating system prompt for @{name} using AI...", style="cyan")
+                    Text(f"Generating system prompt for @{name} using AI...", style=themed("primary"))
                 )
 
             try:
@@ -4388,23 +4431,23 @@ class AgentsScreen(ModalScreen[None]):
                         hint.update(
                             Text(
                                 f"● Custom subagent '@{name}' created successfully!{extra}",
-                                style="green",
+                                style=themed("success"),
                             )
                         )
                     except Exception:
                         pass
                 self.app._log(
-                    Text(f"● Custom subagent '@{name}' created successfully!{extra}", style="green")
+                    Text(f"● Custom subagent '@{name}' created successfully!{extra}", style=themed("success"))
                 )
                 self.app._agent_names_cache = None
             except Exception as e:
                 if self.is_mounted:
                     try:
                         hint = self.query_one("#agents-hint", Static)
-                        hint.update(Text(f"Failed to create agent: {e}", style="red"))
+                        hint.update(Text(f"Failed to create agent: {e}", style=themed("error")))
                     except Exception:
                         pass
-                self.app._log(Text(f"Failed to create agent: {e}", style="red"))
+                self.app._log(Text(f"Failed to create agent: {e}", style=themed("error")))
 
             self._generating = False
             if self.is_mounted:
@@ -4469,10 +4512,10 @@ class AgentsScreen(ModalScreen[None]):
                 await asyncio.to_thread(_remove)
                 if was_async:
                     self._notify_async_agents_changed()
-                self.app._log(Text(f"● Deleted subagent '@{name}'!", style="green"))
+                self.app._log(Text(f"● Deleted subagent '@{name}'!", style=themed("success")))
                 self.app._agent_names_cache = None
             except Exception as e:
-                self.app._log(Text(f"Failed to delete subagent: {e}", style="red"))
+                self.app._log(Text(f"Failed to delete subagent: {e}", style=themed("error")))
             self._reload()
 
     def action_close(self) -> None:
@@ -4536,14 +4579,14 @@ class SkillCreateModal(ModalScreen[dict | None]):
         except Exception:
             name = ""
         if not name:
-            hint.update(Text("Skill name is required", style="red"))
+            hint.update(Text("Skill name is required", style=themed("error")))
             return
 
         from novacode_cli.skills.skill_creation import _validate_name
 
         is_valid, err = _validate_name(name)
         if not is_valid:
-            hint.update(Text(f"Invalid name: {err}", style="red"))
+            hint.update(Text(f"Invalid name: {err}", style=themed("error")))
             return
 
         try:
@@ -4691,7 +4734,7 @@ class LearningScreen(ModalScreen[None]):
             )
         except (OSError, ValueError) as error:
             self._records = []
-            self.query_one("#learning-message", Static).update(Text(str(error), style="red"))
+            self.query_one("#learning-message", Static).update(Text(str(error), style=themed("error")))
         options = self.query_one("#learning-list", OptionList)
         options.clear_options()
         selected = 0
@@ -4725,7 +4768,7 @@ class LearningScreen(ModalScreen[None]):
             )
         else:
             body = Text()
-            body.append(f"{record.reference}  ·  {record.status}\n", style="bold cyan")
+            body.append(f"{record.reference}  ·  {record.status}\n", style=themed("bold primary"))
             body.append(f"{record.kind}  ·  {record.scope}  ·  {record.origin}\n")
             body.append(f"Target: {record.target or record.applicability or 'general'}\n")
             if record.source_hash:
@@ -4739,7 +4782,7 @@ class LearningScreen(ModalScreen[None]):
             body.append("\n\nEvaluation\n", style="bold")
             body.append(
                 evaluation_line(result),
-                style={"pass": "green", "fail": "yellow"}.get(verdict, "dim"),
+                style={"pass": themed("success"), "fail": themed("warning")}.get(verdict, "dim"),
             )
             body.append("\n\nProposed change\n", style="bold")
             body.append(record.content)
@@ -4784,9 +4827,9 @@ class LearningScreen(ModalScreen[None]):
             result = await evaluate_now(
                 record.reference, agent_dir=self._agent_dir, project=self._project
             )
-            message.update(Text(result, style="green"))
+            message.update(Text(result, style=themed("success")))
         except (OSError, ValueError) as error:
-            message.update(Text(str(error), style="red"))
+            message.update(Text(str(error), style=themed("error")))
         finally:
             self._busy = False
             await self._reload(keep_reference=record.reference)
@@ -4810,9 +4853,9 @@ class LearningScreen(ModalScreen[None]):
                 agent_dir=self._agent_dir,
                 project=self._project,
             )
-            self.query_one("#learning-message", Static).update(Text(message, style="green"))
+            self.query_one("#learning-message", Static).update(Text(message, style=themed("success")))
         except (OSError, ValueError) as error:
-            self.query_one("#learning-message", Static).update(Text(str(error), style="red"))
+            self.query_one("#learning-message", Static).update(Text(str(error), style=themed("error")))
         finally:
             self._busy = False
             await self._reload()
@@ -4879,7 +4922,7 @@ class SkillsScreen(ModalScreen[None]):
         with Vertical(id="modal-box"):
             yield Static(Text("Skills Manager", style="bold"), id="modal-title")
             with VerticalScroll(id="skills-content"):
-                yield Static(Text("Installed Skills:", style="bold cyan"), id="skills-section")
+                yield Static(Text("Installed Skills:", style=themed("bold primary")), id="skills-section")
                 if in_project:
                     yield Select(
                         [("Global (all projects)", "global"), ("Project (this repo)", "project")],
@@ -4888,7 +4931,7 @@ class SkillsScreen(ModalScreen[None]):
                         allow_blank=False,
                     )
                 yield OptionList(id="skills-list")
-                yield Static(Text("Skill Details:", style="bold yellow"), id="skill-detail-header")
+                yield Static(Text("Skill Details:", style=themed("bold warning")), id="skill-detail-header")
                 yield Static("", id="skill-detail-preview", classes="preview-box")
                 yield Static("", id="skills-hint")
             with Horizontal(id="modal-buttons"):
@@ -4936,8 +4979,8 @@ class SkillsScreen(ModalScreen[None]):
         for name in names:
             on = name not in disabled
             row = Text()
-            row.append("[x] " if on else "[ ] ", style="bold green" if on else "bold red")
-            row.append(name, style="bold #e0af68" if on else "dim")
+            row.append("[x] " if on else "[ ] ", style=themed("bold success") if on else themed("bold error"))
+            row.append(name, style=themed("bold warning") if on else "dim")
             if name in manual:
                 row.append("  manual", style="dim italic")
             ol.add_option(Option(row))
@@ -4975,8 +5018,8 @@ class SkillsScreen(ModalScreen[None]):
                 row.append("  (bundled — protected)", style="dim italic")
             else:
                 marked = name in self._marked
-                row.append("[x] " if marked else "[ ] ", style="bold red" if marked else "dim")
-                row.append(name, style="bold red" if marked else "bold")
+                row.append("[x] " if marked else "[ ] ", style=themed("bold error") if marked else "dim")
+                row.append(name, style=themed("bold error") if marked else "bold")
             ol.add_option(Option(row))
 
         if keep is not None and 0 <= keep < len(names):
@@ -4989,7 +5032,7 @@ class SkillsScreen(ModalScreen[None]):
             Text(
                 f"PRUNE MODE · {len(self._marked)} marked · "
                 "Space marks · Delete archives marked · Esc cancels",
-                style="bold red",
+                style=themed("bold error"),
             )
         )
 
@@ -5009,7 +5052,7 @@ class SkillsScreen(ModalScreen[None]):
         """Archive every marked skill (soft delete), then refresh the screen."""
         if not self._marked:
             self.query_one("#skills-hint", Static).update(
-                Text("Nothing marked — Space marks a skill first.", style="yellow")
+                Text("Nothing marked — Space marks a skill first.", style=themed("warning"))
             )
             return
         from novacode_cli.skills import prune as prune_mod
@@ -5017,7 +5060,7 @@ class SkillsScreen(ModalScreen[None]):
         marked = sorted(self._marked)
         results = prune_mod.archive_many(marked)
         for _name, ok, msg in results:
-            self.app._log(Text(("● " if ok else "✖ ") + msg, style="green" if ok else "red"))
+            self.app._log(Text(("● " if ok else "✖ ") + msg, style=themed("success") if ok else themed("error")))
 
         done = sum(1 for _, ok, _ in results if ok)
         self._marked.clear()
@@ -5061,7 +5104,7 @@ class SkillsScreen(ModalScreen[None]):
             return
 
         ok, msg = prune_mod.restore_skill(chosen)
-        self.app._log(Text(("● " if ok else "✖ ") + msg, style="green" if ok else "red"))
+        self.app._log(Text(("● " if ok else "✖ ") + msg, style=themed("success") if ok else themed("error")))
         if ok:
             self.app._skill_names_cache = None
             self.app._skill_count_cache = None
@@ -5099,7 +5142,7 @@ class SkillsScreen(ModalScreen[None]):
         try:
             skills_prefs.set_skill_enabled(name, enabled=not currently_on, scope=self._scope)
         except ValueError as e:  # no project for project scope — shouldn't happen via UI
-            self.query_one("#skills-hint", Static).update(Text(str(e), style="red"))
+            self.query_one("#skills-hint", Static).update(Text(str(e), style=themed("error")))
             return
         self._reload()
         # Reflect the new enabled count in the main status bar at once — the tick
@@ -5123,7 +5166,7 @@ class SkillsScreen(ModalScreen[None]):
         try:
             skills_prefs.set_skill_manual(name, manual=not manual, scope=self._scope)
         except ValueError as e:
-            self.query_one("#skills-hint", Static).update(Text(str(e), style="red"))
+            self.query_one("#skills-hint", Static).update(Text(str(e), style=themed("error")))
             return
         self._reload(refresh_names=False)
 
@@ -5143,7 +5186,7 @@ class SkillsScreen(ModalScreen[None]):
         prunable = {c["name"] for c in prune_mod.candidates() if c["prunable"]}
         if name not in prunable:
             self.query_one("#skills-hint", Static).update(
-                Text(f"'{name}' is bundled and read-only.", style="yellow")
+                Text(f"'{name}' is bundled and read-only.", style=themed("warning"))
             )
             return
 
@@ -5159,7 +5202,7 @@ class SkillsScreen(ModalScreen[None]):
             return
         if not self._marked:
             self.query_one("#skills-hint", Static).update(
-                Text("Nothing marked — Space marks a skill first.", style="yellow")
+                Text("Nothing marked — Space marks a skill first.", style=themed("warning"))
             )
             return
         marked = sorted(self._marked)
@@ -5285,10 +5328,10 @@ class SkillsScreen(ModalScreen[None]):
 
         preview_text = Text()
         preview_text.append("Name: ", style="bold")
-        preview_text.append(f"{skill_name}\n", style="bold #e0af68")
+        preview_text.append(f"{skill_name}\n", style=themed("bold warning"))
         preview_text.append("Scope: ", style="bold")
         preview_text.append(
-            f"{scope}\n", style="bold yellow" if scope == "project" else "bold blue"
+            f"{scope}\n", style=themed("bold warning") if scope == "project" else themed("bold primary")
         )
         if desc:
             preview_text.append("Description: ", style="bold")
@@ -5366,10 +5409,10 @@ class SkillsScreen(ModalScreen[None]):
                 if self.is_mounted:
                     try:
                         hint = self.query_one("#skills-hint", Static)
-                        hint.update(Text(f"Skill '{name}' already exists.", style="yellow"))
+                        hint.update(Text(f"Skill '{name}' already exists.", style=themed("warning")))
                     except Exception:
                         pass
-                self.app._log(Text(f"Skill '{name}' already exists.", style="yellow"))
+                self.app._log(Text(f"Skill '{name}' already exists.", style=themed("warning")))
                 return
 
             self._generating = True
@@ -5383,12 +5426,12 @@ class SkillsScreen(ModalScreen[None]):
                     hint = self.query_one("#skills-hint", Static)
                     hint.update(
                         Text(
-                            f"Generating skill '{name}' using AI... Please wait.", style="bold cyan"
+                            f"Generating skill '{name}' using AI... Please wait.", style=themed("bold primary")
                         )
                     )
                 except Exception:
                     pass
-            self.app._log(Text(f"Generating skill '{name}' using AI...", style="cyan"))
+            self.app._log(Text(f"Generating skill '{name}' using AI...", style=themed("primary")))
 
             try:
                 await asyncio.to_thread(skill_dir.mkdir, parents=True, exist_ok=True)
@@ -5407,18 +5450,18 @@ class SkillsScreen(ModalScreen[None]):
                 if self.is_mounted:
                     try:
                         hint = self.query_one("#skills-hint", Static)
-                        hint.update(Text(f"● Skill '{name}' created successfully!", style="green"))
+                        hint.update(Text(f"● Skill '{name}' created successfully!", style=themed("success")))
                     except Exception:
                         pass
-                self.app._log(Text(f"● Skill '{name}' created successfully!", style="green"))
+                self.app._log(Text(f"● Skill '{name}' created successfully!", style=themed("success")))
             except Exception as e:
                 if self.is_mounted:
                     try:
                         hint = self.query_one("#skills-hint", Static)
-                        hint.update(Text(f"Failed to create skill: {e}", style="red"))
+                        hint.update(Text(f"Failed to create skill: {e}", style=themed("error")))
                     except Exception:
                         pass
-                self.app._log(Text(f"Failed to create skill: {e}", style="red"))
+                self.app._log(Text(f"Failed to create skill: {e}", style=themed("error")))
 
             self._generating = False
             if self.is_mounted:
@@ -5464,14 +5507,14 @@ class WikiScreen(ModalScreen[None]):
                     yield Button("Web Clipper Inbox", id="tab-inbox")
 
                 with Vertical(id="pages-container"):
-                    yield Static(Text("Synthesized Pages:", style="bold cyan"), id="pages-header")
+                    yield Static(Text("Synthesized Pages:", style=themed("bold primary")), id="pages-header")
                     yield OptionList(id="wiki-pages-list")
 
                 with Vertical(id="inbox-container"):
-                    yield Static(Text("Clipper Inbox / raw:", style="bold cyan"), id="inbox-header")
+                    yield Static(Text("Clipper Inbox / raw:", style=themed("bold primary")), id="inbox-header")
                     yield OptionList(id="wiki-inbox-list")
 
-                yield Static(Text("Preview:", style="bold yellow"), id="wiki-detail-header")
+                yield Static(Text("Preview:", style=themed("bold warning")), id="wiki-detail-header")
                 yield Static("", id="wiki-detail-preview", classes="preview-box")
                 yield Static("", id="wiki-hint")
 
@@ -5525,7 +5568,7 @@ class WikiScreen(ModalScreen[None]):
         ol_inbox = self.query_one("#wiki-inbox-list", OptionList)
         ol_inbox.clear_options()
         for s in self._sources:
-            label = Text(s, style="bold #a6e3a1")
+            label = Text(s, style=themed("bold success"))
             ol_inbox.add_option(Option(label))
         if self._sources:
             ol_inbox.highlighted = 0
@@ -5596,11 +5639,11 @@ class WikiScreen(ModalScreen[None]):
 
                 content, err = await asyncio.to_thread(_read_page)
                 if err:
-                    preview.update(Text(f"Error loading page: {err}", style="red"))
+                    preview.update(Text(f"Error loading page: {err}", style=themed("error")))
                 elif content:
                     preview.update(Text(content))
                 else:
-                    preview.update(Text("Could not load page content.", style="red"))
+                    preview.update(Text("Could not load page content.", style=themed("error")))
                 hint.update(Text("Press Ask About Page to query this page.", style="dim"))
             else:
                 preview.update(Text("Select a page from the list to preview.", style="dim"))
@@ -5626,7 +5669,7 @@ class WikiScreen(ModalScreen[None]):
 
                 content, err = await asyncio.to_thread(_read_source)
                 if err:
-                    preview.update(Text(f"Error loading source: {err}", style="red"))
+                    preview.update(Text(f"Error loading source: {err}", style=themed("error")))
                 else:
                     preview.update(Text(content))
                 hint.update(Text("Press Ingest Selected to parse this source.", style="dim"))
@@ -5732,14 +5775,14 @@ class HookCreateModal(ModalScreen[dict | None]):
         except Exception:
             cmd_str = ""
         if not cmd_str:
-            hint.update(Text("Command is required", style="red"))
+            hint.update(Text("Command is required", style=themed("error")))
             return
 
         # Check shell metacharacters
         _SHELL_METACHARACTERS = set("`$|;&")
         for c in _SHELL_METACHARACTERS:
             if c in cmd_str:
-                hint.update(Text(f"Shell metacharacter '{c}' not allowed in command", style="red"))
+                hint.update(Text(f"Shell metacharacter '{c}' not allowed in command", style=themed("error")))
                 return
 
         try:
@@ -5760,7 +5803,7 @@ class HookCreateModal(ModalScreen[dict | None]):
             valid_events.add("notification")
             invalid_events = [e for e in events if e not in valid_events]
             if invalid_events:
-                hint.update(Text(f"Invalid events: {', '.join(invalid_events)}", style="red"))
+                hint.update(Text(f"Invalid events: {', '.join(invalid_events)}", style=themed("error")))
                 return
 
         self.dismiss({"command": cmd_str.split(), "events": events, "enabled": True})
@@ -5788,9 +5831,9 @@ class HooksScreen(ModalScreen[None]):
         with Vertical(id="modal-box"):
             yield Static(Text("Hook Management", style="bold"), id="modal-title")
             with VerticalScroll(id="hooks-content"):
-                yield Static(Text("Configured Hooks:", style="bold cyan"), id="hooks-section")
+                yield Static(Text("Configured Hooks:", style=themed("bold primary")), id="hooks-section")
                 yield OptionList(id="hooks-list")
-                yield Static(Text("Hook Details:", style="bold yellow"), id="hook-detail-header")
+                yield Static(Text("Hook Details:", style=themed("bold warning")), id="hook-detail-header")
                 yield Static("", id="hook-detail-preview", classes="preview-box")
                 yield Static("", id="hooks-hint")
             with Horizontal(id="modal-buttons"):
@@ -5838,10 +5881,10 @@ class HooksScreen(ModalScreen[None]):
             events = ", ".join(h.get("events", ["<all>"]))
             enabled = h.get("enabled", True)
             status = "●" if enabled else "✖"
-            status_style = "bold green" if enabled else "bold red"
+            status_style = themed("bold success") if enabled else themed("bold error")
             label = Text.assemble(
                 (f"{status} ", status_style),
-                (f"{command} ", "bold #73daca"),
+                (f"{command} ", themed("bold success")),
                 (f"· {events}", "dim"),
             )
             ol.add_option(Option(label))
@@ -5874,12 +5917,12 @@ class HooksScreen(ModalScreen[None]):
 
         preview_text = Text()
         preview_text.append("Command: ", style="bold")
-        preview_text.append(f"{command}\n", style="bold #73daca")
+        preview_text.append(f"{command}\n", style=themed("bold success"))
         preview_text.append("Events: ", style="bold")
-        preview_text.append(f"{events}\n", style="cyan")
+        preview_text.append(f"{events}\n", style=themed("primary"))
         preview_text.append("Status: ", style="bold")
         preview_text.append(
-            "Enabled\n" if enabled else "Disabled\n", style="bold green" if enabled else "bold red"
+            "Enabled\n" if enabled else "Disabled\n", style=themed("bold success") if enabled else themed("bold error")
         )
 
         preview.update(preview_text)
@@ -5911,7 +5954,7 @@ class HooksScreen(ModalScreen[None]):
                     f"● Hook added: {' '.join(result['command'])}"
                     if ok
                     else "Failed to save hook configuration",
-                    style="green" if ok else "red",
+                    style=themed("success") if ok else themed("error"),
                 )
             )
             self._reload()
@@ -5932,7 +5975,7 @@ class HooksScreen(ModalScreen[None]):
                     f"● Hook {action}: {' '.join(h['command'])}"
                     if ok
                     else "Failed to save hook configuration",
-                    style="green" if ok else "red",
+                    style=themed("success") if ok else themed("error"),
                 )
             )
             self._reload()
@@ -5944,7 +5987,7 @@ class HooksScreen(ModalScreen[None]):
         if idx is not None and 0 <= idx < len(self._hooks):
             h = self._hooks[idx]
             command = h.get("command", [])
-            self.app._log(Text(f"Testing hook: {' '.join(command)}...", style="cyan"))
+            self.app._log(Text(f"Testing hook: {' '.join(command)}...", style=themed("primary")))
             import time
 
             from novacode_cli.hooks import dispatch_hook
@@ -5957,10 +6000,10 @@ class HooksScreen(ModalScreen[None]):
             try:
                 await dispatch_hook("test", test_payload)
                 self.app._log(
-                    Text("● Test event fired successfully! Check hook logs.", style="green")
+                    Text("● Test event fired successfully! Check hook logs.", style=themed("success"))
                 )
             except Exception as e:
-                self.app._log(Text(f"✖ Test failed: {e}", style="red"))
+                self.app._log(Text(f"✖ Test failed: {e}", style=themed("error")))
 
     @work
     async def _remove_hook(self) -> None:
@@ -5984,7 +6027,7 @@ class HooksScreen(ModalScreen[None]):
                         f"● Removed hook: {' '.join(removed.get('command', []))}"
                         if saved
                         else "Failed to save hook configuration",
-                        style="green" if saved else "red",
+                        style=themed("success") if saved else themed("error"),
                     )
                 )
                 self._reload()
@@ -5993,7 +6036,7 @@ class HooksScreen(ModalScreen[None]):
         from novacode_cli.hooks import reload_hooks
 
         reload_hooks()
-        self.app._log(Text("● Hooks configuration reloaded from disk", style="green"))
+        self.app._log(Text("● Hooks configuration reloaded from disk", style=themed("success")))
         self._reload()
 
     def action_close(self) -> None:
@@ -6012,9 +6055,9 @@ class ServersScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="modal-box"):
             yield Static(Text("Dev Server Management", style="bold"), id="modal-title")
-            yield Static(Text("Running Dev Servers:", style="bold cyan"), id="servers-section")
+            yield Static(Text("Running Dev Servers:", style=themed("bold primary")), id="servers-section")
             yield OptionList(id="servers-list")
-            yield Static(Text("Server Details:", style="bold yellow"), id="server-detail-header")
+            yield Static(Text("Server Details:", style=themed("bold warning")), id="server-detail-header")
             yield Static("", id="server-detail-preview", classes="preview-box")
             yield Static("", id="servers-hint")
             with Horizontal(id="modal-buttons"):
@@ -6057,12 +6100,12 @@ class ServersScreen(ModalScreen[None]):
 
         for s in self._servers:
             ext = s.pid == 0 and "external" in s.name
-            status_style = "bold green" if s.status.value == "healthy" else "bold yellow"
+            status_style = themed("bold success") if s.status.value == "healthy" else themed("bold warning")
             pid_label = "external" if ext else f"PID {s.pid}"
             label = Text.assemble(
-                (f"{s.name} ", "bold #73daca"),
+                (f"{s.name} ", themed("bold success")),
                 (f" · {pid_label} · ", "dim"),
-                (s.url, "cyan"),
+                (s.url, themed("primary")),
                 (f" · {s.status.value}", status_style),
             )
             ol.add_option(Option(label))
@@ -6091,11 +6134,11 @@ class ServersScreen(ModalScreen[None]):
 
         preview_text = Text()
         preview_text.append("Name: ", style="bold")
-        preview_text.append(f"{s.name}\n", style="bold #73daca")
+        preview_text.append(f"{s.name}\n", style=themed("bold success"))
         preview_text.append("URL: ", style="bold")
-        preview_text.append(f"{s.url}\n", style="cyan")
+        preview_text.append(f"{s.url}\n", style=themed("primary"))
         preview_text.append("Status: ", style="bold")
-        status_style = "bold green" if s.status.value == "healthy" else "bold yellow"
+        status_style = themed("bold success") if s.status.value == "healthy" else themed("bold warning")
         preview_text.append(f"{s.status.value}\n", style=status_style)
         preview_text.append("PID: ", style="bold")
         preview_text.append(f"{'external' if ext else s.pid}\n", style="dim")
@@ -6125,7 +6168,7 @@ class ServersScreen(ModalScreen[None]):
             import webbrowser
 
             webbrowser.open(self._servers[idx].url)
-            self.app._log(Text(f"● Opened {self._servers[idx].url}", style="green"))
+            self.app._log(Text(f"● Opened {self._servers[idx].url}", style=themed("success")))
 
     @work
     async def _stop_server(self) -> None:
@@ -6143,7 +6186,7 @@ class ServersScreen(ModalScreen[None]):
                     f"● Stopped '{s.name}' (PID {s.pid})"
                     if ok
                     else f"Failed to stop server '{s.name}'",
-                    style="green" if ok else "red",
+                    style=themed("success") if ok else themed("error"),
                 )
             )
             self._reload()
@@ -6156,7 +6199,7 @@ class ServersScreen(ModalScreen[None]):
         self.app._log(
             Text(
                 f"● Stopped {count} managed server(s)" if count else "No managed servers to stop",
-                style="green" if count else "yellow",
+                style=themed("success") if count else themed("warning"),
             )
         )
         self._reload()
@@ -6319,29 +6362,29 @@ class RemoteScreen(ModalScreen[None]):
             t.append("\n▣ Saved Configurations:\n", style=f"bold {palette.accent}")
             if "rootapp" in saved:
                 root = saved["rootapp"]
-                t.append("  Rootapp", style="bold green")
+                t.append("  Rootapp", style=themed("bold success"))
                 t.append(
                     f" · Token: {'configured' if root.get('token') else 'missing'} · Channel: {root.get('channel_id', '—')} · Bot: {root.get('bot_id', '—')}\n"
                 )
             if "discord" in saved:
                 d = saved["discord"]
                 tok = "● Configured" if d.get("token") else "✖ Missing Token"
-                tok_style = "green" if d.get("token") else "red"
+                tok_style = themed("success") if d.get("token") else themed("error")
                 t.append("  Discord", style="bold #5865F2")  # Discord brand color
                 t.append(" · Token: ")
                 t.append(tok, style=tok_style)
                 t.append(" · Channel: ")
-                t.append(str(d.get("channel_id", "—")), style="yellow")
+                t.append(str(d.get("channel_id", "—")), style=themed("warning"))
                 t.append("\n")
             if "telegram" in saved:
                 tg = saved["telegram"]
                 tok = "● Configured" if tg.get("token") else "✖ Missing Token"
-                tok_style = "green" if tg.get("token") else "red"
+                tok_style = themed("success") if tg.get("token") else themed("error")
                 t.append("  Telegram", style="bold #24A1DE")  # Telegram brand color
                 t.append(" · Token: ")
                 t.append(tok, style=tok_style)
                 t.append(" · Chat: ")
-                t.append(str(tg.get("chat_id", "—")), style="yellow")
+                t.append(str(tg.get("chat_id", "—")), style=themed("warning"))
                 t.append("\n")
         t.append(
             "\nLive streaming: local TUI tasks and remote replies.\nAnswers and tool activity appear separately.",
@@ -6404,7 +6447,7 @@ class RemoteScreen(ModalScreen[None]):
         )
         errored = any(x in plain for x in ("❌", "✗", "Error", "error", "No "))
         self.query_one("#remote-result", Static).update(
-            Text(last, style="red" if errored else "green")
+            Text(last, style=themed("error") if errored else themed("success"))
         )
         if args.startswith("start mobile"):
             self._show_pairing(plain)
@@ -6479,7 +6522,7 @@ class RemoteScreen(ModalScreen[None]):
             )
             if not valid:
                 self.query_one("#remote-result", Static).update(
-                    Text(f"Enter a valid {platform.title()} user ID.", style="red")
+                    Text(f"Enter a valid {platform.title()} user ID.", style=themed("error"))
                 )
                 return
             action = "allow-user" if bid == "remote-authorize" else "deny-user"
@@ -6658,7 +6701,7 @@ class BackgroundTasksScreen(ModalScreen[dict | None]):
             ol.add_option(Option("No background tasks."))
             self._row_option_ids = ["_"]
         else:
-            style = {"running": "cyan", "done": "green", "failed": "red", "terminated": "yellow"}
+            style = {"running": themed("primary"), "done": themed("success"), "failed": themed("error"), "terminated": themed("warning")}
             # A rebuild adds every row in one call: per-row add_option re-ran
             # the list's line cache and scroll-size update once per row.
             rebuilt: list[Option] = []
@@ -7007,7 +7050,7 @@ class ImagePreviewScreen(Screen[None]):
         except Exception as exc:  # noqa: BLE001 — a broken image is a message, not a crash
             with contextlib.suppress(Exception):
                 self.query_one("#image-body", Static).update(
-                    Text(f"  Could not load image: {exc}", style="red")
+                    Text(f"  Could not load image: {exc}", style=themed("error"))
                 )
             return
         if self._closing or not self.is_running:
@@ -7267,7 +7310,7 @@ class RouterScreen(ModalScreen[dict | None]):
         self.query_one("#router-status", Static).update(
             Text(
                 f"Routing {state} · {len(self._routes)} route(s) · fallback: {default}",
-                style="green" if self._enabled else "dim",
+                style=themed("success") if self._enabled else "dim",
             )
         )
 
@@ -7512,7 +7555,7 @@ class RouterScreen(ModalScreen[dict | None]):
     def _hint(self, message: str, *, error: bool = False) -> None:
         """Show a one-line message under the list."""
         self.query_one("#router-status", Static).update(
-            Text(message, style="red" if error else "dim")
+            Text(message, style=themed("error") if error else "dim")
         )
 
     def _save(self) -> None:

@@ -11,6 +11,7 @@ from rich.text import Text
 from novacode_cli.loops import LoopJob, current_loop, loop_command
 from novacode_cli.ui.loops import instruction as loop_instruction
 from novacode_cli.ui.loops import iteration_prompt as loop_iteration_prompt
+from novacode_cli.tui.palette import themed
 
 # TUI and focused test hosts expose the same runtime attributes.
 # ruff: noqa: ANN401
@@ -40,7 +41,7 @@ async def run_loop_command(app: Any, text: str) -> None:
     """Register the host lazily; status reports are explicit transcript output."""
     state = app.session_state
     if getattr(getattr(app, "_active_pane", None), "kind", "root") != "root":
-        app._log(Text("Session loops currently require a local Nova tab.", style="yellow"))
+        app._log(Text("Session loops currently require a local Nova tab.", style=themed("warning")))
         return
     args = text.partition(" ")[2].strip()
     state._loop_host = True
@@ -53,7 +54,7 @@ async def run_loop_command(app: Any, text: str) -> None:
     try:
         message = loop_command(state, args)
     except (ValueError, OSError) as exc:
-        app._log(Text(f"/loop: {exc}", style="yellow"))
+        app._log(Text(f"/loop: {exc}", style=themed("warning")))
         return
     app._log(Text(message), transcript=args in {"list", "status"})
     active = getattr(app, "_active_loop_job", None)
@@ -122,7 +123,7 @@ async def run_loop_iteration(app: Any, state: Any, job: LoopJob) -> None:
         raise
     except Exception as exc:  # noqa: BLE001 - an invalid loop must not kill the host timer
         scheduler.stop(job.id)
-        app._log(Text(f"Loop {job.id} stopped: {exc}", style="yellow"))
+        app._log(Text(f"Loop {job.id} stopped: {exc}", style=themed("warning")))
     finally:
         current_loop.reset(token)
         scheduler.finish(job, retry=retry)

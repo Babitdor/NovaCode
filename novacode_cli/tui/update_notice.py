@@ -9,6 +9,7 @@ from textual.widgets import Button, Link, ProgressBar, Static
 
 from novacode_cli.tui.voice_downloads import QuietProgressBar
 from novacode_cli.updates import UpdateStatus
+from novacode_cli.tui.palette import themed
 
 
 class ChangelogScreen(ModalScreen[None]):
@@ -70,7 +71,7 @@ class UpdateNotice(Vertical):
 
     def compose(self) -> ComposeResult:
         release = self._status.release_title or f"NovaCode update ({self._status.latest[:12]})"
-        yield Static(Text(f"Update available · {release}", style="bold yellow"))
+        yield Static(Text(f"Update available · {release}", style=themed("bold warning")))
         changes = [
             line[:160] for line in self._status.release_notes.splitlines() if line.startswith("- ")
         ][:4]
@@ -113,7 +114,7 @@ class UpdateDownload(Vertical):
     def downloading(self, version: str, fraction: float, label: str) -> None:
         """Show the bar at ``fraction`` (0..1) with uv's stage beside the version."""
         self.query_one("#update-download-label", Static).update(
-            Text(f"NovaCode {version} · {label}", style="cyan")
+            Text(f"NovaCode {version} · {label}", style=themed("primary"))
         )
         bar = self.query_one(ProgressBar)
         bar.display = True
@@ -125,7 +126,7 @@ class UpdateDownload(Vertical):
         """The download finished: offer the restart that installs it."""
         self._status = status
         self.query_one("#update-download-label", Static).update(
-            Text(f"NovaCode {version} is ready to install", style="bold green")
+            Text(f"NovaCode {version} is ready to install", style=themed("bold success"))
         )
         self.query_one(ProgressBar).display = False
         self.query_one("#update-download-buttons").display = True

@@ -52,6 +52,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
+from novacode_cli.tui.palette import _mix, themed
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Sequence
@@ -843,7 +844,7 @@ def _approval_details(action_requests: list[dict]) -> Text:
     from novacode_cli.ui.ui_elements import format_tool_display
 
     t = Text()
-    t.append("! The agent wants to run:\n\n", style="yellow")
+    t.append("! The agent wants to run:\n\n", style=themed("warning"))
     for ar in action_requests:
         name = ar.get("name", "?")
         args = ar.get("args", {}) or {}
@@ -913,8 +914,8 @@ def _pct_color(percent: float, base: str, pal: FooterPalette | None = None) -> s
     Returns:
         A hex color string.
     """
-    warn = pal.warning if pal is not None else "#e0af68"
-    crit = pal.error if pal is not None else "#f7768e"
+    warn = pal.warning if pal is not None else themed("warning")
+    crit = pal.error if pal is not None else themed("error")
     if percent >= _PCT_CRITICAL:
         return crit
     if percent >= _PCT_WARN:
@@ -1499,6 +1500,14 @@ class NovaApp(App):
     Screen.dashboard-ui #prompt-row.normal-mode {
         border: round $border 65%; padding: 1 0; background: $panel;
     }
+    Screen.dashboard-ui #prompt-row.normal-mode:focus-within { border: round $accent 60%; }
+    /* The focus glow must not mask a state's own border. */
+    Screen.dashboard-ui #prompt-row.auto-approve-mode.normal-mode:focus-within {
+        border: round $warning 85%;
+    }
+    Screen.prime-mode.dashboard-ui #prompt-row.prime-composer.normal-mode:focus-within {
+        border: round $accent;
+    }
     Screen.dashboard-ui #prompt.normal-mode,
     Screen.dashboard-ui #prompt:focus.normal-mode,
     Screen.dashboard-ui #prompt-prefix.normal-mode { background: $panel; }
@@ -1875,14 +1884,16 @@ class NovaApp(App):
         min-height: 1;
         padding: 0;
         border: none;
-        background: $surface-lighten-1;
+        /* Segmented control: off tabs sit almost flush with the dock, so the
+           one that is on (a tinted chip) is what the eye finds. */
+        background: $boost 55%;
         color: $text-muted;
     }
-    #composer-actions > #agent-toggle { background: $primary 18%; color: $text; text-style: bold; }
+    #composer-actions > #agent-toggle { background: $primary 22%; color: $primary; text-style: bold; }
     #composer-actions > #phone-badge { display: none; }
     #composer-actions > #phone-badge.shown { display: block; background: $success 18%; color: $success; text-style: bold; }
     #composer-actions > Button.enabled {
-        background: $accent 18%;
+        background: $accent 24%;
         color: $accent;
         text-style: bold;
     }
@@ -1896,8 +1907,12 @@ class NovaApp(App):
         text-style: none;
         opacity: 50%;
     }
-    #composer-actions > Button:focus, #composer-actions > Button:hover {
-        background: $accent 32%;
+    #composer-actions > Button:hover {
+        background: $boost;
+        color: $text;
+    }
+    #composer-actions > Button:focus, #composer-actions > Button.enabled:hover {
+        background: $accent 34%;
         color: $accent;
         text-style: bold;
     }
@@ -1918,7 +1933,10 @@ class NovaApp(App):
         padding: 0 0 0 1;
         background: $panel;
         color: $accent;
+        text-style: bold;
     }
+    /* The empty composer's hint: present, never louder than what you type. */
+    #prompt .text-area--placeholder { color: $text-muted 75%; text-style: italic; }
     #prompt-row {
         height: auto;
         background: $panel;
@@ -1927,6 +1945,12 @@ class NovaApp(App):
            which render as a noisy dotted line rather than a hairline. */
         border-top: solid $border 35%;
         border-bottom: solid $border 35%;
+    }
+    /* Lit while you are typing; styles that draw their own composer border
+       override this with a more specific rule of their own. */
+    #prompt-row.normal-mode:focus-within {
+        border-top: solid $accent 50%;
+        border-bottom: solid $accent 50%;
     }
     /* BASH mode — magenta, urgent. Theme tokens, so the mode colours follow
        /theme like everything else (they were hardcoded tokyo-night hexes). */
@@ -2117,8 +2141,8 @@ class NovaApp(App):
        rather than as content, so the bold value row below carries the eye. */
     .info-label {
         height: 1;
-        color: $text-muted;
-        text-style: bold;
+        color: $text-muted 80%;
+        text-style: none;
     }
     /* The accent tick on the first field only: it anchors the start of the
        footer row without turning every label into a competing accent. */
@@ -2856,10 +2880,11 @@ class NovaApp(App):
             yield PrimePanel(id="prime-panel")
             yield OraclePanel(id="oracle-panel")
             with Horizontal(id="prompt-row", classes="normal-mode"):
-                yield Static("> ", id="prompt-prefix", classes="normal-mode")
+                yield Static("❯ ", id="prompt-prefix", classes="normal-mode")
                 yield PromptInput(
                     id="prompt",
                     classes="normal-mode",
+                    placeholder="Ask Nova anything  ·  / commands  ·  @ files  ·  ! shell",
                     soft_wrap=True,
                     highlight_cursor_line=False,
                     paste_tracker=self.paste_tracker,
@@ -2983,9 +3008,11 @@ class NovaApp(App):
 
     def _apply_saved_theme(self) -> None:
         """Register Nova's palettes and apply the persisted theme (or default)."""
-        from novacode_cli.tui.themes import NOVA_EXTRA_THEMES, NOVA_LIGHT_THEMES
+        from novacode_cli.tui.themes import NOVA_EXTRA_THEMES, NOVA_LIGHT_THEMES, user_themes
 
-        for theme in (NOVA_TOKYO_NIGHT, NOVA_MATRIX, *NOVA_LIGHT_THEMES, *NOVA_EXTRA_THEMES):
+        for theme in (
+            NOVA_TOKYO_NIGHT, NOVA_MATRIX, *NOVA_LIGHT_THEMES, *NOVA_EXTRA_THEMES, *user_themes()
+        ):
             try:
                 self.register_theme(theme)
             except Exception:  # noqa: BLE001
@@ -3179,7 +3206,7 @@ class NovaApp(App):
         )
         harness_notice = await self._ui_harness.initialize()
         if harness_notice:
-            self._log(Text(harness_notice, style="yellow"))
+            self._log(Text(harness_notice, style=themed("warning")))
         # Warm the singleton-widget cache so hot paths (streaming, status ticks,
         # keystrokes) skip the query_one DOM walk. See _w().
         for _sel, _kind in (
@@ -3941,14 +3968,14 @@ class NovaApp(App):
                 Text(
                     f"“{stripped.split()[0]}” isn't available inside a spawned session. "
                     "Use /close, or switch to the main session (alt+1).",
-                    style="#e0af68",
+                    style=themed("warning"),
                 )
             )
             return
 
         await self._add_message(self._user_label(), "user", Markdown(stripped))
         if await self._send_child_prompt(pane, stripped) is None:
-            self._log(Text("✖ that session is no longer running.", style="bold #f7768e"))
+            self._log(Text("✖ that session is no longer running.", style=themed("bold error")))
             return
         pane.status = "running"
         self._sync_child_activity(pane)
@@ -3986,7 +4013,7 @@ class NovaApp(App):
                     await self._close_session(pane)
                     return
             if not children:
-                self._log(Text("There are no running session tabs to close.", style="#e0af68"))
+                self._log(Text("There are no running session tabs to close.", style=themed("warning")))
                 return
             labels = [f"{pane.title}  [{pane.status}]  ·  {pane.sid}" for pane in children]
             selected = await self.push_screen_wait(
@@ -4016,12 +4043,12 @@ class NovaApp(App):
         try:
             live_model = getattr(self.session_state, "_model", None)
             if live_model is None:
-                self._log(Text(f"{saved} Used from your next session.", style="yellow"))
+                self._log(Text(f"{saved} Used from your next session.", style=themed("warning")))
                 return
             self.agent, self.backend = await self.session_state.switch_model(live_model)
-            self._log(Text(saved, style="green"))
+            self._log(Text(saved, style=themed("success")))
         except Exception:  # noqa: BLE001 — the setting is saved even if rebuilding fails
-            self._log(Text(f"{saved} Restart Nova to apply it.", style="yellow"))
+            self._log(Text(f"{saved} Restart Nova to apply it.", style=themed("warning")))
 
     async def _run_usage(self) -> None:
         """``/usage``: every plan or key whose usage Nova can read.
@@ -4068,7 +4095,7 @@ class NovaApp(App):
                 Text(
                     "✖ /worktree needs a git repository with at least one commit "
                     "(git init, then commit) — a worktree branches from HEAD.",
-                    style="bold #f7768e",
+                    style=themed("bold error"),
                 )
             )
             return
@@ -4092,13 +4119,13 @@ class NovaApp(App):
             found = {b: p for p, b in await asyncio.to_thread(wt.nova_worktrees, repo)}
             path = found.get(branch)
             if not arg.strip() or path is None:
-                self._log(Text(f"No worktree on {branch}. See /worktree list.", style="#e0af68"))
+                self._log(Text(f"No worktree on {branch}. See /worktree list.", style=themed("warning")))
                 return
             if any(
                 p.worktree and Path(p.worktree) == path and p.status not in ("crashed", "exited")
                 for p in self._panes
             ):
-                self._log(Text("Close its session tab first (/tabs close).", style="#e0af68"))
+                self._log(Text("Close its session tab first (/tabs close).", style=themed("warning")))
                 return
             outcome = await asyncio.to_thread(wt.remove_worktree, path, repo=repo)
             self._log(Text(f"worktree {outcome}", style="dim"))
@@ -4133,7 +4160,7 @@ class NovaApp(App):
 
         manager = self.session_manager
         if manager is None:
-            self._log(Text("Session resume is unavailable.", style="yellow"))
+            self._log(Text("Session resume is unavailable.", style=themed("warning")))
             return
         if not selector:
             live_ids = {
@@ -4153,7 +4180,7 @@ class NovaApp(App):
                 if meta.session_id not in live_ids
             ]
             if not sessions:
-                self._log(Text("No saved sessions available to reopen as tabs.", style="yellow"))
+                self._log(Text("No saved sessions available to reopen as tabs.", style=themed("warning")))
                 return
             selected = await self.push_screen_wait(
                 ResumeSessionScreen(sessions, title="Resume in a new tab")
@@ -4170,7 +4197,7 @@ class NovaApp(App):
                 message = "The saved workspace changed; select the session again."
                 raise ValueError(message)
         except (OSError, ValueError) as exc:
-            self._log(Text(f"Could not resume tab: {exc}", style="yellow"))
+            self._log(Text(f"Could not resume tab: {exc}", style=themed("warning")))
             return
         pane = self._saved_session_pane(meta.session_id)
         if pane is not None:
@@ -4181,7 +4208,7 @@ class NovaApp(App):
         if pending is None:
             pending = self._resuming_session_ids = set()
         if meta.session_id in pending:
-            self._log(Text("That session is already being resumed.", style="yellow"))
+            self._log(Text("That session is already being resumed.", style=themed("warning")))
             return
         pending.add(meta.session_id)
         try:
@@ -4192,7 +4219,7 @@ class NovaApp(App):
                 **({"compact_on_resume": True} if compact_on_resume else {}),
             )
         except (OSError, ValueError) as exc:
-            self._log(Text(f"Could not resume tab: {exc}", style="yellow"))
+            self._log(Text(f"Could not resume tab: {exc}", style=themed("warning")))
         finally:
             pending.discard(meta.session_id)
 
@@ -4212,7 +4239,7 @@ class NovaApp(App):
         projects = await asyncio.to_thread(approved_projects)
         if not projects:
             self._log(
-                Text("No existing Nova-approved project folders are available.", style="yellow")
+                Text("No existing Nova-approved project folders are available.", style=themed("warning"))
             )
             return
 
@@ -4265,12 +4292,12 @@ class NovaApp(App):
                 prepare_launch, choice["folder"], name, choice["task"], str(Path.cwd())
             )
         except Exception as exc:
-            self._log(Text(f"Could not prepare session launch: {exc}", style="bold #f7768e"))
+            self._log(Text(f"Could not prepare session launch: {exc}", style=themed("bold error")))
             return
         try:
             await asyncio.to_thread(validate_approved_folder, request["folder"])
         except (OSError, ValueError):
-            self._log(Text("The selected folder is no longer Nova-approved.", style="yellow"))
+            self._log(Text("The selected folder is no longer Nova-approved.", style=themed("warning")))
             return
         model = getattr(self, "model_name", "current model")
         telegram_metadata = self._launch_telegram_metadata()
@@ -4296,10 +4323,10 @@ class NovaApp(App):
                 request["name"], request["task"], directory=Path(request["folder"])
             )
         except Exception as exc:
-            self._log(Text(f"Session launch failed: {exc}", style="bold #f7768e"))
+            self._log(Text(f"Session launch failed: {exc}", style=themed("bold error")))
             return
         if pane is not None:
-            self._log(Text(f"Opened session tab “{request['name']}”.", style="green"))
+            self._log(Text(f"Opened session tab “{request['name']}”.", style=themed("success")))
 
     # ── tab bar ──────────────────────────────────────────────────────────
 
@@ -4410,7 +4437,7 @@ class NovaApp(App):
             unread_text = f" +{unread}" if unread else ""
             label = Text(f"{i}:{glyph} {title}{unread_text}")
             if platforms:
-                label.append(f" [{' / '.join(platforms)}]", style="bold green")
+                label.append(f" [{' / '.join(platforms)}]", style=themed("bold success"))
             closeable = sid != self._root_pane.sid
             if closeable:
                 label.append(" \N{MULTIPLICATION SIGN}")
@@ -4617,7 +4644,7 @@ class NovaApp(App):
             self._log(
                 Text(
                     "! Session limit reached — close one before starting another.",
-                    style="bold #e0af68",
+                    style=themed("bold warning"),
                 )
             )
             return
@@ -4635,7 +4662,7 @@ class NovaApp(App):
 
                     await asyncio.to_thread(trust_worktree, info.path)
             except Exception as e:  # noqa: BLE001 — surface, don't crash the TUI
-                self._log(Text(f"✖ could not create worktree: {e}", style="bold #f7768e"))
+                self._log(Text(f"✖ could not create worktree: {e}", style=themed("bold error")))
                 return None
         else:
             from novacode_cli.sessions.launch import validate_approved_folder
@@ -4643,12 +4670,12 @@ class NovaApp(App):
             try:
                 target = await asyncio.to_thread(validate_approved_folder, directory)
             except (OSError, ValueError):
-                self._log(Text("✖ session folder is not Nova-approved.", style="bold #f7768e"))
+                self._log(Text("✖ session folder is not Nova-approved.", style=themed("bold error")))
                 return None
             info = SimpleNamespace(path=target, branch=None, warnings=[])
 
         for warn in info.warnings:
-            self._log(Text(f"! {warn}", style="#e0af68"))
+            self._log(Text(f"! {warn}", style=themed("warning")))
 
         saved = None
         history = None
@@ -4775,7 +4802,7 @@ class NovaApp(App):
             getattr(self, "_pending_task_for", {}).pop(sid, None)
             pane.status = "crashed"
             self._refresh_tabs()
-            self._log(Text(f"✖ could not start session: {e}", style="bold #f7768e"))
+            self._log(Text(f"✖ could not start session: {e}", style=themed("bold error")))
             return None
 
         pane.child = child
@@ -4794,7 +4821,7 @@ class NovaApp(App):
             self._ensure_remote_consumer()
         await self._open_remote_topics(pane)
         note = Text()
-        note.append(f"◆ you are now in session “{name}”\n", style="bold #9ece6a")
+        note.append(f"◆ you are now in session “{name}”\n", style=themed("bold success"))
         note.append(f"   {info.path}", style="dim")
         if info.branch:
             note.append(f"  ·  {info.branch}", style="dim")
@@ -5034,7 +5061,7 @@ class NovaApp(App):
         from novacode_cli.sessions import worktree as wt
 
         if pane.kind == "root":
-            self._log(Text("The main session can't be closed.", style="#e0af68"))
+            self._log(Text("The main session can't be closed.", style=themed("warning")))
             return
 
         if pane not in self._panes:
@@ -5063,7 +5090,7 @@ class NovaApp(App):
             self._panes.insert(min(index, len(self._panes)), pane)
             self._refresh_tabs()
             self._log(
-                Text(f"✖ could not close session “{pane.title}”: {exc}", style="bold #f7768e")
+                Text(f"✖ could not close session “{pane.title}”: {exc}", style=themed("bold error"))
             )
             return
         while pane.remote_turns:
@@ -5088,7 +5115,7 @@ class NovaApp(App):
             note += f" — worktree {outcome}"
         if pane.branch and "removed" not in outcome:
             note += f" (branch {pane.branch})"
-        self._log(Text(note, style="#7aa2f7"))
+        self._log(Text(note, style=themed("primary")))
 
     def _schedule_prune(self) -> None:
         """Coalesce transcript pruning into one pass per refresh cycle.
@@ -5967,7 +5994,7 @@ class NovaApp(App):
         )
         with contextlib.suppress(Exception):
             await self._add_message(
-                Text(f"↗ {msg.user_name} → {pane.title}", style="bold cyan"),
+                Text(f"↗ {msg.user_name} → {pane.title}", style=themed("bold primary")),
                 "user",
                 self._remote_user_body(msg),
             )
@@ -6749,14 +6776,14 @@ class NovaApp(App):
             if getattr(m, "additional_kwargs", {}).get("lc_source") == "pinned_skill":
                 snapshot = m.additional_kwargs.get("skill", {})
                 await self._add_message(
-                    Text("Skill", style="bold cyan"),
+                    Text("Skill", style=themed("bold primary")),
                     "system",
-                    Text(f"Pinned: {snapshot.get('name', 'skill')}", style="dim cyan"),
+                    Text(f"Pinned: {snapshot.get('name', 'skill')}", style=themed("dim primary")),
                 )
                 continue
             if getattr(m, "additional_kwargs", {}).get("lc_source") == QUEUED_SOURCE:
                 await self._add_message(
-                    Text("↗ you, while it worked", style="bold #7aa2f7"),
+                    Text("↗ you, while it worked", style=themed("bold primary")),
                     "user",
                     Markdown(str(m.additional_kwargs.get("queued_text") or "")),
                 )
@@ -7064,8 +7091,8 @@ class NovaApp(App):
         because when collapsed it is the only row on screen.
         """
         glyphs = {
-            "completed": ("✓", "green"),
-            "in_progress": ("▸", "yellow"),
+            "completed": ("✓", themed("success")),
+            "in_progress": ("▸", themed("warning")),
             "pending": ("☐", "dim"),
         }
         items = todos or []
@@ -7081,7 +7108,7 @@ class NovaApp(App):
         t.append(" ", style="bold")
         t.append(
             f"{done}/{len(items)}",
-            style="green" if items and done == len(items) else "dim",
+            style=themed("success") if items and done == len(items) else "dim",
         )
         t.append("  click to collapse" if not collapsed else "  click to expand", style="dim")
         t.append("\n")
@@ -7535,7 +7562,7 @@ class NovaApp(App):
         def snapshot() -> tuple[Text, str, list, dict]:
             row = self._subagent_rows.get(task_id, opened)
             title = Text()
-            title.append(f"{subagent_tasks.status_glyph(row.status)} ", style="cyan")
+            title.append(f"{subagent_tasks.status_glyph(row.status)} ", style=themed("primary"))
             title.append_text(label)
             if row.phase_id == subagent_tasks.PROFILE_PHASE:
                 title.append(f" · {task_id[:8]}", style="dim")
@@ -7655,7 +7682,7 @@ class NovaApp(App):
             if line.startswith(("+++", "---")):
                 t.append(line + "\n", style="dim")
             elif line.startswith("@@"):
-                t.append(line + "\n", style="cyan")
+                t.append(line + "\n", style=themed("primary"))
             elif line.startswith(("+", "-")):
                 # Use an explicit background so the add/remove signal is a
                 # filled block (matching the Rich path's "white on dark_green"
@@ -8180,7 +8207,7 @@ class NovaApp(App):
         status = {"done": "completed", "failed": "failed", "stopped": "stopped"}.get(
             task.status, "running"
         )
-        style = "dim" if status == "running" else ("cyan" if status == "completed" else "yellow")
+        style = "dim" if status == "running" else (themed("primary") if status == "completed" else themed("warning"))
         text = Text(f"  {name} · {status}", style=style)
         label = " ".join(task.label.split())
         if label and label != name:
@@ -8189,7 +8216,7 @@ class NovaApp(App):
             text.append(f" ({task.duration_ms / 1000:.1f}s)", style="dim")
         if task.error:
             error = " ".join(task.error.split())
-            text.append(f" — {error[:180]}", style="yellow")
+            text.append(f" — {error[:180]}", style=themed("warning"))
         return text
 
     async def _show_team_note(self, note: ev.TeamNote) -> None:
@@ -8423,7 +8450,7 @@ class NovaApp(App):
             with contextlib.suppress(Exception):  # the row may be pruned mid-animation
                 # _paint skips identical content and only re-lays-out when the
                 # spinner's (unchanged) size changes — never every 0.16s tick.
-                _paint(row, Text(f"{frame} Compacting context…", style="dim cyan"))
+                _paint(row, Text(f"{frame} Compacting context…", style=themed("dim primary")))
 
         animate()
         timer = getattr(self, "_compaction_indicator_timer", None)
@@ -8446,7 +8473,7 @@ class NovaApp(App):
         if row is not None:
             with contextlib.suppress(Exception):
                 if message:
-                    row.update(Text(f"⟳ {message}", style="green" if ok else "yellow"))
+                    row.update(Text(f"⟳ {message}", style=themed("success") if ok else themed("warning")))
                 else:
                     row.remove()
         if getattr(self, "_nova_status", None) and "Context is compacting" in self._nova_status:
@@ -8481,26 +8508,23 @@ class NovaApp(App):
             if percent >= _PCT_CRITICAL
             else (pal.warning if percent >= _PCT_WARN else pal.success)
         )
+        # One even-weight line: the fill in the meter colour over the same glyph
+        # in a faint track, with a half cell for the remainder. Lighter than the
+        # old block bar in brackets, and it reads as a gauge at any fill.
         filled = percent / 100.0 * width
         full = int(filled)
-        rem = round((filled - full) * 8)
-        eighths = " ▏▎▍▌▋▊▉█"
-
+        half = filled - full >= 0.5  # noqa: PLR2004
         t = Text()
-        t.append("▐", style=pal.dim)
-        if full == 0 and rem == 0:
-            # Never paint an entirely empty track: a single eighth-block stub
-            # keeps "0-ish" legible as a small amount rather than a broken bar.
-            t.append("▏", style=color)
-            t.append("─" * max(0, width - 1), style=pal.faint)
+        if full == 0 and not half:
+            t.append("╸", style=color)  # never an empty-looking track
+            full, half = 0, True
         else:
-            t.append("█" * full, style=color)
-            if full < width and rem > 0:
-                t.append(eighths[min(8, rem)], style=color)
-                full += 1
-            if full < width:
-                t.append("─" * (width - full), style=pal.faint)
-        t.append("▌", style=pal.dim)
+            t.append("━" * full, style=color)
+            if half and full < width:
+                t.append("╸", style=color)
+        used = full + (1 if half else 0)
+        if used < width:
+            t.append("━" * (width - used), style=pal.faint)
         return t
 
     def _refresh_status(self) -> None:
@@ -8537,8 +8561,10 @@ class NovaApp(App):
             )
             line.append(f"  {elapsed:0.1f}s", style=pal.muted)
         else:
-            line.append("● ", style=f"bold {pal.success}")
-            line.append(str(self._activity).upper(), style=f"bold {pal.success}")
+            # A soft pill: the state reads at a glance without shouting.
+            tint = _mix(pal.success, pal.surface, 0.82)
+            line.append(" ● ", style=f"bold {pal.success} on {tint}")
+            line.append(f"{str(self._activity).upper()} ", style=f"bold {pal.success} on {tint}")
 
         # Heavy tail (ctx gauge, bridge, notifs) and the right-aligned counts
         # change slowly. Rebuild them at most ~4x/sec so the per-frame spinner
@@ -8594,7 +8620,7 @@ class NovaApp(App):
 
         def _divider() -> None:
             if line or "activity" in selected:
-                line.append("  ·  " if compact_ui else "   ┃   ", style=pal.rail)
+                line.append("  ·  " if compact_ui else "   │   ", style=pal.rail)
 
         for key, value in self._statusline_values(selected).items():
             if key in selected and value:
@@ -8695,6 +8721,7 @@ class NovaApp(App):
         if skill_count:
             if file_count:
                 right.append("  ·  ", style=pal.rail)
+            right.append("✦ ", style=pal.accent)
             right.append(f"{skill_count} skill{'s' if skill_count != 1 else ''}", style=pal.muted)
 
         return line, right
@@ -9235,7 +9262,7 @@ class NovaApp(App):
             prefix.set_class(not plan and not bash and not browser and not serena, "normal-mode")
             prefix.set_class(auto and not bash and not browser and not serena, "auto-approve-mode")
             prefix.set_class(prime_composer, "prime-composer")
-            _paint(prefix, "$ " if bash else "> ")
+            _paint(prefix, "$ " if bash else "❯ ")
         except NoMatches:
             pass
         try:
@@ -9292,15 +9319,15 @@ class NovaApp(App):
             return
 
         if mode == "browser":
-            glow = Color.parse("#73daca")
+            glow = Color.parse(themed("success"))
             period = 1.3
             peak = 0.14
         elif mode == "bash":
-            glow = Color.parse("#bb9af7")
+            glow = Color.parse(themed("accent"))
             period = 0.55  # fast, alert
             peak = 0.22
         else:  # plan
-            glow = Color.parse("#7aa2f7")
+            glow = Color.parse(themed("primary"))
             period = 1.1  # slow, calm
             peak = 0.16
 
@@ -9771,7 +9798,7 @@ class NovaApp(App):
             try:
                 address = self._resolve_tab_mention(text)
             except MessageError as exc:
-                self._log(Text(str(exc), style="yellow"))
+                self._log(Text(str(exc), style=themed("warning")))
                 return
             if address is not None:
                 sender = getattr(getattr(self, "_active_pane", None), "sid", "root")
@@ -9954,7 +9981,7 @@ class NovaApp(App):
                 Text(
                     f"▣ Removed {len(issues)} hidden Unicode char(s) from input "
                     f"({summarize_issues(issues)})",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
             return cleaned
@@ -10007,7 +10034,7 @@ class NovaApp(App):
             Text(
                 f"↗ Queued, the agent picks it up at its next step: {text}"
                 "  (Esc with text in the box: interrupt and send it now)",
-                style="italic #7aa2f7",
+                style=themed("italic primary"),
             )
         )
 
@@ -10031,7 +10058,7 @@ class NovaApp(App):
 
         message = (redirect_text(text) or "").strip()
         if not message:
-            self._log(Text("Usage: /redirect <what to do instead>", style="yellow"))
+            self._log(Text("Usage: /redirect <what to do instead>", style=themed("warning")))
             return
         if self._turn_running():
             self._redirect_prompt = message
@@ -10111,7 +10138,7 @@ class NovaApp(App):
             scheduler = getattr(self.session_state, "_loop_scheduler", None)
             if scheduler is not None and scheduler.jobs:
                 count = scheduler.stop()
-                self._log(Text(f"Stopped {count} waiting loop(s).", style="yellow"))
+                self._log(Text(f"Stopped {count} waiting loop(s).", style=themed("warning")))
                 return
         communication = getattr(self, "_session_communication", None)
         if communication is not None:
@@ -10125,7 +10152,7 @@ class NovaApp(App):
         if redirect:
             self._redirect_prompt = redirect
             self._log(
-                Text(f"↪ Interrupting, then continuing with: {redirect}", style="italic #7aa2f7")
+                Text(f"↪ Interrupting, then continuing with: {redirect}", style=themed("italic primary"))
             )
         # Kill any in-flight foreground shell/execute subprocess FIRST. It runs in
         # a detached thread+loop that worker cancellation can't reach, so without
@@ -10211,7 +10238,7 @@ class NovaApp(App):
         if pending:
             self._set_nova_indicator(
                 f"⬇ downloading voice models… ({', '.join(pending)})",
-                style="dim cyan",
+                style=themed("dim primary"),
             )
         ready = False
         try:
@@ -10221,10 +10248,10 @@ class NovaApp(App):
         if pending:
             if ready is False:
                 self._set_nova_indicator(
-                    "Voice model preparation failed", style="red", auto_clear=5.0
+                    "Voice model preparation failed", style=themed("error"), auto_clear=5.0
                 )
             else:
-                self._set_nova_indicator("● voice models ready", style="dim green", auto_clear=3.0)
+                self._set_nova_indicator("● voice models ready", style=themed("dim success"), auto_clear=3.0)
 
     async def _eager_voice_warmup(self) -> None:
         """Initialize enabled voice without preloading models.
@@ -10242,7 +10269,7 @@ class NovaApp(App):
     def _voice_unavailable_notice(self) -> None:
         self._set_nova_indicator(
             "♪ voice not installed — see /voice status",
-            style="yellow",
+            style=themed("warning"),
             auto_clear=4.0,
         )
 
@@ -10265,18 +10292,18 @@ class NovaApp(App):
             return  # debounce double-press
         self.workers.cancel_group(self, "voice_tts")
         self._voice_capturing = True
-        self._set_nova_indicator("♪ listening…", style="bold cyan")
+        self._set_nova_indicator("♪ listening…", style=themed("bold primary"))
         transcript: str | None = None
         try:
             transcript = await self._voice_pipeline.capture_utterance()
         except Exception as _mic_err:  # noqa: BLE001 — a mic/STT error must never crash the TUI
             msg = str(_mic_err)
             short = msg[:80].replace("\n", " ")
-            self._set_nova_indicator(f"♪ mic error: {short}", style="red", auto_clear=4.0)
+            self._set_nova_indicator(f"♪ mic error: {short}", style=themed("error"), auto_clear=4.0)
             self._log(
                 Text(
                     f"[♪ Mic error] {msg[:200]}",
-                    style="red",
+                    style=themed("error"),
                 )
             )
             return
@@ -10300,7 +10327,7 @@ class NovaApp(App):
             self._set_nova_indicator("♪ voice off", style="dim", auto_clear=2.0)
             return
         self._voice_listening = True
-        self._set_nova_indicator("♪ listening (hands-free)…", style="bold cyan")
+        self._set_nova_indicator("♪ listening (hands-free)…", style=themed("bold primary"))
         self._voice_listen_loop()
 
     @work(group="voice", exclusive=True)
@@ -10317,11 +10344,11 @@ class NovaApp(App):
             self._voice_listening = False
             msg = str(_listen_err)
             short = msg[:80].replace("\n", " ")
-            self._set_nova_indicator(f"♪ listen error: {short}", style="red", auto_clear=4.0)
+            self._set_nova_indicator(f"♪ listen error: {short}", style=themed("error"), auto_clear=4.0)
             self._log(
                 Text(
                     f"[♪ Listen error] {msg[:200]}",
-                    style="red",
+                    style=themed("error"),
                 )
             )
 
@@ -10347,7 +10374,7 @@ class NovaApp(App):
         if pipeline is not self._voice_pipeline or not self._voice_speak_responses:
             return
 
-        self._set_nova_indicator("♫ speaking…", style="dim cyan")
+        self._set_nova_indicator("♫ speaking…", style=themed("dim primary"))
         rain = self._matrix_rain()
         if rain is not None:
             rain.pause()
@@ -10364,7 +10391,7 @@ class NovaApp(App):
                 self._log(
                     Text(
                         f"[♫ TTS error] {msg}",
-                        style="red",
+                        style=themed("error"),
                     )
                 )
         finally:
@@ -10372,9 +10399,9 @@ class NovaApp(App):
             if rain is not None:
                 rain.resume()
         if not spoke:
-            self._set_nova_indicator("♫ tts error", style="red", auto_clear=3.0)
+            self._set_nova_indicator("♫ tts error", style=themed("error"), auto_clear=3.0)
         elif self._voice_listening:
-            self._set_nova_indicator("♪ listening (hands-free)…", style="bold cyan")
+            self._set_nova_indicator("♪ listening (hands-free)…", style=themed("bold primary"))
         else:
             self._set_nova_indicator("")
 
@@ -10698,7 +10725,7 @@ class NovaApp(App):
                 Text(
                     f"{glyph} Task {verb}: {job.command[:60]} · {job.task_id}"
                     + (f" · exit {job.exit_code}" if job.exit_code is not None else ""),
-                    style="green" if ok else "yellow",
+                    style=themed("success") if ok else themed("warning"),
                 )
             )
             try:
@@ -10725,7 +10752,7 @@ class NovaApp(App):
             watched = getattr(job, "resume_on_done", False) or getattr(job, "agent_launched", False)
             resume = event in ("completed", "failed") and watched and not self._turn_active
             if resume:
-                self._log(Text(f"↻ Resuming — {job.task_id} finished.", style="cyan"))
+                self._log(Text(f"↻ Resuming — {job.task_id} finished.", style=themed("primary")))
                 self._continue_after_task(job)
             else:
                 self._queue_pending_job_note(
@@ -10855,9 +10882,9 @@ class NovaApp(App):
 
             url = await asyncio.to_thread(ensure_artifact_share, None, session_id)
         except Exception as exc:  # noqa: BLE001 — local artifact use remains available
-            self._log(Text(f"Artifact hosting unavailable: {exc}", style="yellow"))
+            self._log(Text(f"Artifact hosting unavailable: {exc}", style=themed("warning")))
             return
-        self._log(Text(f"◈ Session artifacts are hosted at {url}", style="green"))
+        self._log(Text(f"◈ Session artifacts are hosted at {url}", style=themed("success")))
 
     def _on_artifact_event_threadsafe(self, event: str, art: Any) -> None:
         """Registry observer — fires on whichever thread created/updated the
@@ -10899,7 +10926,7 @@ class NovaApp(App):
                 webbrowser.open(url)
             except Exception:  # noqa: BLE001
                 pass
-            self._log(Text(f"◈ Opening {arts[idx].title} → {url}", style="#7aa2f7"))
+            self._log(Text(f"◈ Opening {arts[idx].title} → {url}", style=themed("primary")))
 
     def on_click(self, event: Any) -> None:
         """Handle clicks on the persistent footer components.
@@ -11213,7 +11240,7 @@ class NovaApp(App):
             sender, "send", {"target": target, "text": text}
         )
         if "error" in result:
-            self._log(Text(result["error"], style="yellow"))
+            self._log(Text(result["error"], style=themed("warning")))
 
     # -- input routing --------------------------------------------------------
     def _dispatch(self, text: str) -> Worker[None]:
@@ -11286,7 +11313,7 @@ class NovaApp(App):
         ):
             ordered = " → ".join(f"@{a}" for a in mentioned_agents)
             await self._add_message(
-                Text(f"You → {ordered}", style="bold cyan"), "user", _user_message_body(text)
+                Text(f"You → {ordered}", style=themed("bold primary")), "user", _user_message_body(text)
             )
             from novacode_cli.agents.invocation import delegation_prompt
 
@@ -11295,7 +11322,7 @@ class NovaApp(App):
                     delegation_prompt, text, mentioned_agents, settings
                 )
             except ValueError as exc:
-                self._log(Text(str(exc), style="yellow"))
+                self._log(Text(str(exc), style=themed("warning")))
                 return
             await self._stream_prompt(preamble)
             return
@@ -11308,7 +11335,7 @@ class NovaApp(App):
             try:
                 prompt = await asyncio.to_thread(delegation_prompt, query, [agent_name], settings)
             except ValueError as exc:
-                self._log(Text(str(exc), style="yellow"))
+                self._log(Text(str(exc), style=themed("warning")))
                 return
             await self._stream_prompt(prompt)
             return
@@ -11409,7 +11436,7 @@ class NovaApp(App):
             # A Ctrl+B detach surfaces as an ev.Cancelled event (handled with its
             # own "moved to background" note); only a real cancel reaches here.
             if not getattr(self, "_detach_cancelling", False):
-                self._log(Text("Cancelled.", style="yellow"))
+                self._log(Text("Cancelled.", style=themed("warning")))
         except Exception as ex:  # noqa: BLE001
             self._avatar_react("confused")
             msg = str(ex).lower()
@@ -11420,24 +11447,24 @@ class NovaApp(App):
                 kw in msg
                 for kw in ("429", "rate limit", "usage limit", "quota", "too many requests")
             ):
-                self._log(Text("! Warning: Rate Limit / Quota Reached", style="bold yellow"))
+                self._log(Text("! Warning: Rate Limit / Quota Reached", style=themed("bold warning")))
                 self._log(
                     Text(
                         "The model provider is rate-limiting requests or your usage limit is exhausted.",
-                        style="yellow",
+                        style=themed("warning"),
                     )
                 )
-                self._log(Text(f"Detail: {ex}", style="dim yellow"))
+                self._log(Text(f"Detail: {ex}", style=themed("dim warning")))
             elif any(
                 kw in msg for kw in ("401", "unauthorized", "api key", "auth", "forbidden", "403")
             ):
-                self._log(Text("! Warning: Authentication / API Key Error", style="bold yellow"))
+                self._log(Text("! Warning: Authentication / API Key Error", style=themed("bold warning")))
                 self._log(
-                    Text("Please verify your API keys or subscription status.", style="yellow")
+                    Text("Please verify your API keys or subscription status.", style=themed("warning"))
                 )
-                self._log(Text(f"Detail: {ex}", style="dim yellow"))
+                self._log(Text(f"Detail: {ex}", style=themed("dim warning")))
             else:
-                self._log(Text(f"Error: {ex}", style="red"))
+                self._log(Text(f"Error: {ex}", style=themed("error")))
         finally:
             await self._finish_remote_mirrors(turn_pane)
             await self._finish_local_remote_stream()
@@ -11657,7 +11684,7 @@ class NovaApp(App):
             self._ollama_offload_checked = True
             warning = await asyncio.to_thread(check_ollama_offloading, model_name)
             if warning:
-                self._log(Text(f"! {warning}", style="bold #e0af68"))
+                self._log(Text(f"! {warning}", style=themed("bold warning")))
         except Exception:  # noqa: BLE001
             self._ollama_offload_checked = True
 
@@ -11686,7 +11713,7 @@ class NovaApp(App):
         commands (routing like _dispatch), not as agent messages."""
         while self._deferred_commands:
             cmd = self._deferred_commands.pop(0)
-            self._log(Text(f"↳ Running queued command: {cmd}", style="italic #9ece6a"))
+            self._log(Text(f"↳ Running queued command: {cmd}", style=themed("italic success")))
             low = cmd.strip().lower()
             if low in _EXIT_COMMANDS:
                 await self.action_quit()
@@ -11708,7 +11735,7 @@ class NovaApp(App):
             self._log(
                 Text(
                     f"↗ Processing queued message: {prompt}",
-                    style="italic #9ece6a",
+                    style=themed("italic success"),
                 )
             )
             await self._add_message(self._user_label(), "user", _user_message_body(prompt))
@@ -11750,7 +11777,7 @@ class NovaApp(App):
             self._auto_compact = False
 
         if decision.action is PressureAction.COMPACT:
-            self._log(Text(f"! {decision.reason}", style="bold #f7768e"))
+            self._log(Text(f"! {decision.reason}", style=themed("bold error")))
             await self._run_compact("")
             self._compacted_last_turn = True
             # Floor: if compaction couldn't get us back under the critical line,
@@ -11771,14 +11798,14 @@ class NovaApp(App):
                 )
                 if after.disable_auto_compact:
                     self._auto_compact = False
-                    self._log(Text(f"! {after.reason}", style="bold #f7768e"))
+                    self._log(Text(f"! {after.reason}", style=themed("bold error")))
             self._ctx_warned = True
         elif decision.action is PressureAction.WARN:
             if decision.disable_auto_compact or not self._auto_compact:
                 # Critical-but-disabled: the user must act. Always shown.
-                self._log(Text(f"! {decision.reason}", style="bold #f7768e"))
+                self._log(Text(f"! {decision.reason}", style=themed("bold error")))
             elif not self._ctx_warned:
-                self._log(Text(f"! {decision.reason}", style="#e0af68"))
+                self._log(Text(f"! {decision.reason}", style=themed("warning")))
             self._ctx_warned = True
         else:
             # Dropped back below the warning line (e.g. after /compact) — re-arm.
@@ -11867,7 +11894,7 @@ class NovaApp(App):
                         await self._add_message(
                             Text(
                                 f"↗ {msg.user_name} ({msg.platform.value})",
-                                style="bold cyan",
+                                style=themed("bold primary"),
                             ),
                             "user",
                             self._remote_user_body(msg),
@@ -11942,14 +11969,14 @@ class NovaApp(App):
                             except Exception:
                                 pass
                     except Exception as ex:
-                        self._log(Text(f"Steer error: {ex}", style="red"))
+                        self._log(Text(f"Steer error: {ex}", style=themed("error")))
                     finally:
                         queue.task_done()
                     continue
                 await self._add_message(
                     Text(
                         f"↗ {msg.user_name} ({msg.platform.value})",
-                        style="bold cyan",
+                        style=themed("bold primary"),
                     ),
                     "user",
                     self._remote_user_body(msg),
@@ -12103,9 +12130,9 @@ class NovaApp(App):
                         except (asyncio.CancelledError, Exception):  # noqa: BLE001
                             pass
             except asyncio.CancelledError:
-                self._log(Text("Remote turn cancelled.", style="yellow"))
+                self._log(Text("Remote turn cancelled.", style=themed("warning")))
             except Exception as ex:  # noqa: BLE001
-                self._log(Text(f"Remote error: {ex}", style="red"))
+                self._log(Text(f"Remote error: {ex}", style=themed("error")))
                 self._remote_react("❌", msg)
             finally:
                 with suppress(ValueError):
@@ -12295,7 +12322,7 @@ class NovaApp(App):
                     Text(
                         f"↗ Remote ({msg_obj.platform.value if msg_obj else 'Remote'}) "
                         f"triggered research swarm: {query}",
-                        style="bold cyan",
+                        style=themed("bold primary"),
                     )
                 )
                 base_agents = _MODE_AGENTS[mode]
@@ -12421,7 +12448,7 @@ class NovaApp(App):
                     Text(
                         f"↗ Remote ({msg_obj.platform.value if msg_obj else 'Remote'}) "
                         f"triggered autonomous Ralph run: {arg or '(resume)'}",
-                        style="bold cyan",
+                        style=themed("bold primary"),
                     )
                 )
 
@@ -12553,7 +12580,7 @@ class NovaApp(App):
                 )
             else:
                 message = f"Interactive terminal unavailable: {exc}"
-            self._log(Text(message, style="red"))
+            self._log(Text(message, style=themed("error")))
             return
 
         cwd = settings.get_workspace_root()
@@ -12583,12 +12610,12 @@ class NovaApp(App):
                 else "Wheel: scroll output · Ctrl+G: chat"
             )
             state_style = {
-                "RUNNING": "bold yellow",
-                "DONE": "bold green",
-                "FAILED": "bold red",
+                "RUNNING": themed("bold warning"),
+                "DONE": themed("bold success"),
+                "FAILED": themed("bold error"),
             }
             status = Text(terminal_state, style=state_style[terminal_state])
-            status.append(f"  {view}", style="bold cyan" if offset else "bold green")
+            status.append(f"  {view}", style=themed("bold primary") if offset else themed("bold success"))
             status.append(f"  ·  {details}")
             hint.update(status)
 
@@ -12611,7 +12638,7 @@ class NovaApp(App):
         )
         prefix = "!!"
         head = Static(
-            Text(f"{prefix} {short}   starting", style="bold yellow"), classes="bash-inline-head"
+            Text(f"{prefix} {short}   starting", style=themed("bold warning")), classes="bash-inline-head"
         )
         update_hint(0, 0)
         terminal_screen = TerminalCommandScreen(head, terminal, hint)
@@ -12620,8 +12647,8 @@ class NovaApp(App):
         try:
             session = await PtyShell.spawn(cmd, cwd, rows=rows, columns=columns)
         except Exception as exc:  # noqa: BLE001 — surface spawn failure in the card
-            head.update(Text(f"{prefix} {short}   failed to start", style="bold red"))
-            terminal.update(Text(str(exc), style="red"))
+            head.update(Text(f"{prefix} {short}   failed to start", style=themed("bold error")))
+            terminal.update(Text(str(exc), style=themed("error")))
             terminal_state = "FAILED"
             update_hint(*terminal.view_position)
             self._queue_pending_job_note(f"Interactive command failed to start: {cmd[:500]}. {exc}")
@@ -12642,7 +12669,7 @@ class NovaApp(App):
             f"Interactive command {job.task_id} started: {cmd[:500]}. "
             f"Read its output with get_task_logs('{job.task_id}')."
         )
-        head.update(Text(f"{prefix} {short}   running · {job.task_id}", style="bold yellow"))
+        head.update(Text(f"{prefix} {short}   running · {job.task_id}", style=themed("bold warning")))
         last_screen = ""
         exit_code: int | None = None
 
@@ -12685,7 +12712,7 @@ class NovaApp(App):
             with contextlib.suppress(Exception):
                 exit_code = await asyncio.wait_for(session.wait(), timeout=2)
             shell_jobs.get_registry().mark_terminated(job.id, exit_code)
-            head.update(Text(f"{prefix} {short}   cancelled", style="bold red"))
+            head.update(Text(f"{prefix} {short}   cancelled", style=themed("bold error")))
             self._queue_pending_job_note(
                 f"Interactive command {job.task_id} was cancelled: {cmd[:500]}. "
                 f"Last screen:\n{terminal.snapshot()[-_BG_REPORT_MAX_CHARS:] or '(no output)'}"
@@ -12715,7 +12742,7 @@ class NovaApp(App):
             if exit_code is not None
             else "finished"
         )
-        head.update(Text(f"{prefix} {short}   {state}", style="green" if exit_code == 0 else "red"))
+        head.update(Text(f"{prefix} {short}   {state}", style=themed("success") if exit_code == 0 else themed("error")))
         info.status = ProcessStatus.STOPPED if exit_code == 0 else ProcessStatus.FAILED
         tail = job.output[-_BG_REPORT_MAX_CHARS:] or terminal.snapshot() or "(no output)"
         self._queue_pending_job_note(
@@ -12863,7 +12890,7 @@ class NovaApp(App):
             )
         except Exception as ex:  # noqa: BLE001
             hint.display = False
-            emit(f"Failed to start: {ex}", style="bold red") if foreground else log_widget.write(
+            emit(f"Failed to start: {ex}", style=themed("bold error")) if foreground else log_widget.write(
                 f"[bold red]Failed to start: {ex}[/bold red]"
             )
             set_state("✖", "failed to start", bad=True)
@@ -13246,7 +13273,7 @@ class NovaApp(App):
             Text(
                 f"● Background agent bg[{job_id}] finished — the agent will be told "
                 f"on its next turn.",
-                style="green",
+                style=themed("success"),
             )
         )
 
@@ -13314,7 +13341,7 @@ class NovaApp(App):
         self._log(
             Text(
                 f"/{cmd} isn't a recognized command. Type /help to list commands.",
-                style="yellow",
+                style=themed("warning"),
             )
         )
 
@@ -13324,7 +13351,7 @@ class NovaApp(App):
         try:
             payload = json.loads(parts[2]) if len(parts) > 2 else {}
             if not isinstance(payload, dict):
-                self._log(Text("UI patches must be JSON objects.", style="yellow"))
+                self._log(Text("UI patches must be JSON objects.", style=themed("warning")))
                 return
             result = await self._ui_harness.execute(operation, payload)
             if operation == "inspect":
@@ -13342,7 +13369,7 @@ class NovaApp(App):
                     }[operation]
                 )
         except (ValueError, OSError) as error:
-            self._log(Text(f"UI change failed: {error}", style="yellow"))
+            self._log(Text(f"UI change failed: {error}", style=themed("warning")))
 
     async def action_ui_reset(self) -> None:
         """Restore the default layout through the reserved recovery shortcut."""
@@ -14275,7 +14302,7 @@ class NovaApp(App):
                     self.session_state.thread_id = restored
                 self._log(Text(result), transcript=True)
             except (ValueError, OSError) as error:
-                self._log(Text(str(error), style="red"))
+                self._log(Text(str(error), style=themed("error")))
             return
         if len(text.split()) > 1:
             await self._run_session_import(text)
@@ -14348,7 +14375,7 @@ class NovaApp(App):
             Text(
                 f"Verbose mode {'on' if new else 'off'} — internal context "
                 f"{'shown' if new else 'collapsed'}.",
-                style="green" if new else "dim",
+                style=themed("success") if new else "dim",
             )
         )
 
@@ -14389,7 +14416,7 @@ class NovaApp(App):
             self.agent = new_agent
             self.backend = new_backend
         except Exception as e:  # noqa: BLE001
-            self._log(Text(f"Reload failed: {e}", style="red"))
+            self._log(Text(f"Reload failed: {e}", style=themed("error")))
             self._set_status("ready")
             return
 
@@ -14404,7 +14431,7 @@ class NovaApp(App):
         self._log(
             Text(
                 f"● Reloaded {n} plugin(s) — skills, subagents, MCP, hooks, commands refreshed.",
-                style="green",
+                style=themed("success"),
             )
         )
         self._set_status("ready")
@@ -14500,7 +14527,7 @@ class NovaApp(App):
             if result:
                 self._log(Text(str(result)), transcript=True)
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"Plugin command /{cmd} failed: {ex}", style="red"))
+            self._log(Text(f"Plugin command /{cmd} failed: {ex}", style=themed("error")))
         return True
 
     async def _run_copy(self, text: str) -> None:
@@ -14546,7 +14573,7 @@ class NovaApp(App):
                 )
             )
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"Copy failed: {ex}", style="red"))
+            self._log(Text(f"Copy failed: {ex}", style=themed("error")))
 
     async def _run_skill(self, text: str) -> bool:
         """Resolve a ``/skill:<name>`` (or bare ``/<name>``) and run it natively.
@@ -14563,7 +14590,7 @@ class NovaApp(App):
         name = parts[0] if parts else ""
         args = parts[1] if len(parts) > 1 else None
         if not name:
-            self._log(Text("Usage: /<skill-name> [args]", style="yellow"))
+            self._log(Text("Usage: /<skill-name> [args]", style=themed("warning")))
             return True
 
         from novacode_cli.commands.skill_invoke import _try_skill_invocation
@@ -14571,7 +14598,7 @@ class NovaApp(App):
         try:
             skill = await _try_skill_invocation(name, args, self.session_state, self.assistant_id)
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"/skill:{name} failed: {ex}", style="red"))
+            self._log(Text(f"/skill:{name} failed: {ex}", style=themed("error")))
             return True
         if skill is None:
             return False
@@ -14579,11 +14606,11 @@ class NovaApp(App):
         t = Text()
         if skill.pinned_prompt:
             label = self._user_label()
-            label.append(f" · pinned skill: {skill.name}", style="bold #7aa2f7")
+            label.append(f" · pinned skill: {skill.name}", style=themed("bold primary"))
             await self._add_message(label, "user", _user_message_body(text))
         t.append(
             f"◇ {'Pinning' if skill.pinned_prompt else 'Invoking'} skill: {skill.name}",
-            style="bold #7aa2f7",
+            style=themed("bold primary"),
         )
         if skill.description:
             t.append(f"\n  {skill.description}", style="dim")
@@ -14699,7 +14726,7 @@ class NovaApp(App):
                 if hasattr(self.session_state, "_voice_pipeline"):
                     self.session_state._voice_pipeline = None
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"/{text[1:].split()[0]} failed: {ex}", style="red"))
+            self._log(Text(f"/{text[1:].split()[0]} failed: {ex}", style=themed("error")))
 
     @work(group="voice_cmd", exclusive=True)
     async def _run_voice(self, text: str) -> None:
@@ -14754,7 +14781,7 @@ class NovaApp(App):
                 if hasattr(self.session_state, "_voice_pipeline"):
                     self.session_state._voice_pipeline = None
         except Exception as ex:  # noqa: BLE001 — a voice command must never crash the TUI
-            self._log(Text(f"/voice failed: {ex}", style="red"))
+            self._log(Text(f"/voice failed: {ex}", style=themed("error")))
 
     async def _run_model(self) -> None:
         """Native /model: pick a model from the provider-grouped list, hot-swap.
@@ -14828,7 +14855,7 @@ class NovaApp(App):
             self._log(
                 Text(
                     f"{preset['name']} has no API key — run /auth to add one.",
-                    style="red",
+                    style=themed("error"),
                 )
             )
             return
@@ -14861,11 +14888,11 @@ class NovaApp(App):
             self._log(
                 Text(
                     f"● Switched to {preset['name']} · {self.model_name}",
-                    style="green",
+                    style=themed("success"),
                 )
             )
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"Model switch failed: {ex}", style="red"))
+            self._log(Text(f"Model switch failed: {ex}", style=themed("error")))
 
     async def _run_router(self) -> None:
         """Native /router: configure per-turn model routing, then rebuild the agent.
@@ -14902,7 +14929,7 @@ class NovaApp(App):
                 )
             config.set_active_router_profile(result["profile_id"])
         except ValueError as ex:
-            self._log(Text(f"Router settings not saved: {ex}", style="red"))
+            self._log(Text(f"Router settings not saved: {ex}", style=themed("error")))
             return
 
         active_settings = result["profiles"][result["profile_id"]]
@@ -14910,13 +14937,13 @@ class NovaApp(App):
         self._routed_model_name = None
         self._refresh_info_bar()
         if not active_settings.get("enabled"):
-            self._log(Text("Model routing disabled.", style="green"))
+            self._log(Text("Model routing disabled.", style=themed("success")))
         else:
             self._log(
                 Text(
                     f"Model routing enabled · {len(active_settings.get('routes', []))} route(s) · "
                     f"decided by {active_settings.get('decision_model', config.ROUTER_DEFAULT_MODEL)}",
-                    style="green",
+                    style=themed("success"),
                 )
             )
 
@@ -14925,12 +14952,12 @@ class NovaApp(App):
         # create_model(): the user's /model choice is not what changed here.
         live_model = getattr(self.session_state, "_model", None)
         if live_model is None:
-            self._log(Text("Saved; applies from your next session.", style="yellow"))
+            self._log(Text("Saved; applies from your next session.", style=themed("warning")))
             return
         try:
             self.agent, self.backend = await self.session_state.switch_model(live_model)
         except Exception:  # noqa: BLE001 — settings persist even if rebuilding fails
-            self._log(Text("Saved; restart Nova to apply them.", style="yellow"))
+            self._log(Text("Saved; restart Nova to apply them.", style=themed("warning")))
 
     async def _apply_role_pick(self, result: dict, role: str) -> None:
         """Save a model for one non-main role, and say when it takes effect.
@@ -14947,7 +14974,7 @@ class NovaApp(App):
         provider = str(result.get("provider") or "")
         model = str(result.get("model") or "")
         if not provider or not model:
-            self._log(Text("That row had no usable model to save.", style="red"))
+            self._log(Text("That row had no usable model to save.", style=themed("error")))
             return
         try:
             NovaConfig().set_role_model(role, provider, model, self._credential_base_url(provider))
@@ -14966,7 +14993,7 @@ class NovaApp(App):
                     await watcher.invalidate_specs()
         except Exception as ex:  # noqa: BLE001 — a pick must never crash the TUI
             label = ROLE_LABELS.get(role, role)
-            self._log(Text(f"Could not set the {label} model: {ex}", style="red"))
+            self._log(Text(f"Could not set the {label} model: {ex}", style=themed("error")))
             return
         when = (
             "on the next server launch (recreate the container to pick it up)"
@@ -14976,7 +15003,7 @@ class NovaApp(App):
         self._log(
             Text(
                 f"● {ROLE_LABELS.get(role, role)} → {provider}:{model} — takes effect {when}",
-                style="green",
+                style=themed("success"),
             )
         )
 
@@ -15011,7 +15038,7 @@ class NovaApp(App):
             # otherwise save a setting with no effect.
             config.set_voice_config(**{f"{space}_provider": provider})
         except Exception as ex:  # noqa: BLE001 — a config failure must be visible
-            self._log(Text(f"Could not save the voice setting: {ex}", style="red"))
+            self._log(Text(f"Could not save the voice setting: {ex}", style=themed("error")))
             return
 
         self._voice_pipeline = None
@@ -15020,7 +15047,7 @@ class NovaApp(App):
 
         label = meta.get("name") or provider
         axis = "speech to text" if space == "stt" else "text to speech"
-        self._log(Text(f"● {label} · {name} for {axis}", style="green"))
+        self._log(Text(f"● {label} · {name} for {axis}", style=themed("success")))
         if meta.get("requires_key"):
             self._log(Text("Used on the next capture; /voice test to check it.", style="dim"))
 
@@ -15031,17 +15058,17 @@ class NovaApp(App):
         provider = str(result.get("provider") or "")
         model = str(result.get("model") or "")
         if not provider or not model:
-            self._log(Text("That row had no usable vision model to save.", style="red"))
+            self._log(Text("That row had no usable vision model to save.", style=themed("error")))
             return
         try:
             NovaConfig().set_vision_model_config(provider, model)
         except Exception as ex:  # noqa: BLE001 — a config failure must be visible
-            self._log(Text(f"Could not save the vision model: {ex}", style="red"))
+            self._log(Text(f"Could not save the vision model: {ex}", style=themed("error")))
             return
         self._log(
             Text(
                 f"● Vision side-call → {provider}:{model} — used only when the main model calls VISION",
-                style="green",
+                style=themed("success"),
             )
         )
 
@@ -15120,7 +15147,7 @@ class NovaApp(App):
                         self._log(
                             Text(
                                 "Provider settings saved; select a usable model in /model.",
-                                style="yellow",
+                                style=themed("warning"),
                             )
                         )
                     else:
@@ -15134,25 +15161,25 @@ class NovaApp(App):
                 self._log(
                     Text(
                         "Provider settings saved, but the model could not refresh. Retry /model.",
-                        style="yellow",
+                        style=themed("warning"),
                     )
                 )
 
         if not (screen.saved or screen.deleted):
             return
         for name in screen.saved:
-            self._log(Text(f"● Saved the API key for {provider_display_name(name)}", style="green"))
+            self._log(Text(f"● Saved the API key for {provider_display_name(name)}", style=themed("success")))
             if name == "tavily":
                 # tools/web_tools.py builds its Tavily client at import time, so
                 # a key added now only gates web_search after a restart.
-                self._log(Text("Web search picks it up after a restart.", style="yellow"))
+                self._log(Text("Web search picks it up after a restart.", style=themed("warning")))
             if name == "jev":
                 self._log(Text("Configure Jev in /model → Decisions.", style="dim"))
         for name in screen.deleted:
             self._log(
                 Text(
                     f"Deleted the stored API key for {provider_display_name(name)}",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
 
@@ -15241,7 +15268,7 @@ class NovaApp(App):
         directory opens in an isolated, approved session tab.
         """
         if self.session_manager is None:
-            self._log(Text("Session resume is unavailable.", style="yellow"))
+            self._log(Text("Session resume is unavailable.", style=themed("warning")))
             return
 
         from novacode_cli.config.config import (
@@ -15280,7 +15307,7 @@ class NovaApp(App):
                     Text(
                         "No saved sessions available yet. "
                         "(Sessions autosave as you work; use /save to force one.)",
-                        style="yellow",
+                        style=themed("warning"),
                     )
                 )
                 return
@@ -15308,7 +15335,7 @@ class NovaApp(App):
         # (mirrors the --continue startup path in main.py).
         result = await asyncio.to_thread(restore_session, sm, target_id, workspace_root)
         if not result:
-            self._log(Text(f"Session '{target_id[:8]}' not found.", style="yellow"))
+            self._log(Text(f"Session '{target_id[:8]}' not found.", style=themed("warning")))
             return
         session_data, warnings = result
 
@@ -15323,7 +15350,7 @@ class NovaApp(App):
                 session_data.meta, workspace_root, pick_directory
             )
         except (OSError, ValueError) as exc:
-            self._log(Text(f"Could not resume session: {exc}", style="yellow"))
+            self._log(Text(f"Could not resume session: {exc}", style=themed("warning")))
             return
         if directory is None:
             return
@@ -15471,7 +15498,7 @@ class NovaApp(App):
                     self._log(
                         Text(
                             f"● Restored session model {resumed_provider}:{self.model_name}.",
-                            style="green",
+                            style=themed("success"),
                         )
                     )
                 elif model_warning:
@@ -15479,7 +15506,7 @@ class NovaApp(App):
                     # be rebuilt now. Warn and keep the current one.
                     warnings.append(model_warning)
             except Exception as exc:  # noqa: BLE001
-                self._log(Text(f"Model restore failed: {exc}", style="red"))
+                self._log(Text(f"Model restore failed: {exc}", style=themed("error")))
         # (None, None) is a legacy session that predates provider recording:
         # nothing to restore, so no warning and no wasted agent rebuild.
 
@@ -15507,7 +15534,7 @@ class NovaApp(App):
         try:
             await self.agent.aupdate_state(config, values={"messages": initial_messages})
         except Exception as exc:  # noqa: BLE001
-            self._log(Text(f"Resume failed while seeding state: {exc}", style="red"))
+            self._log(Text(f"Resume failed while seeding state: {exc}", style=themed("error")))
             return
 
         from novacode_cli.commands.side_commands import restore_goal_state
@@ -15571,12 +15598,12 @@ class NovaApp(App):
         self._refresh_status()
 
         for w in warnings:
-            self._log(Text(f"! {w}", style="yellow dim"))
+            self._log(Text(f"! {w}", style=themed("warning dim")))
         self._log(
             Text(
                 f"● Resumed session {resumed_id[:8]} — "
                 f"{len(recent_messages or [])} recent message(s) replayed.",
-                style="green",
+                style=themed("success"),
             )
         )
 
@@ -15700,7 +15727,7 @@ class NovaApp(App):
         parts = text.split(maxsplit=1)
         task = parts[1].strip() if len(parts) > 1 else None
         self._log(
-            Text("◆ Launching Nova Cowork desktop… (grant a folder to begin)", style="#7aa2f7")
+            Text("◆ Launching Nova Cowork desktop… (grant a folder to begin)", style=themed("primary"))
         )
         self._launch_cowork(task)
 
@@ -15712,7 +15739,7 @@ class NovaApp(App):
             sid = getattr(self.session_state, "session_id", None)
             url = cowork_url(session_id=sid, task=task)
         except Exception as e:  # noqa: BLE001
-            self.call_from_thread(self._log, Text(f"Cowork failed to launch: {e}", style="red"))
+            self.call_from_thread(self._log, Text(f"Cowork failed to launch: {e}", style=themed("error")))
             return
         import webbrowser
 
@@ -15722,7 +15749,7 @@ class NovaApp(App):
             pass
         self.call_from_thread(
             self._log,
-            Text.assemble(("◆ Nova Cowork ready — ", "bold #7aa2f7"), (url, "underline #7aa2f7")),
+            Text.assemble(("◆ Nova Cowork ready — ", themed("bold primary")), (url, themed("underline primary"))),
         )
 
     def _poll_mcp_connections(self) -> None:
@@ -15802,7 +15829,7 @@ class NovaApp(App):
         cmd_args = text.split(maxsplit=1)[1] if len(text.split(maxsplit=1)) > 1 else None
         project_root = settings.project_root
         if not project_root:
-            self._log(Text("/init requires a project with a .git directory.", style="yellow"))
+            self._log(Text("/init requires a project with a .git directory.", style=themed("warning")))
             return
         nova_md_path = Path(project_root) / ".nova" / "NOVA.md"
         self._log(Text(f"⌕ Initializing NOVA.md for {Path(project_root).name}…", style="bold"))
@@ -15827,14 +15854,14 @@ class NovaApp(App):
             )
             await orchestrator.run()
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"/init failed: {ex}", style="red"))
+            self._log(Text(f"/init failed: {ex}", style=themed("error")))
         finally:
             self.session_state.auto_approve = _prev_auto
             self._turn_active = False
             self._set_status("ready")
 
         if nova_md_path.exists():
-            self._log(Text(f"● NOVA.md ready → {nova_md_path}", style="green"))
+            self._log(Text(f"● NOVA.md ready → {nova_md_path}", style=themed("success")))
 
     async def _run_trace(self, text: str) -> None:
         """Native LangSmith tracing: setup / status / enable / disable / projects / traces."""
@@ -15859,7 +15886,7 @@ class NovaApp(App):
         elif sub in ("status", ""):
             self._trace_status()
         else:
-            self._log(Text(f"Unknown trace subcommand: {sub} (try /trace help)", style="yellow"))
+            self._log(Text(f"Unknown trace subcommand: {sub} (try /trace help)", style=themed("warning")))
 
     async def _trace_enable(self, args: list[str]) -> None:
         """Enable tracing, asking for the environment when no key was given."""
@@ -15887,7 +15914,7 @@ class NovaApp(App):
         cfg = apply_langsmith_env(values)
         if cfg.is_configured():
             t = Text()
-            t.append("● LangSmith tracing enabled\n", style="green")
+            t.append("● LangSmith tracing enabled\n", style=themed("success"))
             t.append(f"  project: {cfg.project_name}\n", style="dim")
             t.append("  new prompts will be traced to this project\n", style="dim")
             self._log(t)
@@ -15895,7 +15922,7 @@ class NovaApp(App):
             self._log(
                 Text(
                     "Failed to enable tracing — LANGSMITH_API_KEY is required.",
-                    style="red",
+                    style=themed("error"),
                 )
             )
 
@@ -15913,7 +15940,7 @@ class NovaApp(App):
         self._log(
             Text(
                 "● LangSmith tracing disabled; this setting will stay off in future sessions.",
-                style="green",
+                style=themed("success"),
             )
         )
 
@@ -15926,7 +15953,7 @@ class NovaApp(App):
         t.append("LangSmith projects\n", style="bold")
         if projects:
             for p in projects[:20]:
-                t.append(f"  {p['name']}", style="cyan")
+                t.append(f"  {p['name']}", style=themed("primary"))
                 t.append(f"  {p['url']}\n", style="dim")
         else:
             t.append("  (none found or tracing not configured)\n", style="dim")
@@ -15950,7 +15977,7 @@ class NovaApp(App):
             for tr in traces[:limit]:
                 created = (tr.get("created_at", "") or "")[:19] or "unknown"
                 inputs = str(tr.get("inputs", {}))[:40]
-                t.append(f"  {tr['name']}", style="cyan")
+                t.append(f"  {tr['name']}", style=themed("primary"))
                 t.append(f"  {created}  {inputs}\n", style="dim")
         else:
             t.append(
@@ -15971,7 +15998,7 @@ class NovaApp(App):
             ("projects", "list LangSmith projects"),
             ("traces [--limit N]", "show recent traces"),
         ):
-            t.append(f"  /trace {name}\n", style="cyan")
+            t.append(f"  /trace {name}\n", style=themed("primary"))
             t.append(f"      {desc}\n", style="dim")
         self._log(t, transcript=True)
 
@@ -15986,14 +16013,14 @@ class NovaApp(App):
             t.append("  langsmith not installed\n", style="dim")
         elif st.get("configured"):
             cfg = get_tracing_config()
-            t.append("  ● enabled\n", style="green")
+            t.append("  ● enabled\n", style=themed("success"))
             t.append(f"  project: {cfg.project_name}\n", style="dim")
             if getattr(cfg, "workspace_id", None):
                 t.append(f"  workspace: {cfg.workspace_id}\n", style="dim")
             t.append("  view: https://smith.langchain.com\n", style="dim")
             t.append("  send a new prompt to create a trace in this project\n", style="dim")
         else:
-            t.append("  ○ not configured\n", style="yellow")
+            t.append("  ○ not configured\n", style=themed("warning"))
             t.append("  run /trace setup to enter the environment\n", style="dim")
         self._log(t, transcript=True)
 
@@ -16017,15 +16044,15 @@ class NovaApp(App):
         cfg = apply_langsmith_env(values)
         t = Text()
         if cfg.is_configured():
-            t.append("● LangSmith tracing enabled\n", style="green")
+            t.append("● LangSmith tracing enabled\n", style=themed("success"))
             t.append(f"  project: {cfg.project_name}\n", style="dim")
             if cfg.endpoint:
                 t.append(f"  endpoint: {cfg.endpoint}\n", style="dim")
             t.append("  view: https://smith.langchain.com\n", style="dim")
             for warning in warnings:
-                t.append(f"  warning: {warning}\n", style="yellow")
+                t.append(f"  warning: {warning}\n", style=themed("warning"))
         else:
-            t.append("● LangSmith tracing is off\n", style="yellow")
+            t.append("● LangSmith tracing is off\n", style=themed("warning"))
             if not os.environ.get("LANGSMITH_API_KEY"):
                 t.append("  an API key is required to trace\n", style="dim")
         self._log(t, transcript=True)
@@ -16047,7 +16074,7 @@ class NovaApp(App):
             run_id = parts[2]
             matches = [p for p in _list_runs(runs_dir) if p.name.startswith(run_id)]
             if not matches:
-                self._log(Text(f"No run matching '{run_id}'", style="red"))
+                self._log(Text(f"No run matching '{run_id}'", style=themed("error")))
                 return
             run_dir = matches[0]
             t = Text()
@@ -16069,7 +16096,7 @@ class NovaApp(App):
             import re as _re
 
             if len(parts) < 3:
-                self._log(Text("Usage: /log grep <pattern>", style="red"))
+                self._log(Text("Usage: /log grep <pattern>", style=themed("error")))
                 return
             pattern = parts[2]
             limit = 50
@@ -16082,7 +16109,7 @@ class NovaApp(App):
             try:
                 rx = _re.compile(pattern, _re.IGNORECASE)
             except _re.error as e:
-                self._log(Text(f"Invalid pattern: {e}", style="red"))
+                self._log(Text(f"Invalid pattern: {e}", style=themed("error")))
                 return
 
             def _scan() -> tuple[Text, int]:
@@ -16198,7 +16225,7 @@ class NovaApp(App):
 
             model = getattr(self.session_state, "_model", None)
             if model is None:
-                self._log(Text("Plan mode needs a model; none configured.", style="red"))
+                self._log(Text("Plan mode needs a model; none configured.", style=themed("error")))
                 return False
             plan_agent, plan_backend = create_plan_agent_with_config(
                 model=model,
@@ -16221,7 +16248,7 @@ class NovaApp(App):
             self.session_state.plan_backend = plan_backend
             return True
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"Plan mode failed: {ex}", style="red"))
+            self._log(Text(f"Plan mode failed: {ex}", style=themed("error")))
             self.session_state.plan_mode_enabled = False
             self._update_mode_badge()
             return False
@@ -16260,7 +16287,7 @@ class NovaApp(App):
                     transcript.reset_scrollback()
                 await transcript.remove_children()
                 self._show_home_banner()
-                self._log(Text("● Plan approved — starting fresh execution…", style="cyan"))
+                self._log(Text("● Plan approved — starting fresh execution…", style=themed("primary")))
                 _tid = getattr(self.session_state, "thread_id", "?")
                 from novacode_cli.agents.plan_execution import (
                     activate_plan_todo_guard,
@@ -16282,7 +16309,7 @@ class NovaApp(App):
                     self._log(
                         Text(
                             f"Could not initialize the approved plan checklist: {type(ex).__name__}",
-                            style="red",
+                            style=themed("error"),
                         )
                     )
                     return
@@ -16319,7 +16346,7 @@ class NovaApp(App):
                         self._log(
                             Text(
                                 f"Plan execution ended with {len(remaining)} open item(s).",
-                                style="yellow",
+                                style=themed("warning"),
                             )
                         )
                 except Exception:  # noqa: BLE001 — a state read must not replace the turn result
@@ -16403,7 +16430,7 @@ class NovaApp(App):
         if choice != 0:
             return False
         self._log(
-            Text(f"Installing {planner.NAME}: {' '.join(planner.install_command())}", style="cyan")
+            Text(f"Installing {planner.NAME}: {' '.join(planner.install_command())}", style=themed("primary"))
         )
         self._set_status(f"installing {planner.NAME}…")
         try:
@@ -16420,11 +16447,11 @@ class NovaApp(App):
                 Text(
                     f"{planner.NAME} was not found after the installer ran. Install it by hand "
                     f"({planner.DOCS_URL}), then retry {planner.COMMAND}.",
-                    style="red",
+                    style=themed("error"),
                 )
             )
             return False
-        self._log(Text(f"● {planner.NAME} installed. {planner.LOGIN_HINT}", style="green"))
+        self._log(Text(f"● {planner.NAME} installed. {planner.LOGIN_HINT}", style=themed("success")))
         return False
 
     async def _planner_card(
@@ -16493,7 +16520,7 @@ class NovaApp(App):
                 Text(
                     f"{name} is not installed. Run {reviewer.COMMAND} once to install it, "
                     f"or see {reviewer.DOCS_URL}.",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
             return
@@ -16505,7 +16532,7 @@ class NovaApp(App):
         if focus.lower() == "resume":
             saved = planner_usage.interrupted(command, root)
             if not saved:
-                self._log(Text(f"No interrupted {name} review to resume here.", style="yellow"))
+                self._log(Text(f"No interrupted {name} review to resume here.", style=themed("warning")))
                 return
             session, prompt = saved["session"], saved["task"]
             ask = (
@@ -16535,7 +16562,7 @@ class NovaApp(App):
             )
         except asyncio.CancelledError:
             if planner_usage.interrupted(command, root):
-                self._log(Text(f"{name} stopped. {resume_hint}", style="yellow"))
+                self._log(Text(f"{name} stopped. {resume_hint}", style=themed("warning")))
                 self._remote_send(f"◆ {name} stopped. {resume_hint}")
             raise
         finally:
@@ -16544,7 +16571,7 @@ class NovaApp(App):
             settle("stopped" if turn is None or turn.error else "reviewed")
         if turn.error:
             hint = f"\n{resume_hint}" if planner_usage.interrupted(command, root) else ""
-            self._log(Text(f"{command} stopped: {turn.error}{hint}", style="red"))
+            self._log(Text(f"{command} stopped: {turn.error}{hint}", style=themed("error")))
             return
         planner_usage.forget_session(command, root)
         self._remote_send(f"◆ {name} finished its review. Nova is checking the findings…")
@@ -16598,7 +16625,7 @@ class NovaApp(App):
                 Text(
                     f"Usage: {planner.COMMAND} <what to build or change>, or "
                     f"{planner.COMMAND} resume to continue an interrupted planning",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
             return
@@ -16607,7 +16634,7 @@ class NovaApp(App):
         if task.lower() == "resume":
             saved = planner_usage.interrupted(planner.COMMAND, root)
             if not saved:
-                self._log(Text(f"No interrupted {name} planning to resume here.", style="yellow"))
+                self._log(Text(f"No interrupted {name} planning to resume here.", style=themed("warning")))
                 return
             session, task = saved["session"], saved["task"]
             prompt = (
@@ -16634,7 +16661,7 @@ class NovaApp(App):
                 )
             except asyncio.CancelledError:
                 if planner_usage.interrupted(planner.COMMAND, root):
-                    self._log(Text(f"{name} stopped. {resume_hint}", style="yellow"))
+                    self._log(Text(f"{name} stopped. {resume_hint}", style=themed("warning")))
                     self._remote_send(f"◆ {name} stopped. {resume_hint}")
                 raise
             finally:
@@ -16651,7 +16678,7 @@ class NovaApp(App):
                 hint = (
                     f"\n{resume_hint}" if planner_usage.interrupted(planner.COMMAND, root) else ""
                 )
-                self._log(Text(f"{planner.COMMAND} stopped: {turn.error}{hint}", style="red"))
+                self._log(Text(f"{planner.COMMAND} stopped: {turn.error}{hint}", style=themed("error")))
                 return
             session = turn.session_id
             if turn.text:
@@ -16660,7 +16687,7 @@ class NovaApp(App):
                 answers = await self._ask_planner_questions(planner, turn)
                 if answers is None:
                     planner_usage.forget_session(planner.COMMAND, root)
-                    self._log(Text("Planning ended; nothing was changed.", style="yellow"))
+                    self._log(Text("Planning ended; nothing was changed.", style=themed("warning")))
                     return
                 prompt = answers
                 continue
@@ -16680,7 +16707,7 @@ class NovaApp(App):
                     if saved:
                         self._log(Text(f"Plan saved to {saved}", style="dim"))
                 except OSError:
-                    self._log(Text("The approved plan could not be saved to disk.", style="yellow"))
+                    self._log(Text("The approved plan could not be saved to disk.", style=themed("warning")))
                 if choice == "auto":
                     # Scoped to this plan's run, as in the /plan approval handler.
                     if not getattr(self.session_state, "auto_approve", False):
@@ -16692,7 +16719,7 @@ class NovaApp(App):
             feedback = await self._ask_planner(planner, f"What should {name} change in the plan?")
             if feedback is None:
                 planner_usage.forget_session(planner.COMMAND, root)
-                self._log(Text("Planning ended; nothing was changed.", style="yellow"))
+                self._log(Text("Planning ended; nothing was changed.", style=themed("warning")))
                 return
             prompt = f"Revise the plan as follows, then give it again and end with PLAN_READY:\n\n{feedback}"
 
@@ -16713,7 +16740,7 @@ class NovaApp(App):
             self._log(
                 Text(
                     f"Plan mode: {'enabled' if enabled else 'disabled'}",
-                    style="cyan" if enabled else "dim",
+                    style=themed("primary") if enabled else "dim",
                 ),
                 transcript=True,
             )
@@ -16758,7 +16785,7 @@ class NovaApp(App):
 
         if result.action == "clear":
             self._update_mode_badge()
-            self._log(Text("Goal cleared.", style="yellow"))
+            self._log(Text("Goal cleared.", style=themed("warning")))
             await self._save_session()
             return
 
@@ -16801,7 +16828,7 @@ class NovaApp(App):
         try:
             agent = self._get_btw_agent()
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"↩ btw: could not start web-search agent — {ex}", style="red"))
+            self._log(Text(f"↩ btw: could not start web-search agent — {ex}", style=themed("error")))
             return
 
         thread_id = f"btw-{uuid.uuid4().hex[:12]}"
@@ -16860,7 +16887,7 @@ class NovaApp(App):
             indicator.remove()
             return
         except Exception as ex:  # noqa: BLE001
-            indicator.update(Text(f"↩ btw failed: {ex}", style="red"))
+            indicator.update(Text(f"↩ btw failed: {ex}", style=themed("error")))
             return
 
         # Replace the "thinking" indicator with the finished answer card.
@@ -16911,7 +16938,7 @@ class NovaApp(App):
                     f"Could not check for updates: {status.error}"
                     if status.error
                     else "Nova is up to date.",
-                    style="yellow" if status.error else "dim",
+                    style=themed("warning") if status.error else "dim",
                 )
             )
 
@@ -17004,7 +17031,7 @@ class NovaApp(App):
             self._log(Text("Usage: /computer start|preview|pause|resume|stop|status"))
             return
         if action == "start" and self._sandbox_id:
-            self._log(Text("Computer controls require a local Nova session.", style="yellow"))
+            self._log(Text("Computer controls require a local Nova session.", style=themed("warning")))
             return
         sid = self.session_state.session_id or self.session_state.thread_id
         try:
@@ -17032,7 +17059,7 @@ class NovaApp(App):
                 message += ". Ask Nova to use its computer; /computer preview opens the live view."
             self._log(Text(message), transcript=True)
         except Exception as exc:
-            self._log(Text(f"Computer: {exc}", style="yellow"))
+            self._log(Text(f"Computer: {exc}", style=themed("warning")))
         finally:
             from novacode_cli.tui.windows_input import restore_input_mode
 
@@ -17050,7 +17077,7 @@ class NovaApp(App):
             await self._prepare_update_restart()
         except Exception as error:  # noqa: BLE001 — keep the current installation/session usable
             logger.exception("Update preparation failed")
-            self._log(Text(f"Update not started: {error}", style="red"))
+            self._log(Text(f"Update not started: {error}", style=themed("error")))
         finally:
             self._update_preparing = False
             from novacode_cli import updates
@@ -17084,7 +17111,7 @@ class NovaApp(App):
         try:
             await asyncio.to_thread(check_update_blockers, ignore_pids=owned)
         except (OSError, ValueError) as error:
-            self._log(Text(f"Update not started: {error}", style="yellow"))
+            self._log(Text(f"Update not started: {error}", style=themed("warning")))
             return
 
         running = self._turn_running()
@@ -17107,7 +17134,7 @@ class NovaApp(App):
                 self._log(
                     Text(
                         "Update not started: the turn is still stopping. Retry /update once it stops.",
-                        style="yellow",
+                        style=themed("warning"),
                     )
                 )
                 return
@@ -17116,7 +17143,7 @@ class NovaApp(App):
             self._log(
                 Text(
                     "Update not started: could not save the session. Retry /save, then /update.",
-                    style="red",
+                    style=themed("error"),
                 )
             )
             return
@@ -17160,7 +17187,7 @@ class NovaApp(App):
                 agent_dir=agent_dir,
             )
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"/compact failed: {ex}", style="red"))
+            self._log(Text(f"/compact failed: {ex}", style=themed("error")))
             return
         finally:
             self._turn_active = False
@@ -17191,7 +17218,7 @@ class NovaApp(App):
                 # `learnings` is the summary text itself, written as ONE memory
                 # entry — counting its newlines reported "42 learnings" for a
                 # 42-line summary, which overstated what was saved.
-                body.append("◈ summary preserved to memory\n", style="green")
+                body.append("◈ summary preserved to memory\n", style=themed("success"))
             body_widgets = [Static(body)]
             if summary:
                 body_widgets.append(Static(Markdown(summary)))
@@ -17213,21 +17240,21 @@ class NovaApp(App):
             self._log(
                 Text(
                     f"Compaction skipped: {getattr(result, 'error', '') or 'unknown'}",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
 
     async def _run_save(self) -> None:
         """Manually persist the session (native confirmation)."""
         if self.session_manager is None:
-            self._log(Text("Session saving is unavailable.", style="yellow"))
+            self._log(Text("Session saving is unavailable.", style=themed("warning")))
             return
         await self._save_session()
         sid = str(getattr(self.session_state, "session_id", "") or "")[:8]
         self._log(
             Text(
                 f"● Session saved — resume with:  nova --continue {sid}",
-                style="green",
+                style=themed("success"),
             )
         )
 
@@ -17352,7 +17379,7 @@ class NovaApp(App):
         self._log(
             Text(
                 "● Started a new chat" + (" — previous conversation saved." if saved else "."),
-                style="green",
+                style=themed("success"),
             )
         )
         return True
@@ -17754,7 +17781,7 @@ class NovaApp(App):
         self._refresh_status()
         if tiny:
             self._set_nova_indicator(
-                "! terminal too small — enlarge the window", style="yellow", auto_clear=4.0
+                "! terminal too small — enlarge the window", style=themed("warning"), auto_clear=4.0
             )
 
     async def _run_learning(self, text: str) -> None:
@@ -17801,7 +17828,7 @@ class NovaApp(App):
                 )
                 self._log(Text(result), transcript=True)
             except (ValueError, OSError) as error:
-                self._log(Text(str(error), style="red"))
+                self._log(Text(str(error), style=themed("error")))
             return
 
         if arg.startswith("evaluate"):
@@ -17811,7 +17838,7 @@ class NovaApp(App):
 
             reference = arg.removeprefix("evaluate").strip()
             if not reference:
-                self._log(Text("Usage: /learning evaluate <id@revision>", style="yellow"))
+                self._log(Text("Usage: /learning evaluate <id@revision>", style=themed("warning")))
                 return
             self.notify(f"Evaluating {reference}…", timeout=4)
             try:
@@ -17822,7 +17849,7 @@ class NovaApp(App):
                 )
                 self._log(Text(result), transcript=True)
             except (ValueError, OSError) as error:
-                self._log(Text(str(error), style="red"))
+                self._log(Text(str(error), style=themed("error")))
             return
 
         if arg in ("auto on", "auto off"):
@@ -17834,7 +17861,7 @@ class NovaApp(App):
                     "wait for /learning review."
                     if arg == "auto on"
                     else "● New skills, wiki lessons and prompt changes will wait for /learning review.",
-                    style="green",
+                    style=themed("success"),
                 )
             )
             return
@@ -17845,10 +17872,10 @@ class NovaApp(App):
             t.append("Nova Learning (Hermes)\n", style="bold")
             t.append("Status: ", style="dim")
             t.append(
-                "on\n" if current else "off\n", style="bold green" if current else "bold yellow"
+                "on\n" if current else "off\n", style=themed("bold success") if current else themed("bold warning")
             )
             t.append("Auto-approve generated skills: ", style="dim")
-            t.append("on\n" if auto else "off\n", style="bold green" if auto else "bold yellow")
+            t.append("on\n" if auto else "off\n", style=themed("bold success") if auto else themed("bold warning"))
             t.append(
                 "\nWhen on, Nova reviews completed coding tasks and extracts\n"
                 "proposals for review. Approve a displayed revision to activate it.\n",
@@ -17864,7 +17891,7 @@ class NovaApp(App):
 
         if arg not in ("on", "off"):
             self._log(
-                Text(f"Invalid option '{arg}'. Usage: /learning <on|off|status>", style="red")
+                Text(f"Invalid option '{arg}'. Usage: /learning <on|off|status>", style=themed("error"))
             )
             return
 
@@ -17876,7 +17903,7 @@ class NovaApp(App):
         cfg.set_learning_enabled(want)
         t = Text(
             f"● Nova learning {'enabled' if want else 'disabled'} and saved to config.\n",
-            style="green",
+            style=themed("success"),
         )
 
         applied = False
@@ -17889,12 +17916,12 @@ class NovaApp(App):
                 self.backend = new_backend
                 applied = True
             except Exception as e:  # noqa: BLE001
-                t.append(f"! Could not apply to the running session: {e}\n", style="yellow")
+                t.append(f"! Could not apply to the running session: {e}\n", style=themed("warning"))
 
         if applied:
             t.append(
                 "● Applied to this session." if want else "● Stopped for this session.",
-                style="green",
+                style=themed("success"),
             )
         else:
             t.append("Takes effect on restart.", style="dim")
@@ -17958,7 +17985,7 @@ class NovaApp(App):
         from novacode_cli.tui.statusline_screen import StatusLineScreen
 
         if len(text.split()) > 1:
-            self._log(Text("Usage: /statusline", style="yellow"))
+            self._log(Text("Usage: /statusline", style=themed("warning")))
             return
         selected = await self.push_screen_wait(
             StatusLineScreen(self._statusline_fields, self._statusline_preview)
@@ -18047,7 +18074,7 @@ class NovaApp(App):
             t = Text()
             t.append("Reasoning Effort Configuration\n", style="bold")
             t.append(f"Current: ", style="dim")
-            t.append(f"{current}\n", style="bold cyan")
+            t.append(f"{current}\n", style=themed("bold primary"))
             t.append("\nUsage: /effort <low|medium|high|xhigh|max|off|default>\n", style="dim")
             t.append(
                 reasoning_setting_note(
@@ -18065,7 +18092,7 @@ class NovaApp(App):
                 Text(
                     f"Invalid effort level '{args}'. "
                     "Choose: low, medium, high, xhigh, max, off, default",
-                    style="red",
+                    style=themed("error"),
                 )
             )
             return
@@ -18077,7 +18104,7 @@ class NovaApp(App):
                 if val == "default"
                 else f"● Reasoning effort set to '{val}' and saved to config.\n"
             ),
-            style="green",
+            style=themed("success"),
         )
 
         # Hot-swap the model
@@ -18105,14 +18132,14 @@ class NovaApp(App):
                         pass
                 self._reasoning_effort = None if val == "default" else val
                 self._status_tail = None
-                t.append("● Applied to the current model.\n", style="green")
+                t.append("● Applied to the current model.\n", style=themed("success"))
                 t.append(
                     reasoning_setting_note(
                         self._model_provider, self.model_name, self._reasoning_effort
                     )
                 )
             except Exception as e:
-                t.append(f"! Could not recreate model dynamically: {e}", style="yellow")
+                t.append(f"! Could not recreate model dynamically: {e}", style=themed("warning"))
                 t.append(
                     "\nThe change will take effect on next model switch or restart.", style="dim"
                 )
@@ -18145,7 +18172,7 @@ class NovaApp(App):
                 t.append("  (none — /steer <instruction> to add)\n", style="dim")
             else:
                 for i, si in enumerate(instr, 1):
-                    t.append(f"  {i}. ", style="cyan")
+                    t.append(f"  {i}. ", style=themed("primary"))
                     t.append(f"{si.label}: {si.instruction}\n", style="dim")
             self._log(t, transcript=True)
             return
@@ -18156,16 +18183,16 @@ class NovaApp(App):
             # do not requeue to _deferred_prompts (that is _clear_live_steers'
             # turn-end behavior, which would resurrect them as new turns).
             self._live_steers.clear()
-            self._log(Text(f"Cleared {n} steering instruction(s).", style="green"))
+            self._log(Text(f"Cleared {n} steering instruction(s).", style=themed("success")))
             return
         m = re.match(r"(?:remove|rm|del|delete)\s+(\d+)", args, re.IGNORECASE)
         if m:
             idx = int(m.group(1)) - 1
             if 0 <= idx < len(instr):
                 removed = instr.pop(idx)
-                self._log(Text(f"Removed: {removed.label}", style="green"))
+                self._log(Text(f"Removed: {removed.label}", style=themed("success")))
             else:
-                self._log(Text(f"Invalid index {idx + 1}.", style="yellow"))
+                self._log(Text(f"Invalid index {idx + 1}.", style=themed("warning")))
             return
         label = classify_instruction(args)
         instr.append(SteeringInstruction(label=label, instruction=args))
@@ -18173,7 +18200,7 @@ class NovaApp(App):
             Text(
                 f"● Added steering [{label}]: {args}\n"
                 f"  {len(instr)} active — injected into every turn.",
-                style="green",
+                style=themed("success"),
             )
         )
 
@@ -18191,7 +18218,7 @@ class NovaApp(App):
                 if n.action_id and not n.dismissed:
                     ss.resolve_approval(n.action_id, approve=False)
             n = ss.clear_notifications()
-            self._log(Text(f"Cleared {n} notification(s).", style="green"))
+            self._log(Text(f"Cleared {n} notification(s).", style=themed("success")))
             self._refresh_status()
             return
         if sub in ("dismiss", "rm", "ack") and len(ap) > 1:
@@ -18199,11 +18226,11 @@ class NovaApp(App):
             n = self._find_notification(ss, nid)
             if n and n.action_id and not n.dismissed:
                 ss.resolve_approval(n.action_id, approve=False)
-                self._log(Text(f"Dismissed {nid} (rejected approval).", style="green"))
+                self._log(Text(f"Dismissed {nid} (rejected approval).", style=themed("success")))
             elif ss.dismiss_notification(nid):
-                self._log(Text(f"Dismissed {nid}", style="green"))
+                self._log(Text(f"Dismissed {nid}", style=themed("success")))
             else:
-                self._log(Text(f"Notification {nid} not found", style="yellow"))
+                self._log(Text(f"Notification {nid} not found", style=themed("warning")))
             self._refresh_status()
             return
         if sub == "approve" and len(ap) > 1:
@@ -18211,14 +18238,14 @@ class NovaApp(App):
             n = self._find_notification(ss, nid)
             if n and n.action_id and not n.dismissed:
                 if ss.resolve_approval(n.action_id, approve=True):
-                    self._log(Text(f"Approved {nid}.", style="green"))
+                    self._log(Text(f"Approved {nid}.", style=themed("success")))
                 else:
-                    self._log(Text(f"Approval {nid} already resolved.", style="yellow"))
+                    self._log(Text(f"Approval {nid} already resolved.", style=themed("warning")))
             else:
                 self._log(
                     Text(
                         f"Notification {nid} not found or has no pending approval.",
-                        style="yellow",
+                        style=themed("warning"),
                     )
                 )
             self._refresh_status()
@@ -18226,11 +18253,11 @@ class NovaApp(App):
 
         notes = list(ss.notifications)
         colors = {
-            "info": "cyan",
-            "success": "green",
-            "warning": "yellow",
-            "error": "red",
-            "approval": "magenta",
+            "info": themed("primary"),
+            "success": themed("success"),
+            "warning": themed("warning"),
+            "error": themed("error"),
+            "approval": themed("accent"),
         }
         pending = ss.pending_approval_count()
         title = f"Notifications ({ss.unread_notification_count()} unread"
@@ -18366,7 +18393,7 @@ class NovaApp(App):
             )
         except (CIFixError, OSError, ValueError, KeyError, TypeError) as exc:
             # Unexpected gh output must end the command, not the app.
-            self._log(Text(f"/ci-fix: {exc}", style="red"))
+            self._log(Text(f"/ci-fix: {exc}", style=themed("error")))
             return
         await self._stream_prompt(prompt)
 
@@ -18512,10 +18539,10 @@ class NovaApp(App):
         if sub == "auto":
             choice = (parts[2:3] or [""])[0].lower()
             if choice not in {"on", "off"}:
-                self._log(Text("Usage: /dream auto on|off", style="yellow"))
+                self._log(Text("Usage: /dream auto on|off", style=themed("warning")))
                 return
             NovaConfig().set("auto_dream", choice == "on")
-            self._log(Text(f"Automatic dreaming {choice}.", style="green"))
+            self._log(Text(f"Automatic dreaming {choice}.", style=themed("success")))
             return
         if sub == "status":
             report = await asyncio.to_thread(gates.check_gates, agent_dir, sessions_dir)
@@ -18523,13 +18550,13 @@ class NovaApp(App):
             self._log(self._dream_status(report, auto=auto), transcript=True)
             return
         if sub:
-            self._log(Text("Usage: /dream · /dream status · /dream auto on|off", style="yellow"))
+            self._log(Text("Usage: /dream · /dream status · /dream auto on|off", style=themed("warning")))
             return
 
         # Manual: the user asked, so only the lock gate applies.
         lock = gates.DreamLock(agent_dir)
         if not await asyncio.to_thread(lock.acquire):
-            self._log(Text("A dream is already running; try again when it finishes.", "yellow"))
+            self._log(Text("A dream is already running; try again when it finishes.", themed("warning")))
             return
         try:
             await self._run_dream_now(agent_dir)
@@ -18561,7 +18588,7 @@ class NovaApp(App):
         out = Text("∴ Dream gates", style="bold")
         out.append(f"   automatic dreaming {'on' if auto else 'off'}\n", style="dim")
         for ok, line in rows:
-            out.append("  ✓ " if ok else "  ○ ", style="green" if ok else "dim")
+            out.append("  ✓ " if ok else "  ○ ", style=themed("success") if ok else "dim")
             out.append(line + "\n", style="" if ok else "dim")
         verdict = (
             "all three pass: the next session start will dream"
@@ -18614,7 +18641,7 @@ class NovaApp(App):
 
         model = getattr(self.session_state, "_model", None)
         if model is None:
-            self._log(Text("Dream stopped: the active model is unavailable.", style="yellow"))
+            self._log(Text("Dream stopped: the active model is unavailable.", style=themed("warning")))
             return None
         if agent_dir is None:
             agent_dir, _ = self._dream_dirs()
@@ -18640,13 +18667,13 @@ class NovaApp(App):
                 if isinstance(event, AssistantMessage):
                     report.append(event.text)
                 elif isinstance(event, Error):
-                    self._log(Text(f"Dream stopped: {event.message[:200]}", style="yellow"))
+                    self._log(Text(f"Dream stopped: {event.message[:200]}", style=themed("warning")))
                     return None
                 elif isinstance(event, Done):
                     completed = True
                     break
             if not completed:
-                self._log(Text("Dream stopped before completion.", style="yellow"))
+                self._log(Text("Dream stopped before completion.", style=themed("warning")))
                 return None
             result = "\n".join(report) or "Dream completed without a semantic proposal."
             self._log(Text(result), transcript=True)
@@ -18689,7 +18716,7 @@ class NovaApp(App):
         except Exception as exc:  # noqa: BLE001 - a background dream must never disturb a session
             logger.warning("Auto-dream failed", exc_info=True)
             if line.is_mounted:
-                line.update(Text(f"∴ The background dream stopped: {exc}", style="yellow"))
+                line.update(Text(f"∴ The background dream stopped: {exc}", style=themed("warning")))
         finally:
             await asyncio.to_thread(lock.release)
 
@@ -18731,7 +18758,7 @@ class NovaApp(App):
                 report.append(event.text)
             elif isinstance(event, Error):
                 # Not recorded: the gates stay open so the next start retries.
-                return "", Text(f"∴ The background dream stopped: {event.message[:200]}", "yellow")
+                return "", Text(f"∴ The background dream stopped: {event.message[:200]}", themed("warning"))
             elif isinstance(event, Done):
                 break
         summary = " ".join((report[-1] if report else "").split())[:240]
@@ -18756,7 +18783,7 @@ class NovaApp(App):
                 _reset_index,
             )
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"Code search unavailable: {ex}", style="yellow"))
+            self._log(Text(f"Code search unavailable: {ex}", style=themed("warning")))
             return
         if not _is_semble_available():
             from novacode_cli.install_commands import missing_package
@@ -18764,7 +18791,7 @@ class NovaApp(App):
             self._log(
                 Text(
                     f"Code search is not available: {missing_package('semble')}",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
             return
@@ -18779,11 +18806,11 @@ class NovaApp(App):
             _reset_index()
             idx = await asyncio.to_thread(_get_index, workspace)
             if idx is not None:
-                self._log(Text(f"● Code search index rebuilt for {workspace}", style="green"))
+                self._log(Text(f"● Code search index rebuilt for {workspace}", style=themed("success")))
             else:
-                self._log(Text("Failed to build code search index.", style="red"))
+                self._log(Text("Failed to build code search index.", style=themed("error")))
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"Reindex failed: {ex}", style="red"))
+            self._log(Text(f"Reindex failed: {ex}", style=themed("error")))
         finally:
             self._turn_active = False
             self._set_status("ready")
@@ -18794,7 +18821,7 @@ class NovaApp(App):
         args = parts[1].strip() if len(parts) > 1 else ""
         it = self.image_tracker
         if it is None:
-            self._log(Text("Image tracking not available.", style="yellow"))
+            self._log(Text("Image tracking not available.", style=themed("warning")))
             return
         arg_parts = args.split(maxsplit=1)
         sub = arg_parts[0].lower() if arg_parts else ""
@@ -18810,7 +18837,7 @@ class NovaApp(App):
                 )
             else:
                 for img in images:
-                    t.append(f"  {img['id']}", style="cyan")
+                    t.append(f"  {img['id']}", style=themed("primary"))
                     t.append(
                         f"  {img['format'].upper()}  {img['size_kb']:.1f} KB  "
                         f"{img['placeholder']}\n",
@@ -18824,19 +18851,19 @@ class NovaApp(App):
             return
         if sub == "remove":
             if len(arg_parts) < 2:
-                self._log(Text("Usage: /images remove <id>", style="red"))
+                self._log(Text("Usage: /images remove <id>", style=themed("error")))
                 return
             image_id = arg_parts[1].strip()
             if not image_id.startswith("image-"):
                 image_id = f"image-{image_id}"
             if it.remove_image(image_id):
-                self._log(Text(f"Removed {image_id}", style="green"))
+                self._log(Text(f"Removed {image_id}", style=themed("success")))
             else:
                 avail = ", ".join(i["id"] for i in it.list_images())
                 msg = f"Image not found: {image_id}"
                 if avail:
                     msg += f" (available: {avail})"
-                self._log(Text(msg, style="red"))
+                self._log(Text(msg, style=themed("error")))
             return
         if sub == "clear":
             count = it.count
@@ -18844,9 +18871,9 @@ class NovaApp(App):
                 self._log(Text("No images to clear.", style="dim"))
             else:
                 it.clear()
-                self._log(Text(f"Cleared {count} image(s) from conversation.", style="green"))
+                self._log(Text(f"Cleared {count} image(s) from conversation.", style=themed("success")))
             return
-        self._log(Text("Usage: /images [list | remove <id> | clear]", style="red"))
+        self._log(Text("Usage: /images [list | remove <id> | clear]", style=themed("error")))
 
     async def _run_files(self) -> None:
         """Native /files: session read/write summary from the file tracker."""
@@ -18861,13 +18888,13 @@ class NovaApp(App):
             style="dim",
         )
         if getattr(tr, "rejected_edits", 0):
-            t.append(f"  rejected edits (unread files): {tr.rejected_edits}\n", style="red")
+            t.append(f"  rejected edits (unread files): {tr.rejected_edits}\n", style=themed("error"))
         if tr.files_read:
             t.append("\nRecently read\n", style="bold")
             for path in tr.read_order[-15:]:
                 rec = tr.files_read[path]
                 disp = path if len(path) <= 60 else "..." + path[-57:]
-                t.append(f"  {disp}", style="cyan")
+                t.append(f"  {disp}", style=themed("primary"))
                 t.append(f"  ({rec.line_count} lines)\n", style="dim")
         if tr.files_written:
             t.append("\nRecently modified\n", style="bold")
@@ -18877,7 +18904,7 @@ class NovaApp(App):
                 ops = ", ".join(r.operation for r in recs[-3:])
                 if len(recs) > 3:
                     ops = f"({len(recs)}x) " + ops
-                t.append(f"  {disp}", style="yellow")
+                t.append(f"  {disp}", style=themed("warning"))
                 t.append(f"  {ops}\n", style="dim")
         self._log(t, transcript=True)
 
@@ -18904,7 +18931,7 @@ class NovaApp(App):
                     Text(
                         "Could not auto-detect test framework. "
                         "Specify one: /tests pytest  or  /tests npm test",
-                        style="yellow",
+                        style=themed("warning"),
                     )
                 )
                 return
@@ -18958,7 +18985,7 @@ class NovaApp(App):
             t = Text()
             t.append(
                 "● Tests passed\n" if result.success else "✖ Tests failed\n",
-                style="green" if result.success else "red",
+                style=themed("success") if result.success else themed("error"),
             )
             stats = []
             if result.tests_run is not None:
@@ -18972,11 +18999,11 @@ class NovaApp(App):
             if stats:
                 t.append("  " + ", ".join(stats) + "\n", style="dim")
             if result.error:
-                t.append(f"  error: {result.error}\n", style="red")
+                t.append(f"  error: {result.error}\n", style=themed("error"))
             self._log(t, transcript=True)
             self._notify_test_result(result)
         except Exception as ex:  # noqa: BLE001
-            self._log(Text(f"Test run failed: {ex}", style="red"))
+            self._log(Text(f"Test run failed: {ex}", style=themed("error")))
         finally:
             with pending_lock:
                 output_closed = True
@@ -19028,7 +19055,7 @@ class NovaApp(App):
                 self._log(
                     Text(
                         (f"● Killed process {pid}" if ok else f"No process with PID {pid}"),
-                        style="green" if ok else "yellow",
+                        style=themed("success") if ok else themed("warning"),
                     )
                 )
                 return
@@ -19038,14 +19065,14 @@ class NovaApp(App):
             self._log(
                 Text(
                     f"● Killed process '{arg}'" if ok else f"No process named '{arg}'",
-                    style="green" if ok else "yellow",
+                    style=themed("success") if ok else themed("warning"),
                 )
             )
             return
 
         processes = manager.list_processes(alive_only=True)
         if not processes:
-            self._log(Text("No managed processes running.", style="yellow"))
+            self._log(Text("No managed processes running.", style=themed("warning")))
             return
         opts = [f"[{p.pid}] {p.name}" + (f" (port {p.port})" if p.port else "") for p in processes]
         idx = await self.push_screen_wait(PickScreen("Kill which process?", opts))
@@ -19059,7 +19086,7 @@ class NovaApp(App):
                         if ok
                         else "Failed to kill process"
                     ),
-                    style="green" if ok else "red",
+                    style=themed("success") if ok else themed("error"),
                 )
             )
 
@@ -19074,7 +19101,7 @@ class NovaApp(App):
         from novacode_cli import rewind
 
         if self._turn_active:
-            self._log(Text("Stop the running turn first (Esc), then /rewind.", style="yellow"))
+            self._log(Text("Stop the running turn first (Esc), then /rewind.", style=themed("warning")))
             return
         agent, _ = self._active_agent()
         thread_id = self.session_state.thread_id
@@ -19082,12 +19109,12 @@ class NovaApp(App):
         try:
             state = await self._read_state(agent, config, timeout=15.0)
         except Exception as exc:  # noqa: BLE001
-            self._log(Text(f"/rewind could not read the conversation: {exc}", style="red"))
+            self._log(Text(f"/rewind could not read the conversation: {exc}", style=themed("error")))
             return
         messages = list((state.values or {}).get("messages", []))
         turns = rewind.user_turns(messages)[-20:][::-1]  # newest first
         if not turns:
-            self._log(Text("Nothing to rewind to yet.", style="yellow"))
+            self._log(Text("Nothing to rewind to yet.", style=themed("warning")))
             return
 
         changed = [
@@ -19135,7 +19162,7 @@ class NovaApp(App):
             try:
                 await self._set_conversation(agent, config, state, messages[:index])
             except Exception as exc:  # noqa: BLE001
-                self._log(Text(f"/rewind failed; nothing was changed: {exc}", style="red"))
+                self._log(Text(f"/rewind failed; nothing was changed: {exc}", style=themed("error")))
                 return
         restored = await asyncio.to_thread(rewind.restore, thread_id, files) if code else []
 
@@ -19147,7 +19174,7 @@ class NovaApp(App):
         if code:
             parts.append(f"{len(restored)} file(s) restored")
         self._log(
-            Text(f"⟲ Rewound to before “{label(said, {})}”: " + ", ".join(parts), style="green")
+            Text(f"⟲ Rewound to before “{label(said, {})}”: " + ", ".join(parts), style=themed("success"))
         )
 
     async def _set_conversation(
@@ -19196,13 +19223,13 @@ class NovaApp(App):
     async def _history_tree(self) -> HistoryTree | None:
         """This session's tree, synced with the conversation as it is right now."""
         if self.session_manager is None:
-            self._log(Text("Session history is off for this run.", style="yellow"))
+            self._log(Text("Session history is off for this run.", style=themed("warning")))
             return None
         await self._save_session()
         sid = self.session_state.session_id
         tree = await asyncio.to_thread(self.session_manager.history_tree, sid)
         if not tree.nodes:
-            self._log(Text("Nothing in this session's history yet.", style="yellow"))
+            self._log(Text("Nothing in this session's history yet.", style=themed("warning")))
             return None
         return tree
 
@@ -19216,7 +19243,7 @@ class NovaApp(App):
         from novacode_cli.tui.history_tree_screen import HistoryTreeScreen
 
         if self._turn_active:
-            self._log(Text("Stop the running turn first (Esc), then /tree.", style="yellow"))
+            self._log(Text("Stop the running turn first (Esc), then /tree.", style=themed("warning")))
             return
         tree = await self._history_tree()
         if tree is None:
@@ -19238,12 +19265,12 @@ class NovaApp(App):
             state = await self._read_state(agent, config, timeout=15.0)
             await self._set_conversation(agent, config, state, kept)
         except Exception as exc:  # noqa: BLE001
-            self._log(Text(f"/tree failed; nothing was changed: {exc}", style="red"))
+            self._log(Text(f"/tree failed; nothing was changed: {exc}", style=themed("error")))
             return
         await self._show_conversation(kept, prompt_text)
         where = "your message is back in the prompt" if prompt_text else "continue from here"
         self._log(
-            Text(f"⑂ Moved to an earlier point ({len(kept)} messages kept); {where}.", "green")
+            Text(f"⑂ Moved to an earlier point ({len(kept)} messages kept); {where}.", themed("success"))
         )
 
     def _export_page(self, tree: HistoryTree) -> str:
@@ -19275,7 +19302,7 @@ class NovaApp(App):
             return
         options = await self.push_screen_wait(ExportOptionsModal())
         if not options:
-            self._log(Text("Export cancelled.", style="yellow"))
+            self._log(Text("Export cancelled.", style=themed("warning")))
             return
         parts = text.split(maxsplit=1)
         suffix = ".md" if options["format"] == "markdown" else ".json"
@@ -19311,10 +19338,10 @@ class NovaApp(App):
         try:
             target = await asyncio.to_thread(write)
         except OSError as exc:
-            self._log(Text(f"/export failed: {exc}", style="red"))
+            self._log(Text(f"/export failed: {exc}", style=themed("error")))
             return
         uri = target.as_uri()
-        self._log(Text.assemble(("● Exported to ", "green"), (str(target), f"link {uri}")))
+        self._log(Text.assemble(("● Exported to ", themed("success")), (str(target), f"link {uri}")))
 
     async def _run_share(self, text: str = "/share") -> None:
         """Share a Nova web page temporarily, or upload the session as a gist."""
@@ -19351,7 +19378,7 @@ class NovaApp(App):
                 Text(
                     "/share needs the GitHub CLI: install it (https://cli.github.com) "
                     "and run `gh auth login`.",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
             return
@@ -19385,18 +19412,18 @@ class NovaApp(App):
                 )
                 out, err = await asyncio.wait_for(proc.communicate(), timeout=60)
             except (OSError, TimeoutError) as exc:
-                self._log(Text(f"/share failed: {exc}", style="red"))
+                self._log(Text(f"/share failed: {exc}", style=themed("error")))
                 return
         url = out.decode(errors="replace").strip().splitlines()[-1:] or [""]
         if proc.returncode != 0 or not url[0].startswith("https://"):
             detail = err.decode(errors="replace").strip() or "no gist URL returned"
-            self._log(Text(f"/share failed: {detail}", style="red"))
+            self._log(Text(f"/share failed: {detail}", style=themed("error")))
             return
         gist = url[0]
         view = f"https://gistpreview.github.io/?{gist.rstrip('/').rsplit('/', 1)[-1]}"
         self._log(
             Text.assemble(
-                ("● Shared: ", "green"),
+                ("● Shared: ", themed("success")),
                 (view, f"link {view}"),
                 ("\n  gist: ", "dim"),
                 (gist, f"dim link {gist}"),
@@ -19412,7 +19439,7 @@ class NovaApp(App):
 
         mgr = get_recovery_manager()
         if mgr is None:
-            self._log(Text("No recovery manager active for this session.", style="yellow"))
+            self._log(Text("No recovery manager active for this session.", style=themed("warning")))
             return
         snapshots = mgr.list_snapshots(include_past_sessions=True)
         if not snapshots:
@@ -19420,7 +19447,7 @@ class NovaApp(App):
                 Text(
                     "No file snapshots found. Snapshots are created before "
                     "rm/write_file/edit_file.",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
             return
@@ -19438,7 +19465,7 @@ class NovaApp(App):
                         if ok
                         else f"Failed to restore {entry.original_path}"
                     ),
-                    style="green" if ok else "red",
+                    style=themed("success") if ok else themed("error"),
                 )
             )
 
@@ -19448,13 +19475,13 @@ class NovaApp(App):
                 if 0 <= i < len(snapshots):
                     _restore(i)
                 else:
-                    self._log(Text(f"No snapshot at index {arg}.", style="red"))
+                    self._log(Text(f"No snapshot at index {arg}.", style=themed("error")))
                 return
             for i, (_sid, entry) in enumerate(snapshots):
                 if arg in entry.original_path or entry.original_path.endswith(arg):
                     _restore(i)
                     return
-            self._log(Text(f"No snapshot matching '{arg}'.", style="red"))
+            self._log(Text(f"No snapshot matching '{arg}'.", style=themed("error")))
             return
 
         now = datetime.now()
@@ -19620,9 +19647,9 @@ class NovaApp(App):
             )
         summary = Text()
         summary.append(f"\nTotal {snap.total}", style="dim")
-        summary.append(f"  ·  running {snap.running}", style="yellow")
-        summary.append(f"  ·  completed {snap.completed}", style="green")
-        summary.append(f"  ·  failed {snap.failed}", style="red")
+        summary.append(f"  ·  running {snap.running}", style=themed("warning"))
+        summary.append(f"  ·  completed {snap.completed}", style=themed("success"))
+        summary.append(f"  ·  failed {snap.failed}", style=themed("error"))
         return Group(header, table, summary)
 
     async def _tui_ralph_execute(self, prompt, _agent, assistant_id, session, *_args, **_kwargs):
@@ -19726,7 +19753,7 @@ class NovaApp(App):
             self._log(
                 Text(
                     f"Trello board already running at {existing_server.url}",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
             return
@@ -19748,7 +19775,7 @@ class NovaApp(App):
         self._log(
             Text(
                 f"≡ Trello board started at {server.url}",
-                style="bold green",
+                style=themed("bold success"),
             )
         )
         self._log(
@@ -19788,9 +19815,9 @@ class NovaApp(App):
             if server and server.is_running:
                 server.stop()
                 self.session_state.create_server = None
-                self._log(Text("Create UI stopped.", style="green"))
+                self._log(Text("Create UI stopped.", style=themed("success")))
             else:
-                self._log(Text("Create UI is not running.", style="yellow"))
+                self._log(Text("Create UI is not running.", style=themed("warning")))
             return
 
         # Check if already running
@@ -19799,7 +19826,7 @@ class NovaApp(App):
             self._log(
                 Text(
                     f"Create UI already running at {existing_server.url}",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
             return
@@ -19811,7 +19838,7 @@ class NovaApp(App):
         self._log(
             Text(
                 f"Create UI started at {server.url}",
-                style="bold green",
+                style=themed("bold success"),
             )
         )
         self._log(
@@ -19940,10 +19967,10 @@ class NovaApp(App):
             saved = parse_settings(result).to_dict()
             await asyncio.to_thread(lambda: NovaConfig().set("council", saved))
         except (ValueError, OSError) as exc:
-            self._log(Text(f"Could not save council settings: {exc}", style="red"))
+            self._log(Text(f"Could not save council settings: {exc}", style=themed("error")))
             return
         self._log(
-            Text("Council settings saved. They apply to the next council run.", style="green")
+            Text("Council settings saved. They apply to the next council run.", style=themed("success"))
         )
 
     async def _council_subcommand(self, sub: str, rest: str) -> None:
@@ -19962,7 +19989,7 @@ class NovaApp(App):
                     continue
                 self._log(
                     Text.assemble(
-                        (f"{run_id}  ", "cyan"),
+                        (f"{run_id}  ", themed("primary")),
                         (f"{run.status:<18}", "dim"),
                         (run.prompt.splitlines()[0][:60] if run.prompt else "", ""),
                     ),
@@ -19972,7 +19999,7 @@ class NovaApp(App):
 
         run = self._council_target(store)
         if run is None:
-            self._log(Text("No council run to act on. Try /council <task>.", "yellow"))
+            self._log(Text("No council run to act on. Try /council <task>.", themed("warning")))
             return
 
         if sub == "view":
@@ -19984,30 +20011,30 @@ class NovaApp(App):
 
         if sub in ("reject", "cancel"):
             (cp.reject if sub == "reject" else cp.cancel)(run, store=store)
-            self._log(Text(f"Council run {run.id} {run.status}.", style="yellow"))
+            self._log(Text(f"Council run {run.id} {run.status}.", style=themed("warning")))
             return
 
         if sub == "revise":
             if not rest:
-                self._log(Text("Say what to change: /council revise <notes>", "yellow"))
+                self._log(Text("Say what to change: /council revise <notes>", themed("warning")))
                 return
             cp.request_revision(run, rest, store=store)
-            self._log(Text("↻ Replanning with your revisions…", style="cyan"))
+            self._log(Text("↻ Replanning with your revisions…", style=themed("primary")))
             self.run_worker(self._council_plan(run.prompt, run=run))
             return
 
         # approve
         if not rest.split(" ")[0].isdigit():
-            self._log(Text("Which plan? /council approve 1", style="yellow"))
+            self._log(Text("Which plan? /council approve 1", style=themed("warning")))
             return
         try:
             plan = cp.approve(run, int(rest.split(" ")[0]), store=store)
         except cp.CouncilApprovalError as exc:
-            self._log(Text(f"✖ {exc}", style="red"))
+            self._log(Text(f"✖ {exc}", style=themed("error")))
             return
-        self._log(Text(f"● Plan approved — {run.approved_proposal_id}", "bold green"))
+        self._log(Text(f"● Plan approved — {run.approved_proposal_id}", themed("bold success")))
         self._log(Text(f"  saved to .nova/council/{run.id}/approved-plan.md", style="dim"))
-        self._log(Text("Handing the approved plan to the coding agent…", "cyan"))
+        self._log(Text("Handing the approved plan to the coding agent…", themed("primary")))
         # The executor is told the plan carries the user's authorization, so it
         # implements rather than re-opening the choice the council already made.
         cp.mark_executing(run, store=store)
@@ -20036,7 +20063,7 @@ class NovaApp(App):
             settings = await asyncio.to_thread(load_settings)
             models = await asyncio.to_thread(_quiet_call, resolve_models, settings, model)
         except Exception as exc:  # noqa: BLE001 — no provider configured
-            self._log(Text(f"Council unavailable: {exc}", style="red"))
+            self._log(Text(f"Council unavailable: {exc}", style=themed("error")))
             return
 
         store = self._council_store()
@@ -20071,7 +20098,7 @@ class NovaApp(App):
                         self._council_render_plans(latest)
         except Exception as exc:  # noqa: BLE001 — a council must not kill the TUI
             card.finish("failed", f"Council failed: {exc}")
-            self._log(Text(f"Council failed: {exc}", style="red"))
+            self._log(Text(f"Council failed: {exc}", style=themed("error")))
 
     def _council_context(self) -> str:
         """Light repo context for the planners: the project's own NOVA.md.
@@ -20095,14 +20122,14 @@ class NovaApp(App):
 
         plans = run.ranked_plans()
         if not plans:
-            self._log(Text("No plans were selected.", style="yellow"))
+            self._log(Text("No plans were selected.", style=themed("warning")))
             return
         if run.judgment is not None and run.judgment.fell_back_to_vote:
             self._log(
                 Text(
                     "! The judge was unreachable — this order is the council's "
                     "vote, not a rubric verdict.",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
         elif run.tally.get("entropy", 0.0) >= 0.9:
@@ -20110,7 +20137,7 @@ class NovaApp(App):
                 Text(
                     "! The council did not converge — this ranking is a "
                     "judgement call, not a consensus.",
-                    style="yellow",
+                    style=themed("warning"),
                 )
             )
         palette = getattr(self, "_palette", None)
@@ -20162,14 +20189,14 @@ class NovaApp(App):
     async def _council_show_plan(self, run: Any, index: int) -> None:
         plans = run.ranked_plans()
         if not 1 <= index <= len(plans):
-            self._log(Text(f"Pick a plan between 1 and {len(plans)}.", "yellow"))
+            self._log(Text(f"Pick a plan between 1 and {len(plans)}.", themed("warning")))
             return
         from novacode_cli.council_planner import to_implementation_plan
 
         selected = plans[index - 1]
         proposal = run.proposal(selected.proposal_id)
         if proposal is None:
-            self._log(Text("That plan is missing from the run.", style="red"))
+            self._log(Text("That plan is missing from the run.", style=themed("error")))
             return
         self._log(Markdown(to_implementation_plan(run, proposal, selected)), transcript=True)
 
@@ -20199,22 +20226,22 @@ class NovaApp(App):
 
             stop_share("council")
             if not is_server_running():
-                self._log(Text("Council server is not running.", style="yellow"))
+                self._log(Text("Council server is not running.", style=themed("warning")))
                 return
             stop_chat_server()
-            self._log(Text("● Council server stopped.", style="green"))
+            self._log(Text("● Council server stopped.", style=themed("success")))
             return
 
         if is_server_running():
             url = get_server_url()
-            self._log(Text(f"Council UI already running at {url}", style="green"))
+            self._log(Text(f"Council UI already running at {url}", style=themed("success")))
             return
 
         url = start_chat_server()
         self._log(
             Text(
                 f"Council UI started at {url} — present a topic to convene",
-                style="bold green",
+                style=themed("bold success"),
             )
         )
 
@@ -20695,9 +20722,9 @@ class NovaApp(App):
             if getattr(self, "_detach_cancelling", False):
                 # The turn was cancelled by a Ctrl+B detach, not a real interrupt —
                 # the command is now running as a background task.
-                self._log(Text("● Command moved to background — agent is idle.", style="cyan"))
+                self._log(Text("● Command moved to background — agent is idle.", style=themed("primary")))
             else:
-                self._log(Text("Interrupted.", style="yellow"))
+                self._log(Text("Interrupted.", style=themed("warning")))
         elif isinstance(e, ev.ContextOverflow):
             self._stop_compaction_indicator()
             # The provider rejected the request for being too long. Unlike other
@@ -20713,14 +20740,14 @@ class NovaApp(App):
                         "! Still over the context limit after compacting — the "
                         "conversation can't be shrunk further. Use /clear to start "
                         "fresh, or switch to a larger-context model.",
-                        style="bold #f7768e",
+                        style=themed("bold error"),
                     )
                 )
                 for line in (e.message or "").splitlines():
-                    self._log(Text(line, style="yellow"))
+                    self._log(Text(line, style=themed("warning")))
                 return
             self._overflow_retried = True
-            self._log(Text("! Context overflow — compacting and retrying…", style="bold #f7768e"))
+            self._log(Text("! Context overflow — compacting and retrying…", style=themed("bold error")))
             # The provider's own words: an overflow is inferred from the error
             # text, so this is what tells a real one from a misread rejection.
             logger.warning("Context overflow reported by the provider: %s", e.message)
@@ -20753,9 +20780,9 @@ class NovaApp(App):
                 notice = friendly_model_error(e.exception)
             if notice:
                 for line in notice.splitlines():
-                    self._log(Text(line, style="yellow"))
+                    self._log(Text(line, style=themed("warning")))
             else:
-                self._log(Text(f"Error: {e.message}", style="red"))
+                self._log(Text(f"Error: {e.message}", style=themed("error")))
         elif isinstance(e, ev.Done):
             self._stop_compaction_indicator()
             self._stop_foreground_subagents()
@@ -20818,7 +20845,7 @@ class NovaApp(App):
         ):
             return
         task_id = self._pending_async_completion_ids.pop(0)
-        self._log(Text("↻ Async agent finished — fetching result…", style="cyan"))
+        self._log(Text("↻ Async agent finished — fetching result…", style=themed("primary")))
         self._auto_report_async_done(task_id)
 
     @work(exclusive=True, group="turn")
@@ -21094,7 +21121,7 @@ class NovaApp(App):
         except Exception as ex:  # noqa: BLE001
             # The user never saw the question, so waiting for their answer would
             # hang the turn forever. Let the agent continue without one.
-            self._log(Text(f"Failed to send remote question: {ex}", style="red"))
+            self._log(Text(f"Failed to send remote question: {ex}", style=themed("error")))
             return {"response": QuestionResponse(answer="", selected_index=None)}
 
         self._remote_question_future = asyncio.Future()
@@ -21258,7 +21285,7 @@ class NovaApp(App):
                     name, args = ar.get("name", ""), ar.get("args", {})
                     if choice == "session":
                         apply_remember("session", name, args, session=req.get("approval_session"))
-                        self._log(Text(f"● Allowed `{name}` for this session.", style="green"))
+                        self._log(Text(f"● Allowed `{name}` for this session.", style=themed("success")))
                     else:
                         rule = synthesize_rule(name, args)
                         out = await self.push_screen_wait(RememberRuleModal(rule))
@@ -21273,13 +21300,13 @@ class NovaApp(App):
                                 session=req.get("approval_session"),
                             )
                             if res.saved_path is not None:
-                                self._log(Text(f"● Saved to {res.saved_path}", style="green"))
+                                self._log(Text(f"● Saved to {res.saved_path}", style=themed("success")))
                             else:
                                 self._log(
                                     Text(
                                         f"! Could not save rule ({res.error}); "
                                         "kept for this session.",
-                                        style="yellow",
+                                        style=themed("warning"),
                                     )
                                 )
                         else:

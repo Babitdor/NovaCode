@@ -2234,14 +2234,14 @@ async def _drive_context_gauge_two_tone():
         gauge_rows = [
             row
             for row in rows
-            if any("CTX" in seg[0] for seg in row)
-            and any("\u2588" in seg[0] or "\u2500" in seg[0] for seg in row)
+            if any("CTX" in seg[0] for seg in row) and any("\u2501" in seg[0] for seg in row)
         ]
         assert gauge_rows, "no context meter found in the rendered frame"
         row = gauge_rows[0]
 
-        fill_colors = {fg for text, fg, _bg in row if "\u2588" in text or "\u258a" in text}
-        track_colors = {fg for text, fg, _bg in row if "\u2500" in text}
+        # The fill and the track share the ━ glyph; only colour tells them apart.
+        line_colors = [fg for text, fg, _bg in row if "\u2501" in text or "\u2578" in text]
+        fill_colors, track_colors = set(line_colors[:1]), set(line_colors[-1:])
         assert fill_colors, "meter has no filled cell at 6%"
         assert track_colors, "meter has no empty track at 6%"
         assert fill_colors.isdisjoint(track_colors), (

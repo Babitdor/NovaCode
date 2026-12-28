@@ -27,6 +27,7 @@ from typing import Any
 
 from textual.color import Color
 from textual.widget import Widget
+from novacode_cli.tui.palette import themed
 
 __all__ = [
     "animate_entrance",
@@ -206,7 +207,7 @@ def pulse_border(widget: Widget, color: Color | str | None = None, period: float
         try:
             color = widget.app.theme_colors.warning
         except Exception:  # noqa: BLE001
-            color = Color.parse("#e0af68")
+            color = Color.parse(themed("warning"))
 
     peak_alpha = 1.0
     low_alpha = 0.4
@@ -245,7 +246,7 @@ def shimmer_bar(widget: Widget) -> Any:
     try:
         accent = widget.app.theme_colors.accent
     except Exception:  # noqa: BLE001
-        accent = Color.parse("#bb9af7")
+        accent = Color.parse(themed("accent"))
 
     forward = True
     intensity = [0.0]
@@ -276,7 +277,7 @@ def glow_breathe(widget: Widget, period: float = 2.5) -> Any:
     try:
         accent = widget.app.theme_colors.accent
     except Exception:  # noqa: BLE001
-        accent = Color.parse("#7aa2f7")
+        accent = Color.parse(themed("primary"))
 
     peak = 0.35
     trough = 0.05

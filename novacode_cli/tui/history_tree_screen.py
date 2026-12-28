@@ -10,6 +10,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Static, Tree
 
 from novacode_cli.tui.animations import animate_modal_screen
+from novacode_cli.tui.palette import themed
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -34,7 +35,7 @@ def node_line(node: Node, *, current: bool) -> Text:
     """One tree row: bookmark, who, and the first line of the message."""
     line = Text()
     if node.label:
-        line.append(f"★ {node.label}  ", style="bold yellow")
+        line.append(f"★ {node.label}  ", style=themed("bold warning"))
     if node.msg.get("tool_calls"):
         preview = "≡ " + ", ".join(c.get("name", "") for c in node.msg["tool_calls"])
     elif node.kind == "tool":
@@ -44,7 +45,7 @@ def node_line(node: Node, *, current: bool) -> Text:
         preview = ("you: " if node.kind == "user" else "nova: ") + first.strip()
     line.append(preview[:120], style=_STYLE.get(node.kind, ""))
     if current:
-        line.append("  ◀ now", style="bold green")
+        line.append("  ◀ now", style=themed("bold success"))
     return line
 
 
