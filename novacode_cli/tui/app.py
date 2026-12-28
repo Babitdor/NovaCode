@@ -48,8 +48,10 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 from novacode_cli.tui.palette import _mix, themed
@@ -468,6 +470,43 @@ def _category_glyph(cat: str) -> str:
 # whitespace, so emails like user@host don't match). Used to drive @file/@agent
 # autocomplete *anywhere* in the line, not just at the very start.
 _AT_FRAGMENT_RE = re.compile(r'(?:^|(?<=\s))@((?:tab:"[^"\n]*)|[^\s@]*)$')
+
+# Common non-source directories the @file scan does not offer or descend into.
+_AT_SKIP_DIRS = frozenset(
+    {".git", ".nova", ".venv", ".env", "node_modules", "__pycache__", ".pytest_cache"}
+    | {"build", "dist", ".ruff_cache", ".mypy_cache"}
+)
+_FILE_INDEX_TTL = 3.0  # seconds a scan is reused; new files show up after this
+
+
+def _scan_files(root: Path, max_scan: int = 4000) -> list[tuple[str, str]]:
+    """``(lowercased name, "@rel/path")`` for the workspace, breadth-first.
+
+    Breadth-first so shallow files — the ones usually wanted — come first and
+    the scan budget caps deep exploration. ``os.scandir`` answers ``is_dir``
+    from the directory listing, avoiding a stat per entry.
+    """
+    found: list[tuple[str, str]] = []
+    queue = deque([(str(root), "")])
+    scanned = 0
+    while queue and scanned < max_scan:
+        directory, base = queue.popleft()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if scanned >= max_scan:
+                        break
+                    scanned += 1
+                    name, is_dir = entry.name, entry.is_dir()
+                    # Skip hidden / noise dirs (don't descend into them)
+                    if is_dir and (name.startswith(".") or name in _AT_SKIP_DIRS):
+                        continue
+                    found.append((name.lower(), f"@{base}{name}{'/' if is_dir else ''}"))
+                    if is_dir:
+                        queue.append((entry.path, f"{base}{name}/"))
+        except OSError:
+            continue
+    return found
 
 # Inputs that mean "quit", matched case-insensitively. Centralised because the
 # check appears on four paths (dispatch, queued-command drain, slash handler,
@@ -2690,6 +2729,7 @@ class NovaApp(App):
         # Live per-iteration Ralph cards, keyed by iteration number, so an
         # IterationFinished event can update the card mounted at its start.
         self._skill_names_cache: list[str] | None = None
+        self._file_index: tuple[Path, float, list[tuple[str, str]]] | None = None
         # Enabled-skill count shown in the status bar (total minus curation-
         # disabled), cached briefly; invalidated to None on a /skills toggle.
         self._skill_count_cache: int | None = None
@@ -9518,91 +9558,40 @@ class NovaApp(App):
             if f"@{n}".lower().startswith(at_prefix):
                 candidates.append(f"@{n}")
         # File completions — recursive match across the whole project tree
-        if True:
-            prefix = fragment
-            max_results = 50
-            try:
-                from novacode_cli.config.config import settings
+        max_results = 50
+        try:
+            from novacode_cli.config.config import settings
 
-                cwd = settings.get_workspace_root()
-                # Skip common non-source directories to keep rglob fast
-                _SKIP_DIRS = frozenset(
-                    {
-                        ".git",
-                        ".nova",
-                        ".venv",
-                        ".env",
-                        "node_modules",
-                        "__pycache__",
-                        ".pytest_cache",
-                        "build",
-                        "dist",
-                        ".ruff_cache",
-                        ".mypy_cache",
-                    }
-                )
-
-                # Cap entries scanned so a rare/no-match prefix can't walk the
-                # whole repo. _update_palette runs this in a thread its exclusive
-                # worker can't actually interrupt, so an unbounded walk keeps
-                # churning (and contends the GIL) after every keystroke.
-                max_scan = 4000
-                scanned = 0
-
-                def _walk(start: Path, prefix: str, cwd: Path, seen: set[str]) -> None:
-                    """Match files starting with prefix, breadth-first under start.
-
-                    BFS (not recursion) so shallow files — the ones usually wanted
-                    — are matched first and the scan budget caps deep exploration;
-                    a DFS budget could be exhausted descending one huge subtree
-                    before ever reaching a root-level match.
-                    """
-                    nonlocal scanned
-                    from collections import deque
-
-                    queue = deque([start])
-                    while queue and scanned < max_scan and len(seen) < max_results:
-                        for child in queue.popleft().iterdir():
-                            if scanned >= max_scan or len(seen) >= max_results:
-                                break
-                            scanned += 1
-                            is_dir = child.is_dir()
-                            # Skip hidden / noise dirs (don't descend into them)
-                            if is_dir and (child.name.startswith(".") or child.name in _SKIP_DIRS):
-                                continue
-                            if child.name.lower().startswith(prefix.lower()):
-                                rel = child.relative_to(cwd).as_posix()
-                                tag = f"@{rel}"
-                                if is_dir:
-                                    tag += "/"
-                                if tag not in seen:
-                                    seen.add(tag)
-                                    candidates.append(tag)
-                            if is_dir:
-                                queue.append(child)
-
-                seen: set[str] = set()
-                if "/" in prefix:
-                    dir_part, _, file_part = prefix.rpartition("/")
-                    search_dir = (cwd / dir_part).resolve()
-                    if search_dir.is_dir():
-                        for p in search_dir.iterdir():
-                            name = p.name
-                            if name.lower().startswith(file_part.lower()):
-                                rel = p.relative_to(cwd).as_posix()
-                                tag = f"@{rel}"
-                                if p.is_dir():
-                                    tag += "/"
-                                if tag not in seen:
-                                    seen.add(tag)
-                                    candidates.append(tag)
-                            if len(seen) >= max_results:
-                                break
-                else:
-                    _walk(cwd, prefix, cwd, seen)
-            except Exception:
-                pass
-            return candidates
+            cwd = settings.get_workspace_root()
+            if "/" in fragment:
+                dir_part, _, file_part = fragment.rpartition("/")
+                search_dir = (cwd / dir_part).resolve()
+                matches: set[str] = set()
+                if search_dir.is_dir():
+                    for p in search_dir.iterdir():
+                        if p.name.lower().startswith(file_part.lower()):
+                            tag = f"@{p.relative_to(cwd).as_posix()}"
+                            if p.is_dir():
+                                tag += "/"
+                            if tag not in matches:
+                                matches.add(tag)
+                                candidates.append(tag)
+                        if len(matches) >= max_results:
+                            break
+            else:
+                # Walking per keystroke cost hundreds of ms (and an exclusive
+                # worker can't stop its thread, so walks piled up and held the
+                # GIL against typing): scan once, filter the listing per key.
+                index = self._file_index
+                if index is None or index[0] != cwd or time.monotonic() - index[1] > _FILE_INDEX_TTL:
+                    files = _scan_files(cwd)
+                    self._file_index = index = (cwd, time.monotonic(), files)
+                prefix = fragment.lower()
+                hits = (tag for name, tag in index[2] if name.startswith(prefix))
+                candidates.extend(islice(hits, max_results))
+        except Exception:
+            pass
+        return candidates
 
     @work(group="palette", exclusive=True)
     async def _update_palette(self, value: str, cursor: int | None = None) -> None:
