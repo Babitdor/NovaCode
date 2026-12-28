@@ -14,9 +14,10 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from rich.cells import cell_len
 from rich.console import Group
-from rich.markdown import Markdown
+from rich.markdown import CodeBlock, Markdown
 from rich.segment import Segment
 from rich.style import Style
+from rich.syntax import Syntax
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
@@ -58,6 +59,34 @@ class _UncachedMarkdown:
         return Markdown.__rich_console__(self._markdown, console, options)
 
 
+class _ThemedCodeBlock(CodeBlock):
+    """A fenced block on the theme's surface instead of Monokai's own olive-black.
+
+    Rich paints every block with its code theme's background, so each reply's
+    code sat in the same dark box on every theme, a black slab on light ones.
+    The background comes from ``nova.code_surface``, which only the active
+    theme's markdown styles define (:func:`~novacode_cli.tui.palette.markdown_styles`);
+    the token colours come from a light or dark style to match it, as the diff
+    preview does. Without a Nova theme the block renders exactly as Rich's.
+    """
+
+    def __rich_console__(self, console: Any, options: Any) -> Any:
+        background = console.get_style("nova.code_surface", default="").bgcolor
+        if background is None:
+            yield from super().__rich_console__(console, options)
+            return
+        red, green, blue = background.get_truecolor()
+        dark = 0.299 * red + 0.587 * green + 0.114 * blue < 128
+        yield Syntax(
+            str(self.text).rstrip(),
+            self.lexer_name,
+            theme="monokai" if dark else "default",
+            word_wrap=True,
+            padding=1,
+            background_color=background.name,
+        )
+
+
 class CachedMarkdown(Markdown):
     """A ``rich`` Markdown that renders once per width and theme.
 
@@ -72,6 +101,11 @@ class CachedMarkdown(Markdown):
     must, and an old width is never asked for again.
     """
 
+    elements: ClassVar[dict[str, Any]] = {
+        **Markdown.elements,
+        "fence": _ThemedCodeBlock,
+        "code_block": _ThemedCodeBlock,
+    }
     _cache_key: Any = None
     _cache_segments: list | None = None
     _style_names = tuple(
@@ -96,7 +130,7 @@ class CachedMarkdown(Markdown):
             "table.header",
             "kbd",
         )
-    )
+    ) + ("nova.code_surface",)
 
     def __rich_console__(self, console: Any, options: Any) -> Any:
         # Rich segments contain resolved colours. Reuse them only while those

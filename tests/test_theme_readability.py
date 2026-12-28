@@ -108,3 +108,45 @@ async def test_extra_themes_apply_in_the_live_tui_and_persist(tmp_path):
             assert app.screen.styles.background.hex.lower() == theme.background
     approval = WorkspaceApprovalApp(tmp_path)
     assert approval.theme == "nova-paper"
+
+
+@pytest.mark.parametrize(
+    "theme", [*NOVA_EXTRA_THEMES, *NOVA_LIGHT_THEMES], ids=lambda t: t.name
+)
+def test_every_nova_theme_keeps_text_and_status_words_readable(theme):
+    """Body text, secondary text and status colours all clear WCAG's 4.5:1.
+
+    Status colours are read as words ("no sandbox", warnings, mode names); in
+    the softened light themes they had fallen to 1.2-2.6:1.
+    """
+    from novacode_cli.tui.themes import READABLE, contrast
+
+    colors = {
+        "foreground": theme.foreground,
+        "muted": theme.variables["text-muted"],
+        **{key: getattr(theme, key) for key in ("primary", "accent", "success", "warning", "error")},
+    }
+    low = {
+        key: round(contrast(value, theme.background), 2)
+        for key, value in colors.items()
+        if contrast(value, theme.background) < READABLE
+    }
+    assert not low, f"{theme.name} below {READABLE}:1 on its background: {low}"
+
+
+def test_code_blocks_sit_on_the_theme_surface_with_matching_tokens():
+    """Not Monokai's olive-black box on every theme, and dark tokens on light themes."""
+    paper = next(theme for theme in NOVA_EXTRA_THEMES if theme.name == "nova-paper")
+    for theme, dark in ((NOVA_TOKYO_NIGHT, True), (paper, False)):
+        console = Console(width=80, color_system="truecolor")
+        apply_markdown_theme(console, theme)
+        segments = list(console.render(CachedMarkdown("```python\nreturn value\n```")))
+        surface = Style.parse(markdown_styles(palette_for(theme))["markdown.code_block"]).bgcolor
+        token = next(s for s in segments if s.text.strip() == "return")
+        assert token.style.bgcolor == surface
+        assert (_luminance(token.style.color) > 0.3) is dark
+
+
+def test_headings_are_not_underlined_like_links():
+    styles = markdown_styles(palette_for(NOVA_TOKYO_NIGHT))
+    assert "underline" not in styles["markdown.h1"] + styles["markdown.h2"]

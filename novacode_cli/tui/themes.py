@@ -2,19 +2,66 @@
 
 from dataclasses import replace
 
+from textual.color import Color
 from textual.theme import BUILTIN_THEMES, Theme
+
+#: WCAG's bar for body text. Status words (warnings, "no sandbox", mode names)
+#: are read as text, so they meet it too.
+READABLE = 4.5
+
+
+def contrast(foreground: str, background: str) -> float:
+    """WCAG contrast ratio between two ``#rrggbb`` colours (1 to 21)."""
+
+    def luminance(color: str) -> float:
+        rgb = Color.parse(color).rgb
+        # sRGB to linear light, per WCAG 2.
+        linear = [c / 3294.6 if c <= 10 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in rgb]  # noqa: PLR2004
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    a, b = sorted((luminance(foreground), luminance(background)))
+    return (b + 0.05) / (a + 0.05)
+
+
+def readable(color: str, background: str, ratio: float = READABLE) -> str:
+    """*color*, darkened toward black only as far as it takes to read on *background*."""
+    if contrast(color, background) >= ratio:
+        return color
+    base, black = Color.parse(color), Color(0, 0, 0)
+    for step in range(1, 101):
+        darker = base.blend(black, step / 100).hex
+        if contrast(darker, background) >= ratio:
+            return darker
+    return black.hex
+
+
+def _soften(name: str, canvas: str, surface: str, panel: str, muted: str) -> Theme:
+    """A built-in light theme on Nova's softer surfaces, its colours kept readable.
+
+    The built-ins pair bright accents with near-white canvases. On these darker
+    canvases the same yellow and green fell to 1.2-2.6:1, so each colour is
+    darkened just enough to read on the panel, the darkest surface.
+    """
+    theme = BUILTIN_THEMES[name]
+    fix = {
+        key: readable(value, panel)
+        for key in ("primary", "accent", "success", "warning", "error")
+        if (value := getattr(theme, key))
+    }
+    return replace(
+        theme,
+        background=canvas,
+        surface=surface,
+        panel=panel,
+        foreground=readable(theme.foreground or "#302b27", panel),
+        variables={**theme.variables, "text-muted": muted},
+        **fix,
+    )
 
 
 # Keep the saved theme names and their accents, with softer workspace surfaces.
 NOVA_LIGHT_THEMES = tuple(
-    replace(
-        BUILTIN_THEMES[name],
-        background=canvas,
-        surface=surface,
-        panel=panel,
-        foreground=BUILTIN_THEMES[name].foreground or "#302b27",
-        variables={**BUILTIN_THEMES[name].variables, "text-muted": muted},
-    )
+    _soften(name, canvas, surface, panel, muted)
     for name, canvas, surface, panel, muted in (
         ("textual-light", "#dcd7cf", "#d3ccc2", "#c9c0b5", "#5e564e"),
         ("catppuccin-latte", "#dde1ea", "#d3d9e5", "#c8cfdf", "#525d76"),
@@ -148,11 +195,11 @@ NOVA_EXTRA_THEMES = (
         error="#e39292",
         background="#0e1112",
         foreground="#e8dfd5",
-        surface="#191b42",
-        panel="#191b42",
-        boost="#22244a",
+        surface="#171a1b",
+        panel="#1d2022",
+        boost="#25292b",
         dark=True,
-        variables={"text-muted": "#6e7781", "border": "#e3b489"},
+        variables={"text-muted": "#7d8791", "border": "#e3b489"},
     ),
     Theme(
         name="nova-editorial",
@@ -168,6 +215,6 @@ NOVA_EXTRA_THEMES = (
         panel="#efe0c5",
         boost="#e7d6b8",
         dark=False,
-        variables={"text-muted": "#7a736a", "border": "#8c3b3b", "nova-activity": "#5e5473"},
+        variables={"text-muted": "#6f685f", "border": "#8c3b3b", "nova-activity": "#5e5473"},
     ),
 )

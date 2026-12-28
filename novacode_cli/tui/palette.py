@@ -239,9 +239,10 @@ def cached_palette(theme: TextualTheme) -> FooterPalette:
 
 # ── Markdown, on Rich's side ────────────────────────────────────────────────
 
-#: What each colour-carrying markdown element becomes. Rich's own *shapes* are
-#: kept (h1 bold+underline, h2 underline, h3 bold, h4 italic), only the ANSI
-#: colours are replaced. Elements Rich leaves colourless — paragraph, strong, em,
+#: What each colour-carrying markdown element becomes. Rich's ANSI colours are
+#: replaced, and h1/h2 drop their underline: in a terminal, underlined text in
+#: the accent colour reads as a link. h1 stays distinct by being centred.
+#: Elements Rich leaves colourless — paragraph, strong, em,
 #: hr, h5/h6/h7 — are absent here and stay exactly as they were.
 #: Consoles this module has pushed a markdown theme onto, so the next apply can
 #: replace its own entry rather than stack another one.
@@ -282,8 +283,8 @@ def markdown_styles(palette: FooterPalette) -> dict[str, str]:
     return {
         # Headings. h1 had no colour of its own, so it gets the same one as its
         # siblings rather than inheriting the body colour and reading as plain text.
-        "markdown.h1": f"bold underline {palette.primary}",
-        "markdown.h2": f"underline {palette.primary}",
+        "markdown.h1": f"bold {palette.primary}",
+        "markdown.h2": f"bold {palette.primary}",
         "markdown.h3": f"bold {palette.primary}",
         "markdown.h4": f"italic {palette.primary}",
         "markdown.h5": f"bold {palette.muted}",
@@ -301,6 +302,8 @@ def markdown_styles(palette: FooterPalette) -> dict[str, str]:
         "markdown.table.border": palette.muted,
         "markdown.table.header": f"bold {palette.primary}",
         "markdown.kbd": f"bold {palette.warning}",
+        # Not a Rich name: the code block background CachedMarkdown paints with.
+        "nova.code_surface": f"on {palette.surface}",
     }
 
 
