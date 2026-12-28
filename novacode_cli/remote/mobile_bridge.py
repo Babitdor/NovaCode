@@ -653,6 +653,8 @@ class MobileBridge:
             return self._tasks()
         if name == "list_commands":
             return {"commands": self._menu}
+        if name == "read_usage":
+            return await self._usage()
         if name == "read_task":
             feed = self._feed_of(args.get("taskId"))
             body = {
@@ -712,6 +714,34 @@ class MobileBridge:
         if name in ("list_jobs", "job_logs", "stop_job", "restart_job"):
             return self._job_tool(name, args)
         raise ValueError(f"{name} is not available from NovaCode")
+
+    async def _usage(self) -> dict:
+        """What ``/usage`` shows, plus the main session's context window."""
+        from novacode_cli.commands.provider_usage import all_usage
+
+        found = await asyncio.to_thread(all_usage)
+        value: dict = {
+            "plans": [
+                {
+                    "name": usage.name,
+                    "windows": [
+                        {"label": label, "used": used, "resetsAt": resets}
+                        for label, used, resets in usage.windows
+                    ],
+                    "note": usage.note,
+                    "lines": usage.lines,
+                }
+                for usage in found
+            ]
+        }
+        tracker = getattr(self.app, "token_tracker", None)
+        if tracker is not None and tracker.context_window_size:
+            value["context"] = {
+                "title": self._feed_of(None).title,
+                "used": tracker.current_context,
+                "window": tracker.context_window_size,
+            }
+        return value
 
     async def _launch(self, name: str, args: dict) -> dict:
         """Open and close sessions, where this process does that (``nova rc``)."""

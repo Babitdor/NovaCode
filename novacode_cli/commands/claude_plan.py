@@ -20,8 +20,12 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from novacode_cli.commands import planner_usage
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable
 
 PLAN_READY = "PLAN_READY"
 QUESTIONS_TAG = "nova-questions"
@@ -124,6 +128,75 @@ def parse_questions(text: str) -> tuple[str, list[dict]]:
     if not questions:
         return text, []
     return (text[: match.start()] + text[match.end() :]).strip(), questions
+
+
+# What both planners are told, and the replies to them, for every frontend that drives one.
+
+
+def plan_prompt(task: str) -> str:
+    """The first planning turn."""
+    return f"Plan this task for the repository in the current directory:\n\n{task}"
+
+
+def resume_plan_prompt(task: str) -> str:
+    """Continue an interrupted planning."""
+    return (
+        "You were interrupted. Continue planning the task where you left off, "
+        "following the same rules (ask with the questions block, or end with "
+        f"PLAN_READY once the plan is written).\n\nThe task: {task}"
+    )
+
+
+def revise_plan_prompt(feedback: str) -> str:
+    """The user's changes to a plan."""
+    return f"Revise the plan as follows, then give it again and end with PLAN_READY:\n\n{feedback}"
+
+
+def resume_review_prompt(focus: str) -> str:
+    """Continue an interrupted review."""
+    return (
+        "You were interrupted. Continue the review where you left off and reply "
+        f"with the full report, in the same format.\n\nWhat to review: {focus}"
+    )
+
+
+def review_handoff(name: str, focus: str, report: str) -> str:
+    """What Nova is asked to do with a reviewer's report."""
+    return (
+        f"{name} just reviewed this repository ({focus}) and submitted the report "
+        "below. Verify each finding against the code: reviewers can be wrong. Then "
+        "report to the user: what was reviewed, the findings that hold up (most "
+        "severe first, each with its file:line and fix), any you rejected and why, "
+        f"and {name}'s verdict. Do not change any files unless the user asks; offer "
+        "to apply the fixes.\n\n"
+        f'<review_report reviewer="{name}">\n{report}\n</review_report>'
+    )
+
+
+async def answer_questions(
+    name: str, turn: PlanTurn, ask: Callable[[dict], Awaitable[str | None]]
+) -> str | None:
+    """Put the planner's questions to the user; the reply to send back, None if dismissed.
+
+    Each ``nova-questions`` entry becomes ``ask_user_question``'s request (options,
+    descriptions, context; free text is always offered). A reply with no such block
+    is asked as free text.
+    """
+    from novacode_cli.tools.plan_mode_tools import question_request
+
+    if not turn.questions:
+        question = turn.text or f"{name} needs more information."
+        return await ask({"question": question, "options": [], "context": f"{name} · planning"})
+    replies = []
+    for entry in turn.questions:
+        request, value_map = question_request(
+            entry["question"], entry["options"], entry.get("context") or f"{name} · planning"
+        )
+        answer = await ask(request)
+        if answer is None:
+            return None
+        replies.append(f"Q: {entry['question']}\nA: {value_map.get(answer, answer)}")
+    return "My answers:\n\n" + "\n\n".join(replies)
 
 
 #: Shown when Claude Code is missing or not logged in.

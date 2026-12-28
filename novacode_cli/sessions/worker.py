@@ -265,6 +265,7 @@ class SessionWorker:
     ) -> bool:
         """Stream one prompt, emitting every event to the parent."""
         ok = True
+        scopes = contextlib.ExitStack()  # what an approved plan holds for its run
         if auto_approve is not None:
             self.session_state.auto_approve = auto_approve
         from novacode_cli.remote.images import attach_images
@@ -281,7 +282,12 @@ class SessionWorker:
                 self.agent, self.backend, self.session_state
             )
             if text.lstrip().startswith("/") and not images:
-                text = await self._resolve_slash(text, prompt_id=prompt_id)
+                from novacode_cli.sessions import planner
+
+                if command := planner.parse(text):
+                    text = await planner.run(self, prompt_id, *command, scopes)
+                else:
+                    text = await self._resolve_slash(text, prompt_id=prompt_id)
                 if text is None:
                     return ok
             stream = iterate_agent_events
@@ -333,6 +339,7 @@ class SessionWorker:
                 }
             )
         finally:
+            scopes.close()
             endpoint.reset(token)
             if source is not None:
                 with contextlib.suppress(Exception):

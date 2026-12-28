@@ -235,3 +235,22 @@ class PlanTodoGuardMiddleware(AgentMiddleware):
                 }
             )
         )
+
+
+def execution_prompt(plan: str) -> str:
+    """The turn that implements an approved plan, in a fresh conversation."""
+    return (
+        "The user approved this plan. Start implementation now; do not "
+        "re-enter plan mode or request approval again for the same scope. "
+        "If a scope change needs a revised plan, explain why and request "
+        "approval for that revision. The current todo list was imported "
+        "from its implementation steps and verification checks. Read the "
+        "complete plan below, work through every imported item in order, "
+        "and keep every imported item verbatim in `write_todos` while "
+        "updating its status. Do not mark an item complete until its work "
+        "and relevant verification are done. If blocked, leave it open and "
+        "explain the blocker. If the imported todo is the generic fallback, "
+        "first add concrete substeps from the plan and keep that fallback "
+        "item open until all substeps and verification checks are done.\n\n"
+        f"<approved_plan>\n{plan}\n</approved_plan>"
+    )

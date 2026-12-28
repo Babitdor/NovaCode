@@ -35,7 +35,10 @@ if TYPE_CHECKING:
 PAIR_WAIT = 115.0  # under the relay host's own limit
 #: Handled here, before a worker sees them; the rest of the menu is the worker's registry.
 OWN_COMMANDS = ("stop", "redirect", "steer")
-WORKER_COMMANDS = ("goal", "clear", "context", "tokens")
+WORKER_COMMANDS = (
+    *("goal", "clear", "context", "tokens"),
+    *("claude-plan", "codex-plan", "codex-review"),
+)
 REFUSED = {
     "/auto-approve": "Approvals stay on while nova rc runs: each action is yours to allow.",
     "/remote": "nova rc already shares this computer's sessions with your phone.",

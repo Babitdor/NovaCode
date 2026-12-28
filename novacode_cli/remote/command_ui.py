@@ -95,8 +95,11 @@ class RemoteCommandPanel:
             logger.debug("Remote command panel delivery failed", exc_info=True)
 
     async def refresh(self, page=None):
+        from novacode_cli.tui.screens import ApprovalModal, PlanApprovalModal
+
         screen = self.app.screen
-        if screen is self.original:
+        # An approval reaches the chat as its own card: not a panel to drive.
+        if screen is self.original or isinstance(screen, (ApprovalModal, PlanApprovalModal)):
             return
         self.current = screen
         self.actions = []

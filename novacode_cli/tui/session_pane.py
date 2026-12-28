@@ -200,6 +200,8 @@ class SessionPane:
     branch: str | None = None
     state: dict[str, Any] = field(default_factory=dict)
     remote_turns: deque = field(default_factory=deque)
+    #: A question this session asked the remote chat, until it is answered.
+    remote_question: Any = None
     """Remote (Telegram/Discord) prompts sent to this child, oldest first. The
     head receives the child's events and is answered at its ``turn_done``."""
     remote_snapshot: Any = None

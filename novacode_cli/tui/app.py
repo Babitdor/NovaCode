@@ -4972,11 +4972,12 @@ class NovaApp(App):
             pane.status = "needs-approval"
             pane.pending_interrupt = msg
             # Remote connection alone never authorizes tool execution.
-            remote_approval = str(msg.get("kind") or "tool") in {
+            from_remote = str(msg.get("kind") or "tool") in {
                 "tool",
                 "plan",
+                "question",
             } and NovaApp._remote_approval_origin(self, pane)
-            if pane is self._active_pane or remote_approval:
+            if pane is self._active_pane or from_remote:
                 # @work: returns a Worker, not an awaitable. The handler shows
                 # approval modals via push_screen_wait, which Textual only
                 # permits inside a worker — child interrupts arrive on the
@@ -5096,11 +5097,15 @@ class NovaApp(App):
         )
         prev_state = self.session_state
         proxy = pane.state.get("session_state")
-        remote_approval = request.kind in {"tool", "plan"} and NovaApp._remote_approval_origin(
-            self, pane
+        from_remote = request.kind in {"tool", "plan", "question"} and (
+            NovaApp._remote_approval_origin(self, pane)
         )
         try:
-            if remote_approval:
+            if from_remote and request.kind == "question":
+                fut.set_result(
+                    await self._ask_remote_question(request.payload, msg=from_remote, pane=pane)
+                )
+            elif from_remote:
                 await self._handle_interrupt(request, pane=pane)
             else:
                 if proxy is not None:
@@ -5110,10 +5115,10 @@ class NovaApp(App):
         except Exception:  # noqa: BLE001 — never leave the child blocked
             result = None
         finally:
-            if not remote_approval:
+            if not from_remote:
                 self.session_state = prev_state
 
-        if remote_approval and pane.status != "needs-approval":
+        if from_remote and pane.status != "needs-approval":
             return
         await self._supervisor().reply_interrupt(pane.sid, str(msg.get("id")), result)
         pane.status = "running"
@@ -5593,6 +5598,25 @@ class NovaApp(App):
             pane = self._pane_for(route.sid)
             if pane is None:
                 return False
+            from novacode_cli.remote.processor import is_stop_command
+
+            if is_stop_command(msg.text):  # the phone's Stop button: as Esc in that tab
+                if pane.status not in ("running", "needs-approval"):
+                    await reply("Nothing is running.")
+                    return True
+                NovaApp._cancel_remote_approvals(self, pane)
+                await self._supervisor().cancel(pane.sid)
+                await reply(f"⏹ Stopped **{pane.title}**.")
+                return True
+            asked = getattr(pane, "remote_question", None)
+            if (
+                asked is not None
+                and not asked.done()
+                and not msg.text.startswith("/")
+                and not getattr(msg, "images", None)
+            ):
+                asked.set_result(msg)
+                return True
             await self._remote_child_turn(pane, msg)
             return True
 
@@ -6228,7 +6252,9 @@ class NovaApp(App):
 
     def _schedule_remote_command_menu(self) -> None:
         """Refresh menus off the prompt path, with at most one worker."""
-        if not getattr(self, "is_running", False) or not self._remote_telegram_bridges():
+        if not getattr(self, "is_running", False) or not (
+            self._remote_telegram_bridges() or NovaApp._remote_mobile_bridges(self)
+        ):
             return
         self._remote_menu_dirty = True
         worker = getattr(self, "_remote_menu_worker", None)
@@ -16371,6 +16397,7 @@ class NovaApp(App):
                 from novacode_cli.agents.plan_execution import (
                     activate_plan_todo_guard,
                     build_plan_todos,
+                    execution_prompt,
                 )
 
                 todos = build_plan_todos(approved)
@@ -16393,21 +16420,7 @@ class NovaApp(App):
                     )
                     return
 
-                prompt = (
-                    "The user approved this plan. Start implementation now; do not "
-                    "re-enter plan mode or request approval again for the same scope. "
-                    "If a scope change needs a revised plan, explain why and request "
-                    "approval for that revision. The current todo list was imported "
-                    "from its implementation steps and verification checks. Read the "
-                    "complete plan below, work through every imported item in order, "
-                    "and keep every imported item verbatim in `write_todos` while "
-                    "updating its status. Do not mark an item complete until its work "
-                    "and relevant verification are done. If blocked, leave it open and "
-                    "explain the blocker. If the imported todo is the generic fallback, "
-                    "first add concrete substeps from the plan and keep that fallback "
-                    "item open until all substeps and verification checks are done.\n\n"
-                    f"<approved_plan>\n{approved}\n</approved_plan>"
-                )
+                prompt = execution_prompt(approved)
                 session = self.session_state
                 with activate_plan_todo_guard(
                     [todo["content"] for todo in todos],
@@ -16460,31 +16473,10 @@ class NovaApp(App):
         )
 
     async def _ask_planner_questions(self, planner: Any, turn: Any) -> str | None:
-        """The planner's questions, asked as Nova's ask_user_question tool asks them.
+        """The planner's questions, asked as Nova's ask_user_question tool asks them."""
+        from novacode_cli.commands.claude_plan import answer_questions
 
-        Each ``nova-questions`` entry becomes that tool's request (options,
-        descriptions, context; free text is always offered). The answers go
-        back as one reply. A reply with no such block is asked as free text.
-        None when the user dismisses a question.
-        """
-        from novacode_cli.tools.plan_mode_tools import question_request
-
-        if not turn.questions:
-            return await self._ask_planner(
-                planner, turn.text or f"{planner.NAME} needs more information."
-            )
-        replies = []
-        for entry in turn.questions:
-            request, value_map = question_request(
-                entry["question"],
-                entry["options"],
-                entry.get("context") or f"{planner.NAME} · planning",
-            )
-            answer = await self._answer_question(request)
-            if answer is None:
-                return None
-            replies.append(f"Q: {entry['question']}\nA: {value_map.get(answer, answer)}")
-        return "My answers:\n\n" + "\n\n".join(replies)
+        return await answer_questions(planner.NAME, turn, self._answer_question)
 
     async def _offer_planner_install(self, planner: Any, task: str) -> bool:
         """The planner's CLI is missing: install it, plan with Nova instead, or stop.
@@ -16588,7 +16580,7 @@ class NovaApp(App):
         and handed to Nova, which checks each finding against the code and tells
         the user what holds up. Nothing is changed until the user asks.
         """
-        from novacode_cli.commands import planner_usage
+        from novacode_cli.commands import claude_plan, planner_usage
         from novacode_cli.config.config import settings
 
         name, command = reviewer.NAME, reviewer.REVIEW_COMMAND
@@ -16614,10 +16606,7 @@ class NovaApp(App):
                 self._log(Text(f"No interrupted {name} review to resume here.", style=themed("warning")))
                 return
             session, prompt = saved["session"], saved["task"]
-            ask = (
-                "You were interrupted. Continue the review where you left off and reply "
-                f"with the full report, in the same format.\n\nWhat to review: {prompt}"
-            )
+            ask = claude_plan.resume_review_prompt(prompt)
             self._log(Text(f"Resuming {name}'s review: {prompt[:120]}", style="dim"))
 
         def on_session(session_id: str) -> None:
@@ -16660,15 +16649,7 @@ class NovaApp(App):
         )
         card.add_class("tool")
         await self._mount(card)
-        await self._stream_prompt(
-            f"{name} just reviewed this repository ({prompt}) and submitted the report "
-            "below. Verify each finding against the code: reviewers can be wrong. Then "
-            "report to the user: what was reviewed, the findings that hold up (most "
-            "severe first, each with its file:line and fix), any you rejected and why, "
-            f"and {name}'s verdict. Do not change any files unless the user asks; offer "
-            "to apply the fixes.\n\n"
-            f'<review_report reviewer="{name}">\n{report}\n</review_report>'
-        )
+        await self._stream_prompt(claude_plan.review_handoff(name, prompt, report))
 
     async def _run_claude_plan(self, text: str) -> None:
         """/claude-plan <task>: Claude Code plans in its plan mode (``commands/claude_plan``)."""
@@ -16691,7 +16672,7 @@ class NovaApp(App):
         is executed by Nova exactly as /plan's is (``_maybe_run_approved_plan``).
         Esc stops the planner; Esc in the dock ends the planning.
         """
-        from novacode_cli.commands import planner_usage
+        from novacode_cli.commands import claude_plan, planner_usage
         from novacode_cli.config.config import settings
 
         name, label = planner.NAME, Text(planner.NAME, style=f"bold {planner.COLOR}")
@@ -16709,18 +16690,14 @@ class NovaApp(App):
             )
             return
         session: str | None = None
-        prompt = f"Plan this task for the repository in the current directory:\n\n{task}"
+        prompt = claude_plan.plan_prompt(task)
         if task.lower() == "resume":
             saved = planner_usage.interrupted(planner.COMMAND, root)
             if not saved:
                 self._log(Text(f"No interrupted {name} planning to resume here.", style=themed("warning")))
                 return
             session, task = saved["session"], saved["task"]
-            prompt = (
-                "You were interrupted. Continue planning the task where you left off, "
-                "following the same rules (ask with the questions block, or end with "
-                f"PLAN_READY once the plan is written).\n\nThe task: {task}"
-            )
+            prompt = claude_plan.resume_plan_prompt(task)
             self._log(Text(f"Resuming {name}'s planning: {task[:120]}", style="dim"))
         if planner.executable() is None and not await self._offer_planner_install(planner, task):
             return
@@ -16800,7 +16777,7 @@ class NovaApp(App):
                 planner_usage.forget_session(planner.COMMAND, root)
                 self._log(Text("Planning ended; nothing was changed.", style=themed("warning")))
                 return
-            prompt = f"Revise the plan as follows, then give it again and end with PLAN_READY:\n\n{feedback}"
+            prompt = claude_plan.revise_plan_prompt(feedback)
 
     async def _run_plan(self, text: str) -> None:
         """Native /plan: status / off / enable (+ optional prompt)."""
@@ -21049,6 +21026,9 @@ class NovaApp(App):
 
     def _cancel_remote_approvals(self, pane: SessionPane) -> None:
         """A stopped session cannot accept a decision intended for its old turn."""
+        asked = getattr(pane, "remote_question", None)
+        if asked is not None and not asked.done():
+            asked.set_result(None)
         approvals = getattr(self, "_remote_approvals", None)
         if approvals is not None:
             approvals.cancel(NovaApp._remote_approval_label(pane))
@@ -21183,37 +21163,50 @@ class NovaApp(App):
             await asyncio.gather(remote, local, return_exceptions=True)
         return choice
 
-    async def _ask_remote_question(self, question_request: dict) -> dict:
-        """Route an agent question to the remote user via Discord/Telegram."""
+    async def _ask_remote_question(
+        self, question_request: dict, *, msg: Any = None, pane: SessionPane | None = None
+    ) -> dict:
+        """Route an agent question to the remote user (the phone, Discord, Telegram).
+
+        ``msg`` and ``pane`` name a spawned session's own conversation; without them
+        it is the main session's.
+        """
         from novacode_cli.remote.questions import question_text, read_answer
         from novacode_cli.ui.question_prompt import QuestionResponse
 
         message_text = question_text(question_request)
 
         retract = None
+        msg = msg or self._remote_msg
         try:
-            ask_fn = getattr(self._remote_msg, "ask_fn", None)
+            ask_fn = getattr(msg, "ask_fn", None)
             if ask_fn is not None:
                 retract = await ask_fn(message_text)
             else:
-                await self._remote_msg.reply_fn(message_text)
+                await msg.reply_fn(message_text)
         except Exception as ex:  # noqa: BLE001
             # The user never saw the question, so waiting for their answer would
             # hang the turn forever. Let the agent continue without one.
             self._log(Text(f"Failed to send remote question: {ex}", style=themed("error")))
             return {"response": QuestionResponse(answer="", selected_index=None)}
 
-        self._remote_question_future = asyncio.Future()
+        holder, slot = (
+            (self, "_remote_question_future") if pane is None else (pane, "remote_question")
+        )
+        future = asyncio.get_running_loop().create_future()
+        setattr(holder, slot, future)
         try:
-            m = await self._remote_question_future
+            m = await future
         finally:
-            self._remote_question_future = None
+            setattr(holder, slot, None)
             # Answered (or the turn was cancelled): take the question down, so
             # the chat never shows a question that is no longer open.
             if retract is not None:
                 with contextlib.suppress(Exception):
                     await retract()
 
+        if m is None:  # its session stopped
+            return {}
         return read_answer(getattr(m, "text", "") or "", question_request.get("options") or [])
 
     @on(QuestionDock.Answered)
