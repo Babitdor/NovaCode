@@ -48,8 +48,10 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 from novacode_cli.tui.palette import _mix, themed
@@ -204,6 +206,12 @@ from novacode_cli.tui.screens import (
 # are scrolled far out of view. 200 halves that to ~7 ms while still holding
 # well over a screenful of scrollback (a full-height terminal shows ~40 rows).
 _MAX_TRANSCRIPT_WIDGETS = 200
+#: A full layout arranges every mounted widget, not every transcript row, and a
+#: tool card is a dozen widgets or more: 200 of them took ~0.5 s per layout. So
+#: the subtree total is capped too, but never below the newest rows.
+_MAX_TRANSCRIPT_NODES = 1200
+_TRANSCRIPT_NODES_LOW_WATER = 900
+_TRANSCRIPT_MIN_ROWS = 40
 #: A teammate's message longer than this many lines starts folded; shorter ones read inline.
 _TEAM_NOTE_FOLD_LINES = 40
 _TRANSCRIPT_LOW_WATER = 150
@@ -468,6 +476,43 @@ def _category_glyph(cat: str) -> str:
 # whitespace, so emails like user@host don't match). Used to drive @file/@agent
 # autocomplete *anywhere* in the line, not just at the very start.
 _AT_FRAGMENT_RE = re.compile(r'(?:^|(?<=\s))@((?:tab:"[^"\n]*)|[^\s@]*)$')
+
+# Common non-source directories the @file scan does not offer or descend into.
+_AT_SKIP_DIRS = frozenset(
+    {".git", ".nova", ".venv", ".env", "node_modules", "__pycache__", ".pytest_cache"}
+    | {"build", "dist", ".ruff_cache", ".mypy_cache"}
+)
+_FILE_INDEX_TTL = 3.0  # seconds a scan is reused; new files show up after this
+
+
+def _scan_files(root: Path, max_scan: int = 4000) -> list[tuple[str, str]]:
+    """``(lowercased name, "@rel/path")`` for the workspace, breadth-first.
+
+    Breadth-first so shallow files — the ones usually wanted — come first and
+    the scan budget caps deep exploration. ``os.scandir`` answers ``is_dir``
+    from the directory listing, avoiding a stat per entry.
+    """
+    found: list[tuple[str, str]] = []
+    queue = deque([(str(root), "")])
+    scanned = 0
+    while queue and scanned < max_scan:
+        directory, base = queue.popleft()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if scanned >= max_scan:
+                        break
+                    scanned += 1
+                    name, is_dir = entry.name, entry.is_dir()
+                    # Skip hidden / noise dirs (don't descend into them)
+                    if is_dir and (name.startswith(".") or name in _AT_SKIP_DIRS):
+                        continue
+                    found.append((name.lower(), f"@{base}{name}{'/' if is_dir else ''}"))
+                    if is_dir:
+                        queue.append((entry.path, f"{base}{name}/"))
+        except OSError:
+            continue
+    return found
 
 # Inputs that mean "quit", matched case-insensitively. Centralised because the
 # check appears on four paths (dispatch, queued-command drain, slash handler,
@@ -899,6 +944,8 @@ _PCT_CRITICAL = 90
 #: Cap on the background-agent final answer echoed back to the main agent, so a
 #: verbose run cannot flood the next turn's context.
 _BG_REPORT_MAX_CHARS = 2000
+#: Seconds between paints of a Ctrl+B agent card.
+_BG_PAINT_INTERVAL = 0.25
 _PTY_COMMAND_LABEL_MAX = 80
 
 
@@ -1070,6 +1117,22 @@ def _render_bg_event(  # noqa: PLR0912, PLR0915 — one branch per event type is
             write(f"[magenta]◆ {who} done[/magenta]")
         elif event.message:
             write(f"[magenta]◇ {_esc(event.message)}[/magenta]")
+
+
+def _split_reasoning(buffered: str, limit: int = 600) -> tuple[str, str]:
+    """Split streamed reasoning into a chunk ready to write and the remainder.
+
+    Deltas are token-sized; writing each one costs a repaint and puts every word
+    on its own line. Hold them until *limit*, then cut at a line or word break.
+    """
+    if len(buffered) < limit:
+        return "", buffered
+    cut = buffered.rfind("\n")
+    if cut <= 0:
+        cut = buffered.rfind(" ")
+    if cut <= 0:
+        return buffered, ""
+    return buffered[:cut], buffered[cut + 1 :]
 
 
 def _paint(widget: Any, content: Any) -> None:
@@ -2690,6 +2753,7 @@ class NovaApp(App):
         # Live per-iteration Ralph cards, keyed by iteration number, so an
         # IterationFinished event can update the card mounted at its start.
         self._skill_names_cache: list[str] | None = None
+        self._file_index: tuple[Path, float, list[tuple[str, str]]] | None = None
         # Enabled-skill count shown in the status bar (total minus curation-
         # disabled), cached briefly; invalidated to None on a /skills toggle.
         self._skill_count_cache: int | None = None
@@ -5169,6 +5233,7 @@ class NovaApp(App):
             child_ids == getattr(self, "_prune_seen_ids", None)
             and getattr(self, "_prune_cached_total", 0) < _MAX_TRANSCRIPT_CHARS * 0.9
             and len(children) <= int(_MAX_TRANSCRIPT_WIDGETS * 0.9)
+            and getattr(self, "_prune_cached_nodes", 0) < _MAX_TRANSCRIPT_NODES * 0.9
         ):
             return
         self._prune_seen_ids = child_ids
@@ -5176,9 +5241,12 @@ class NovaApp(App):
         # bodies. Bound display history by content size as well; agent context
         # and persisted session history are independent of these widgets.
         weights = []
+        node_counts = []
         for child in children:
+            nodes = 0
             weight = child.unmounted_detail_chars if isinstance(child, CodeModePanel) else 0
             for node in child.walk_children(with_self=True):
+                nodes += 1
                 if isinstance(node, OutputLog):
                     weight += node._output_chars
                 elif isinstance(node, Static):
@@ -5188,11 +5256,15 @@ class NovaApp(App):
                     elif isinstance(content, Markdown):
                         weight += len(content.markup)
             weights.append(weight)
+            node_counts.append(nodes)
         total_chars = sum(weights)
+        total_nodes = sum(node_counts)
         over_count = len(children) > _MAX_TRANSCRIPT_WIDGETS
         over_chars = total_chars > _MAX_TRANSCRIPT_CHARS
-        if not over_count and not over_chars:
+        over_nodes = total_nodes > _MAX_TRANSCRIPT_NODES and len(children) > _TRANSCRIPT_MIN_ROWS
+        if not over_count and not over_chars and not over_nodes:
             self._prune_cached_total = total_chars
+            self._prune_cached_nodes = total_nodes
             return
         protected: set[int] = {
             id(w)
@@ -5211,14 +5283,20 @@ class NovaApp(App):
         # Oldest first; stop once we're back at the low-water mark.
         target_count = _TRANSCRIPT_LOW_WATER if over_count else len(children)
         target_chars = _TRANSCRIPT_CHARS_LOW_WATER if over_chars else total_chars
+        target_nodes = _TRANSCRIPT_NODES_LOW_WATER if over_nodes else total_nodes
         remaining = len(children)
-        for w, weight in zip(children, weights):
-            if remaining <= target_count and total_chars <= target_chars:
+        for w, weight, nodes in zip(children, weights, node_counts):
+            if (
+                remaining <= target_count
+                and total_chars <= target_chars
+                and (total_nodes <= target_nodes or remaining <= _TRANSCRIPT_MIN_ROWS)
+            ):
                 break
             if id(w) not in protected and not w.has_class("ralph-active"):
                 to_remove.append(w)
                 remaining -= 1
                 total_chars -= weight
+                total_nodes -= nodes
         if not to_remove:
             return
         # ONE batched removal, not N individual ones. Widget.remove() returns an
@@ -5243,6 +5321,7 @@ class NovaApp(App):
             id(child) for child in children if id(child) not in {id(w) for w in to_remove}
         }
         self._prune_cached_total = total_chars
+        self._prune_cached_nodes = total_nodes
 
     def _scroll_end(self, *, force: bool = False) -> None:
         """Scroll the transcript to the newest content.
@@ -9518,91 +9597,40 @@ class NovaApp(App):
             if f"@{n}".lower().startswith(at_prefix):
                 candidates.append(f"@{n}")
         # File completions — recursive match across the whole project tree
-        if True:
-            prefix = fragment
-            max_results = 50
-            try:
-                from novacode_cli.config.config import settings
+        max_results = 50
+        try:
+            from novacode_cli.config.config import settings
 
-                cwd = settings.get_workspace_root()
-                # Skip common non-source directories to keep rglob fast
-                _SKIP_DIRS = frozenset(
-                    {
-                        ".git",
-                        ".nova",
-                        ".venv",
-                        ".env",
-                        "node_modules",
-                        "__pycache__",
-                        ".pytest_cache",
-                        "build",
-                        "dist",
-                        ".ruff_cache",
-                        ".mypy_cache",
-                    }
-                )
-
-                # Cap entries scanned so a rare/no-match prefix can't walk the
-                # whole repo. _update_palette runs this in a thread its exclusive
-                # worker can't actually interrupt, so an unbounded walk keeps
-                # churning (and contends the GIL) after every keystroke.
-                max_scan = 4000
-                scanned = 0
-
-                def _walk(start: Path, prefix: str, cwd: Path, seen: set[str]) -> None:
-                    """Match files starting with prefix, breadth-first under start.
-
-                    BFS (not recursion) so shallow files — the ones usually wanted
-                    — are matched first and the scan budget caps deep exploration;
-                    a DFS budget could be exhausted descending one huge subtree
-                    before ever reaching a root-level match.
-                    """
-                    nonlocal scanned
-                    from collections import deque
-
-                    queue = deque([start])
-                    while queue and scanned < max_scan and len(seen) < max_results:
-                        for child in queue.popleft().iterdir():
-                            if scanned >= max_scan or len(seen) >= max_results:
-                                break
-                            scanned += 1
-                            is_dir = child.is_dir()
-                            # Skip hidden / noise dirs (don't descend into them)
-                            if is_dir and (child.name.startswith(".") or child.name in _SKIP_DIRS):
-                                continue
-                            if child.name.lower().startswith(prefix.lower()):
-                                rel = child.relative_to(cwd).as_posix()
-                                tag = f"@{rel}"
-                                if is_dir:
-                                    tag += "/"
-                                if tag not in seen:
-                                    seen.add(tag)
-                                    candidates.append(tag)
-                            if is_dir:
-                                queue.append(child)
-
-                seen: set[str] = set()
-                if "/" in prefix:
-                    dir_part, _, file_part = prefix.rpartition("/")
-                    search_dir = (cwd / dir_part).resolve()
-                    if search_dir.is_dir():
-                        for p in search_dir.iterdir():
-                            name = p.name
-                            if name.lower().startswith(file_part.lower()):
-                                rel = p.relative_to(cwd).as_posix()
-                                tag = f"@{rel}"
-                                if p.is_dir():
-                                    tag += "/"
-                                if tag not in seen:
-                                    seen.add(tag)
-                                    candidates.append(tag)
-                            if len(seen) >= max_results:
-                                break
-                else:
-                    _walk(cwd, prefix, cwd, seen)
-            except Exception:
-                pass
-            return candidates
+            cwd = settings.get_workspace_root()
+            if "/" in fragment:
+                dir_part, _, file_part = fragment.rpartition("/")
+                search_dir = (cwd / dir_part).resolve()
+                matches: set[str] = set()
+                if search_dir.is_dir():
+                    for p in search_dir.iterdir():
+                        if p.name.lower().startswith(file_part.lower()):
+                            tag = f"@{p.relative_to(cwd).as_posix()}"
+                            if p.is_dir():
+                                tag += "/"
+                            if tag not in matches:
+                                matches.add(tag)
+                                candidates.append(tag)
+                        if len(matches) >= max_results:
+                            break
+            else:
+                # Walking per keystroke cost hundreds of ms (and an exclusive
+                # worker can't stop its thread, so walks piled up and held the
+                # GIL against typing): scan once, filter the listing per key.
+                index = self._file_index
+                if index is None or index[0] != cwd or time.monotonic() - index[1] > _FILE_INDEX_TTL:
+                    files = _scan_files(cwd)
+                    self._file_index = index = (cwd, time.monotonic(), files)
+                prefix = fragment.lower()
+                hits = (tag for name, tag in index[2] if name.startswith(prefix))
+                candidates.extend(islice(hits, max_results))
+        except Exception:
+            pass
+        return candidates
 
     @work(group="palette", exclusive=True)
     async def _update_palette(self, value: str, cursor: int | None = None) -> None:
@@ -12848,16 +12876,19 @@ class NovaApp(App):
             captured.extend(line[:2000] for line in lines)
             if background_job is not None:
                 shell_jobs.get_registry().append_log(background_job.id, "\n".join(lines) + "\n")
+            # A flood can put more lines in one batch than the card retains;
+            # don't style lines only to evict them in the same call.
+            skipped = max(0, len(lines) - log_widget.max_lines)
             if foreground:
-                row = Text()
-                for index, line in enumerate(lines):
-                    if index:
-                        row.append("\n")
+                rows = []
+                for index, line in enumerate(lines[skipped:], skipped):
+                    row = Text()
                     row.append("  └  " if not emitted and not index else "     ", style="dim")
                     row.append(line)
-                log_widget.write(row)
+                    rows.append(row)
+                log_widget.write_lines(rows)
             else:
-                log_widget.write("\n".join(lines))
+                log_widget.write("\n".join(lines[skipped:]))
             emitted += len(lines)
 
         set_state("◐", "running")
@@ -13060,6 +13091,7 @@ class NovaApp(App):
             Done,
             Error,
             InterruptRequest,
+            ReasoningDelta,
         )
 
         thread_id = f"bg-{uuid.uuid4().hex[:12]}"
@@ -13125,13 +13157,48 @@ class NovaApp(App):
 
         # Live "what is happening" line, mirrored into the card title so it is
         # visible even when the card is collapsed. The body keeps the full trace.
-        def _set_phase(phase: str) -> None:
-            card.title = f"⟳ bg[{job_id}] · {p_short}  ·  {phase}"
+        # The card is painted on a short timer, not per event: every write or
+        # title change can re-lay-out the whole screen, and with tokens streaming
+        # that starved the prompt of the event loop.
+        unpainted: list[str] = []
+        phase = ""
+        paint_timer: Any = None
+        reasoning = ""
+
+        def _paint_card() -> None:
+            nonlocal paint_timer
+            if paint_timer is not None:
+                paint_timer.stop()
+                paint_timer = None
+            for line in unpainted:
+                log_widget.write(line)
+            unpainted.clear()
+            if phase and task.status == "running":
+                card.title = f"⟳ bg[{job_id}] · {p_short}  ·  {phase}"
+
+        def _schedule_paint() -> None:
+            nonlocal paint_timer
+            if paint_timer is None:
+                paint_timer = self.set_timer(_BG_PAINT_INTERVAL, _paint_card)
+
+        def _set_phase(value: str) -> None:
+            nonlocal phase
+            phase = value
+            _schedule_paint()
 
         def _write(markup: str) -> None:
-            log_widget.write(markup)
-            if task is not None:
-                task.logs.append(markup[:2000])
+            unpainted.append(markup)
+            task.logs.append(markup[:2000])
+            _schedule_paint()
+
+        def _render(event: Any) -> None:  # noqa: ANN401 — ui_events dispatch
+            _render_bg_event(event, _write, _set_phase, self._fileop_summary, pending)
+
+        def _flush_reasoning() -> None:
+            nonlocal reasoning
+            if reasoning.strip():
+                _render(ReasoningDelta(reasoning))
+            reasoning = ""
 
         # In-flight tool calls, buffered so a call and its result render as one
         # line (OutputLog cannot rewrite a line once written).
@@ -13168,9 +13235,14 @@ class NovaApp(App):
                             e.future.set_result(default_interrupt_response(e.kind))
                     except Exception:  # noqa: BLE001
                         pass
+                elif isinstance(e, ReasoningDelta):
+                    ready, reasoning = _split_reasoning(reasoning + e.text)
+                    if ready:
+                        _render(ReasoningDelta(ready))
+                    _set_phase("thinking")
                 elif isinstance(e, Error):
-                    if task is not None:
-                        task.finish("failed")
+                    _flush_reasoning()
+                    task.finish("failed")
                     _write(f"Error: {e.message}")
                     break
                 elif isinstance(e, Done):
@@ -13180,13 +13252,16 @@ class NovaApp(App):
                     # body and update the live phase line.
                     if isinstance(e, AssistantMessage) and e.text:
                         final_text.append(e.text)
-                    _render_bg_event(e, _write, _set_phase, self._fileop_summary, pending)
+                    _flush_reasoning()
+                    _render(e)
         except asyncio.CancelledError:
             for _target, _status, answer in remote_streams:
                 answer.cancelled = True
             if task is not None:
                 task.finish("terminated")
             self._refresh_tasks_bar()
+            _flush_reasoning()
+            _paint_card()
             card.title = f"✖ bg[{job_id}] · {p_short}  ·  cancelled"
             return
         except Exception as ex:  # noqa: BLE001
@@ -13195,7 +13270,9 @@ class NovaApp(App):
             if task is not None:
                 task.finish("failed")
             self._refresh_tasks_bar()
+            _flush_reasoning()
             _write(f"[bold red]Error: {ex}[/bold red]")
+            _paint_card()
             card.title = f"✖ bg[{job_id}] · {p_short}  ·  error"
             card.add_class("bgagent-failed")
             card.collapsed = True
@@ -13214,9 +13291,11 @@ class NovaApp(App):
 
         # A tool call whose result never arrived (turn ended mid-call) still needs
         # to appear, or the trace would silently drop it.
+        _flush_reasoning()
         for prefix in pending.values():
             _write(prefix)
         pending.clear()
+        _paint_card()
 
         if task is not None:
             task.finish("done")

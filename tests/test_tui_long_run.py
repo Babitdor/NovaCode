@@ -177,3 +177,37 @@ async def test_streamed_text_is_markdown_before_the_answer_commits():
         # The finished heading is its own block; the open paragraph is the tail.
         assert all(isinstance(body, Markdown) for body in bodies), "streamed prose is Markdown"
         assert [body.markup for body in bodies] == ["## Heading", "some **bold** words"]
+
+
+async def test_tool_heavy_transcript_is_capped_by_widgets_not_rows() -> None:
+    """Layout cost follows mounted widgets, so many-widget cards prune earlier."""
+    from textual.containers import Vertical
+    from textual.widgets import Static
+
+    from novacode_cli.tui import app as app_module
+
+    class Harness(App):
+        def compose(self):
+            yield VerticalScroll()
+
+    harness = Harness()
+    async with harness.run_test() as pilot:
+        transcript = harness.query_one(VerticalScroll)
+        cards = [Vertical(*(Static("x") for _ in range(19))) for _ in range(100)]
+        await transcript.mount_all(cards)
+        state = SimpleNamespace(
+            _transcript=lambda: transcript,
+            _stream_msg=None,
+            _reason_msg=None,
+            _tool_group=None,
+            _tool_components={},
+            _subagent_widgets={},
+            _last_tool=None,
+        )
+
+        NovaApp._prune_transcript(state)
+        await pilot.pause()
+
+        kept = len(transcript.children)
+        assert kept == app_module._TRANSCRIPT_NODES_LOW_WATER // 20
+        assert transcript.children[-1] is cards[-1]

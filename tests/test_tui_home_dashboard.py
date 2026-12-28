@@ -43,3 +43,17 @@ def test_system_sampler_uses_counter_deltas(monkeypatch: pytest.MonkeyPatch) -> 
     assert second.received_per_second == 1024.0
     assert second.sent_per_second == 512.0
     assert _rate(second.received_per_second) == "1.0 KB/s"
+
+
+def test_system_card_size_does_not_change_with_the_readings() -> None:
+    """A size change would relayout the whole screen on every 2s sample."""
+    from novacode_cli.tui.home import SystemSnapshot, system_text
+
+    sizes = {
+        (text.cell_len, text.plain.count("\n"))
+        for text in (
+            system_text(SystemSnapshot(cpu, 50.0, rate, rate))
+            for cpu, rate in ((0.0, None), (9.0, 3.0), (100.0, 1023.9 * 1024))
+        )
+    }
+    assert len(sizes) == 1
