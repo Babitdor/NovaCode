@@ -86,6 +86,9 @@ class OutputBody(Widget):
         self._row_line_ids: list[int] = []
         self._row_counts: list[int] = []
         self._last_layout_rows = 0
+        # Row state for the other recent width: layout measures with and without
+        # the scrollbar, and rewrapping the whole log on each switch froze the UI.
+        self._spare: tuple | None = None
 
     @property
     def content(self) -> Text:
@@ -101,60 +104,63 @@ class OutputBody(Widget):
         The refresh is a full layout only while the body's height can still
         change; once the visible height saturates, repaints are paint-only.
         """
-        new = tuple(lines)
-        if self._row_width > 0 and self._rows:
-            old_ids = self._row_line_ids
-            new_ids = [id(line) for line in new]
-            added = None
-            trim = 0
-            if len(new) >= len(old_ids) and new_ids[: len(old_ids)] == old_ids:
-                added = new[len(old_ids) :]
-            else:
-                # Streaming with head eviction: new == old[k:] + added for the
-                # smallest k. Only split points whose first retained id matches
-                # new_ids[0] can match, so the scan touches those instead of
-                # every k: a rewrite-style stream (no k at all) costs one
-                # pass and falls through to the rebuild, not n² slice compares.
-                trim = len(old_ids)
-                added = new
-                if new_ids:
-                    pos = 1
-                    while True:
-                        try:
-                            k = old_ids.index(new_ids[0], pos)
-                        except ValueError:
-                            break
-                        pos = k + 1
-                        tail = old_ids[k:]
-                        if new_ids[: len(tail)] == tail:
-                            trim = k
-                            added = new[len(tail) :]
-                            break
-            if added is not None:
-                if trim:
-                    # Pop before trimming: old_ids aliases _row_line_ids, so
-                    # deleting first would shift the ids under us.
-                    for dropped_id in old_ids[:trim]:
-                        self._wrap_cache.pop(dropped_id, None)
-                    dropped = sum(self._row_counts[:trim])
-                    del self._rows[:dropped]
-                    del self._row_counts[:trim]
-                    del self._row_line_ids[:trim]
-                self._append_rows(added)
-                self._lines = new
-                self._refresh_after_replace()
-                return
-        self._lines = new
-        retained = {id(line) for line in new}
-        self._wrap_cache = {key: rows for key, rows in self._wrap_cache.items() if key in retained}
+        self._lines = tuple(lines)
+        if not (self._row_width > 0 and self._rows and self._sync_rows()):
+            self._discard_rows()
+            # Rows were discarded: the next refresh must lay out regardless of
+            # the row total matching the previous pass.
+            self._last_layout_rows = -1
+        self._refresh_after_replace()
+
+    def _sync_rows(self) -> bool:
+        """Append/evict prepared rows to match ``_lines``; False if not a stream."""
+        new = self._lines
+        old_ids = self._row_line_ids
+        new_ids = [id(line) for line in new]
+        trim = 0
+        if len(new) >= len(old_ids) and new_ids[: len(old_ids)] == old_ids:
+            added = new[len(old_ids) :]
+        else:
+            # Streaming with head eviction: new == old[k:] + added for the
+            # smallest k. Only split points whose first retained id matches
+            # new_ids[0] can match, so the scan touches those instead of
+            # every k: a rewrite-style stream (no k at all) costs one
+            # pass and falls through to the rebuild, not n² slice compares.
+            trim = len(old_ids)
+            added = new
+            if new_ids:
+                pos = 1
+                while True:
+                    try:
+                        k = old_ids.index(new_ids[0], pos)
+                    except ValueError:
+                        return False
+                    pos = k + 1
+                    tail = old_ids[k:]
+                    if new_ids[: len(tail)] == tail:
+                        trim = k
+                        added = new[len(tail) :]
+                        break
+        if trim:
+            # Pop before trimming: old_ids aliases _row_line_ids, so
+            # deleting first would shift the ids under us.
+            for dropped_id in old_ids[:trim]:
+                self._wrap_cache.pop(dropped_id, None)
+            dropped = sum(self._row_counts[:trim])
+            del self._rows[:dropped]
+            del self._row_counts[:trim]
+            del self._row_line_ids[:trim]
+        self._append_rows(added)
+        return True
+
+    def _discard_rows(self) -> None:
+        """Drop prepared rows, keeping wraps of lines that are still retained."""
+        retained = {id(line) for line in self._lines}
+        self._wrap_cache = {k: rows for k, rows in self._wrap_cache.items() if k in retained}
         self._rows.clear()
         self._row_line_ids.clear()
         self._row_counts.clear()
         self._row_width = -1
-        # Rows were discarded: the next refresh must lay out regardless of the
-        # row total matching the previous pass.
-        self._last_layout_rows = -1
-        self._refresh_after_replace()
 
     def _line_boundaries(self, plain: str, width: int) -> list[int]:
         """Row-end offsets for one logical line at *width*."""
@@ -186,8 +192,29 @@ class OutputBody(Widget):
         if self._row_width == width and len(self._row_line_ids) == len(self._lines):
             return
         if self._wrap_width != width:
-            self._wrap_cache.clear()
+            current = (
+                self._wrap_width,
+                self._row_width,
+                self._rows,
+                self._row_counts,
+                self._row_line_ids,
+                self._wrap_cache,
+            )
+            if self._spare is not None and self._spare[0] == width:
+                _, self._row_width, self._rows, self._row_counts, self._row_line_ids, cache = (
+                    self._spare
+                )
+                self._wrap_cache = cache
+            else:
+                self._row_width = -1
+                self._rows, self._row_counts, self._row_line_ids = [], [], []
+                self._wrap_cache = {}
+            self._spare = current
             self._wrap_width = width
+            if self._row_width == width:
+                if self._sync_rows():
+                    return
+                self._discard_rows()  # or its stale wraps pile up in the cache
         rows = []
         counts: list[int] = []
         ids: list[int] = []
@@ -279,4 +306,5 @@ class OutputBody(Widget):
         self._lines = ()
         self._rows.clear()
         self._wrap_cache.clear()
+        self._spare = None
         self._styles_cache.clear()

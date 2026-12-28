@@ -358,3 +358,27 @@ async def test_cancel_after_stdout_closes_terminates_and_unregisters_process(mon
         assert process.pid not in ProcessManager.get_instance()._processes
         head = app._transcript().query_one(".bash-inline-head", Static)
         assert "cancelled" in str(head.content)
+
+
+def test_scrollbar_width_switching_only_wraps_new_lines(monkeypatch):
+    """Layout measures a full log with and without its scrollbar every flush."""
+    from novacode_cli.tui import output_body
+
+    wrapped = []
+    original_batch = output_body.line_boundaries_batch
+
+    def batch(plains, width, wrap):
+        wrapped.extend(plains)
+        return original_batch(plains, width, wrap)
+
+    monkeypatch.setattr(output_body, "line_boundaries_batch", batch)
+    lines = deque(Text(f"{n}: " + "wide output " * 8) for n in range(100))
+    body = OutputBody(wrap=True, highlighter=None)
+    for _ in range(10):
+        lines.popleft()
+        lines.append(Text("new line"))
+        body.replace_lines(lines)
+        for width in (42, 40):
+            body._wrap_rows(width)
+            assert [row[0] for row in body._rows if row[1] == 0] == list(lines)
+    assert len(wrapped) == 2 * (100 + 9)

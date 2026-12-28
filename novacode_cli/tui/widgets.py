@@ -1260,6 +1260,14 @@ class OutputLog(VerticalScroll):
         self._store_lines(text.split("\n"))
         return self
 
+    def write_lines(self, lines: list[Text]) -> OutputLog:
+        """``write`` for already-split lines, skipping a costly join and re-split."""
+        if not (self._closing or self._pruning):
+            for line in lines:
+                line.expand_tabs()
+            self._store_lines(lines)
+        return self
+
     def _store_lines(self, lines: Iterable[Text]) -> None:
         """Retain bounded logical lines and schedule one coalesced repaint."""
         for line in lines:
