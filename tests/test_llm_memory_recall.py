@@ -104,3 +104,31 @@ def test_catalog_is_bounded_and_plans_validate_all_fields():
         {"t0": "transport"},
     )
     assert plan.topics == ("transport",)
+
+
+async def test_recall_model_calls_do_not_stream_into_the_reply(corpus: MemorySearchService):
+    """memory_search runs inside the tools node; its JSON must not reach the transcript."""
+    from typing import TypedDict
+
+    from langgraph.graph import END, START, StateGraph
+
+    plan = json.dumps({"queries": ["JWT WebSocket handshake"], "topics": ["t0"]})
+    model = FakeListChatModel(responses=[plan, '{"order":["m0","m1"]}'])
+
+    class State(TypedDict):
+        result: str
+
+    async def tools(_state: State) -> State:
+        return {"result": await corpus.search("browser credentials", model=model)}
+
+    graph = StateGraph(State)
+    graph.add_node("tools", tools)
+    graph.add_edge(START, "tools")
+    graph.add_edge("tools", END)
+    stream = graph.compile().astream({"result": ""}, stream_mode="messages")
+    streamed = [
+        message
+        async for message, metadata in stream
+        if not (metadata.get("nova_oob") or "nostream" in (metadata.get("tags") or []))
+    ]
+    assert streamed == []

@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from novacode_cli.memory.recall import QUIET_CALL
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -57,7 +59,8 @@ class MemoryReranker:
                         ensure_ascii=True,
                     )
                 ),
-            ]
+            ],
+            config=QUIET_CALL,
         )
         order = self._parse_order(response.content, candidate_ids)
         by_id = dict(zip(candidate_ids, candidates, strict=True))

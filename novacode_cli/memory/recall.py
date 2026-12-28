@@ -18,6 +18,9 @@ MAX_QUERIES = 3
 MAX_SELECTED = 6
 MAX_QUERY_CHARS = 400
 MODEL_TIMEOUT = 10.0
+#: Recall runs inside the memory_search tool, where LangGraph streams every model
+#: call: without these the planner's and reranker's JSON surfaced as Nova's reply.
+QUIET_CALL = {"tags": ["nostream"], "metadata": {"nova_oob": True}}
 
 
 class InvalidRecallPlanError(ValueError):
@@ -57,7 +60,8 @@ async def plan_recall(
                 )
             ),
             HumanMessage(content=json.dumps({"request": query[:4000], "catalog": catalog})),
-        ]
+        ],
+        config=QUIET_CALL,
     )
     return parse_plan(response.content, {item["id"]: item["topic"] for item in catalog})
 
