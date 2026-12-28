@@ -34,7 +34,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 import weakref
 from collections.abc import Awaitable, Callable
 from functools import wraps
@@ -242,7 +241,6 @@ class NovaLearningMiddleware(AgentMiddleware[NovaState]):
         self._sessions = {}
 
         # Lazy-import the extracted modules to keep startup footprint small.
-        from novacode_cli.hermes.evolution import EvolutionEngine
         from novacode_cli.hermes.review import ReviewRunner
         from novacode_cli.hermes.skill_manager import SkillManager
         from novacode_cli.hermes.tracker import ToolUsageTracker
@@ -270,17 +268,6 @@ class NovaLearningMiddleware(AgentMiddleware[NovaState]):
             project=project,
             mode=review_mode,
         )
-        # Self-evolution: complex-task completion unlocks / levels up a skill.
-        self._evolution = EvolutionEngine(
-            store,
-            self._tracker,
-            self._skill_manager,
-            skills_dir=skills_dir,
-            enabled=enabled,
-        )
-        # Start time of the current task (set in abefore_agent), used to slice
-        # the task's episodic window in aafter_agent.
-        self._task_start_ts: float | None = None
         # Last ModelRequest seen, retained so a session-end consolidation can
         # run a review without a live turn to hang off (see
         # consolidate_session). run_review only needs .messages and .model.
@@ -408,17 +395,15 @@ class NovaLearningMiddleware(AgentMiddleware[NovaState]):
     # Middleware hooks
     # ------------------------------------------------------------------
 
-    # -- Task lifecycle (self-evolution) ------------------------------------
+    # -- Task lifecycle -----------------------------------------------------
 
     def before_agent(self, state: AgentState, runtime: Any = None) -> None:  # noqa: ARG002
         """Synchronous hook — mark task start (pass-through)."""
-        self._task_start_ts = time.time()
         self._tracker.start_task()
 
     @_session_hook
     async def abefore_agent(self, state: AgentState, runtime: Any = None) -> dict:  # noqa: ARG002
         """Mark the start of a task (used to slice its episodic window)."""
-        self._task_start_ts = time.time()
         from novacode_cli.session.runtime_identity import current_identity
         identity = current_identity.get()
         self._tracker.start_task(identity.task if identity else None)
@@ -426,7 +411,7 @@ class NovaLearningMiddleware(AgentMiddleware[NovaState]):
         return {"nova_task_identity": self._tracker.task}
 
     def after_agent(self, state: AgentState, runtime: Any = None) -> None:  # noqa: ARG002
-        """Synchronous hook — pass-through (evolution runs async)."""
+        """Synchronous hook — pass-through (the end-of-task review runs async)."""
 
     async def consolidate_session(self, *, timeout: float = 45.0) -> bool:
         """Distil un-reviewed work into durable memory before the session ends.

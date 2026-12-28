@@ -5,7 +5,6 @@ self-improvement. Follows the same AgentMiddleware pattern as
 AgentMemoryMiddleware and SteeringMiddleware.
 """
 
-from novacode_cli.hermes.evolution import EvolutionEngine, score_task_complexity
 from novacode_cli.hermes.memory_tiers import (
     compact_memory_file,
     ensure_memory_tiers,
@@ -27,8 +26,6 @@ __all__ = [
     "ReviewRunner",
     "SkillManager",
     "ToolUsageTracker",
-    "EvolutionEngine",
-    "score_task_complexity",
     "ensure_memory_tiers",
     "compact_memory_file",
     "update_user_model",
