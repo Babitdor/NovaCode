@@ -12848,16 +12848,19 @@ class NovaApp(App):
             captured.extend(line[:2000] for line in lines)
             if background_job is not None:
                 shell_jobs.get_registry().append_log(background_job.id, "\n".join(lines) + "\n")
+            # A flood can put more lines in one batch than the card retains;
+            # don't style lines only to evict them in the same call.
+            skipped = max(0, len(lines) - log_widget.max_lines)
             if foreground:
-                row = Text()
-                for index, line in enumerate(lines):
-                    if index:
-                        row.append("\n")
+                rows = []
+                for index, line in enumerate(lines[skipped:], skipped):
+                    row = Text()
                     row.append("  └  " if not emitted and not index else "     ", style="dim")
                     row.append(line)
-                log_widget.write(row)
+                    rows.append(row)
+                log_widget.write_lines(rows)
             else:
-                log_widget.write("\n".join(lines))
+                log_widget.write("\n".join(lines[skipped:]))
             emitted += len(lines)
 
         set_state("◐", "running")
