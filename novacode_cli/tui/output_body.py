@@ -86,6 +86,8 @@ class OutputBody(Widget):
         self._row_line_ids: list[int] = []
         self._row_counts: list[int] = []
         self._last_layout_rows = 0
+        # (width, {line id: row count}) for height probes at a second width.
+        self._probe: tuple[int, dict[int, int]] = (-1, {})
 
     @property
     def content(self) -> Text:
@@ -233,9 +235,30 @@ class OutputBody(Widget):
         return max((cell_len(line.plain) for line in self._lines), default=0)
 
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:  # noqa: ARG002
-        """Measure row count using wrap offsets, without creating styled strips."""
+        """Measure row count using wrap offsets, without creating styled strips.
+
+        With a scrollbar, Textual's arrange asks for the height without it and
+        then with it on every layout. Rebuilding the rows for each would re-wrap
+        the whole log twice per flush, so the other width is only counted.
+        """
+        width = max(1, width)
+        if self._row_width > 0 and width != self._row_width:
+            return self._count_rows(width)
         self._wrap_rows(width)
         return len(self._rows)
+
+    def _count_rows(self, width: int) -> int:
+        """Row total at *width*, leaving the prepared render rows alone."""
+        cached_width, cached = self._probe
+        if cached_width != width:
+            cached = {}
+        counts = {
+            id(line): cached.get(id(line))
+            or len(self._line_boundaries(line.plain, width)) + 1
+            for line in self._lines
+        }
+        self._probe = (width, counts)
+        return sum(counts[id(line)] for line in self._lines)
 
     def render_line(self, y: int) -> Strip:
         """Render one visible row with its original styles and selection offsets."""
@@ -277,6 +300,7 @@ class OutputBody(Widget):
     def on_unmount(self) -> None:
         """Release output even if a parent cache still references this widget."""
         self._lines = ()
+        self._probe = (-1, {})
         self._rows.clear()
         self._wrap_cache.clear()
         self._styles_cache.clear()

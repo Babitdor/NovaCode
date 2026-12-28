@@ -899,6 +899,8 @@ _PCT_CRITICAL = 90
 #: Cap on the background-agent final answer echoed back to the main agent, so a
 #: verbose run cannot flood the next turn's context.
 _BG_REPORT_MAX_CHARS = 2000
+#: Seconds between paints of a Ctrl+B agent card.
+_BG_PAINT_INTERVAL = 0.25
 _PTY_COMMAND_LABEL_MAX = 80
 
 
@@ -1070,6 +1072,22 @@ def _render_bg_event(  # noqa: PLR0912, PLR0915 — one branch per event type is
             write(f"[magenta]◆ {who} done[/magenta]")
         elif event.message:
             write(f"[magenta]◇ {_esc(event.message)}[/magenta]")
+
+
+def _split_reasoning(buffered: str, limit: int = 600) -> tuple[str, str]:
+    """Split streamed reasoning into a chunk ready to write and the remainder.
+
+    Deltas are token-sized; writing each one costs a repaint and puts every word
+    on its own line. Hold them until *limit*, then cut at a line or word break.
+    """
+    if len(buffered) < limit:
+        return "", buffered
+    cut = buffered.rfind("\n")
+    if cut <= 0:
+        cut = buffered.rfind(" ")
+    if cut <= 0:
+        return buffered, ""
+    return buffered[:cut], buffered[cut + 1 :]
 
 
 def _paint(widget: Any, content: Any) -> None:
@@ -13060,6 +13078,7 @@ class NovaApp(App):
             Done,
             Error,
             InterruptRequest,
+            ReasoningDelta,
         )
 
         thread_id = f"bg-{uuid.uuid4().hex[:12]}"
@@ -13125,13 +13144,48 @@ class NovaApp(App):
 
         # Live "what is happening" line, mirrored into the card title so it is
         # visible even when the card is collapsed. The body keeps the full trace.
-        def _set_phase(phase: str) -> None:
-            card.title = f"⟳ bg[{job_id}] · {p_short}  ·  {phase}"
+        # The card is painted on a short timer, not per event: every write or
+        # title change can re-lay-out the whole screen, and with tokens streaming
+        # that starved the prompt of the event loop.
+        unpainted: list[str] = []
+        phase = ""
+        paint_timer: Any = None
+        reasoning = ""
+
+        def _paint_card() -> None:
+            nonlocal paint_timer
+            if paint_timer is not None:
+                paint_timer.stop()
+                paint_timer = None
+            for line in unpainted:
+                log_widget.write(line)
+            unpainted.clear()
+            if phase and task.status == "running":
+                card.title = f"⟳ bg[{job_id}] · {p_short}  ·  {phase}"
+
+        def _schedule_paint() -> None:
+            nonlocal paint_timer
+            if paint_timer is None:
+                paint_timer = self.set_timer(_BG_PAINT_INTERVAL, _paint_card)
+
+        def _set_phase(value: str) -> None:
+            nonlocal phase
+            phase = value
+            _schedule_paint()
 
         def _write(markup: str) -> None:
-            log_widget.write(markup)
-            if task is not None:
-                task.logs.append(markup[:2000])
+            unpainted.append(markup)
+            task.logs.append(markup[:2000])
+            _schedule_paint()
+
+        def _render(event: Any) -> None:  # noqa: ANN401 — ui_events dispatch
+            _render_bg_event(event, _write, _set_phase, self._fileop_summary, pending)
+
+        def _flush_reasoning() -> None:
+            nonlocal reasoning
+            if reasoning.strip():
+                _render(ReasoningDelta(reasoning))
+            reasoning = ""
 
         # In-flight tool calls, buffered so a call and its result render as one
         # line (OutputLog cannot rewrite a line once written).
@@ -13168,9 +13222,14 @@ class NovaApp(App):
                             e.future.set_result(default_interrupt_response(e.kind))
                     except Exception:  # noqa: BLE001
                         pass
+                elif isinstance(e, ReasoningDelta):
+                    ready, reasoning = _split_reasoning(reasoning + e.text)
+                    if ready:
+                        _render(ReasoningDelta(ready))
+                    _set_phase("thinking")
                 elif isinstance(e, Error):
-                    if task is not None:
-                        task.finish("failed")
+                    _flush_reasoning()
+                    task.finish("failed")
                     _write(f"Error: {e.message}")
                     break
                 elif isinstance(e, Done):
@@ -13180,13 +13239,16 @@ class NovaApp(App):
                     # body and update the live phase line.
                     if isinstance(e, AssistantMessage) and e.text:
                         final_text.append(e.text)
-                    _render_bg_event(e, _write, _set_phase, self._fileop_summary, pending)
+                    _flush_reasoning()
+                    _render(e)
         except asyncio.CancelledError:
             for _target, _status, answer in remote_streams:
                 answer.cancelled = True
             if task is not None:
                 task.finish("terminated")
             self._refresh_tasks_bar()
+            _flush_reasoning()
+            _paint_card()
             card.title = f"✖ bg[{job_id}] · {p_short}  ·  cancelled"
             return
         except Exception as ex:  # noqa: BLE001
@@ -13195,7 +13257,9 @@ class NovaApp(App):
             if task is not None:
                 task.finish("failed")
             self._refresh_tasks_bar()
+            _flush_reasoning()
             _write(f"[bold red]Error: {ex}[/bold red]")
+            _paint_card()
             card.title = f"✖ bg[{job_id}] · {p_short}  ·  error"
             card.add_class("bgagent-failed")
             card.collapsed = True
@@ -13214,9 +13278,11 @@ class NovaApp(App):
 
         # A tool call whose result never arrived (turn ended mid-call) still needs
         # to appear, or the trace would silently drop it.
+        _flush_reasoning()
         for prefix in pending.values():
             _write(prefix)
         pending.clear()
+        _paint_card()
 
         if task is not None:
             task.finish("done")
