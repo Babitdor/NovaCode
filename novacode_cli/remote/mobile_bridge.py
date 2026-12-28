@@ -671,7 +671,7 @@ class MobileBridge:
             since = args.get("since")
             if isinstance(since, int) and not isinstance(since, bool):
                 items, rev, more = feed.page(since)
-                return {**body, "items": items, "rev": rev, "more": more}
+                return {**body, "items": items, "rev": rev, "more": more, "cleared": feed.cleared}
             return {**body, **self._legacy_page(feed, args.get("offset", 0))}
         if name == "read_item":
             feed = self._feed_of(args.get("taskId"))
@@ -879,9 +879,14 @@ class MobileBridge:
         if not text and not decoded:
             raise ValueError("text is required")
         was_running = feed.running
+        # /clear starts the chat over on the phone too (mid-turn it would only steer the turn).
+        clearing = not was_running and not decoded and text.lower() == "/clear"
+        if clearing:
+            feed.clear()
         if not was_running:
             feed.begin_turn()
-        feed.add("user", text=text, images=shown, voice=args.get("audio") is not None)
+        if not clearing:
+            feed.add("user", text=text, images=shown, voice=args.get("audio") is not None)
         message = self._target(feed)
         message.text = text
         message.user_name = "Phone"

@@ -262,3 +262,28 @@ def test_the_command_menu_is_offered_to_the_phone() -> None:
         assert menu == {"commands": [{"command": "goal", "description": "Set a goal"}]}
 
     asyncio.run(scenario())
+
+
+def test_clear_from_the_phone_starts_its_chat_over() -> None:
+    async def run() -> None:
+        bridge, queue = _bridge()
+        await _tool(bridge, "send_message", text="hello")
+        queue.get_nowait()
+        bridge._feed_of(None).end_turn()
+        before, _ = await _tool(bridge, "read_task", since=0)
+        assert [i["kind"] for i in before["items"]] == ["user"]
+
+        await _tool(bridge, "send_message", text="/clear")
+        assert queue.get_nowait().text == "/clear"  # the computer still runs it
+        after, _ = await _tool(bridge, "read_task", since=before["rev"])
+        assert after["cleared"] > before["rev"]  # so the phone drops what it has
+        assert after["items"] == []
+
+        # Mid-turn, /clear is steered text like any other: nothing is dropped.
+        await _tool(bridge, "send_message", text="go")
+        await _tool(bridge, "send_message", text="/clear")
+        now, _ = await _tool(bridge, "read_task", since=0)
+        assert [i["text"] for i in now["items"]] == ["go", "/clear"]
+        assert now["cleared"] == after["cleared"]
+
+    asyncio.run(run())

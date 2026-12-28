@@ -60,6 +60,8 @@ class Feed:
         self.group = ""  # the folder it works in, when not its process's own
         self.items: list[dict] = []
         self.rev = 0
+        #: The rev of the last /clear: a phone that read before it starts its chat over.
+        self.cleared = 0
         self.running = False
         self.started: float | None = None  # wall clock when the current turn began
         #: This turn's prose and tools arrive as UI events, so the markdown copies
@@ -104,6 +106,18 @@ class Feed:
             del item[key]
         item["deleted"] = True
         self._touch(item)
+
+    def clear(self) -> None:
+        """Drop the whole transcript, as /clear does to the chat."""
+        self.items.clear()
+        self.full.clear()
+        self._calls.clear()
+        self._subagents.clear()
+        self._live = self._sealed = self._thinking = self._todos = self._answer = None
+        self.rev += 1
+        self.cleared = self.rev
+        if self.on_change is not None:
+            self.on_change()
 
     def find(self, item_id: str) -> dict | None:
         return next((item for item in self.items if item["id"] == item_id), None)
