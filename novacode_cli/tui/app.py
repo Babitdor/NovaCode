@@ -206,6 +206,12 @@ from novacode_cli.tui.screens import (
 # are scrolled far out of view. 200 halves that to ~7 ms while still holding
 # well over a screenful of scrollback (a full-height terminal shows ~40 rows).
 _MAX_TRANSCRIPT_WIDGETS = 200
+#: A full layout arranges every mounted widget, not every transcript row, and a
+#: tool card is a dozen widgets or more: 200 of them took ~0.5 s per layout. So
+#: the subtree total is capped too, but never below the newest rows.
+_MAX_TRANSCRIPT_NODES = 1200
+_TRANSCRIPT_NODES_LOW_WATER = 900
+_TRANSCRIPT_MIN_ROWS = 40
 #: A teammate's message longer than this many lines starts folded; shorter ones read inline.
 _TEAM_NOTE_FOLD_LINES = 40
 _TRANSCRIPT_LOW_WATER = 150
@@ -5209,6 +5215,7 @@ class NovaApp(App):
             child_ids == getattr(self, "_prune_seen_ids", None)
             and getattr(self, "_prune_cached_total", 0) < _MAX_TRANSCRIPT_CHARS * 0.9
             and len(children) <= int(_MAX_TRANSCRIPT_WIDGETS * 0.9)
+            and getattr(self, "_prune_cached_nodes", 0) < _MAX_TRANSCRIPT_NODES * 0.9
         ):
             return
         self._prune_seen_ids = child_ids
@@ -5216,9 +5223,12 @@ class NovaApp(App):
         # bodies. Bound display history by content size as well; agent context
         # and persisted session history are independent of these widgets.
         weights = []
+        node_counts = []
         for child in children:
+            nodes = 0
             weight = child.unmounted_detail_chars if isinstance(child, CodeModePanel) else 0
             for node in child.walk_children(with_self=True):
+                nodes += 1
                 if isinstance(node, OutputLog):
                     weight += node._output_chars
                 elif isinstance(node, Static):
@@ -5228,11 +5238,15 @@ class NovaApp(App):
                     elif isinstance(content, Markdown):
                         weight += len(content.markup)
             weights.append(weight)
+            node_counts.append(nodes)
         total_chars = sum(weights)
+        total_nodes = sum(node_counts)
         over_count = len(children) > _MAX_TRANSCRIPT_WIDGETS
         over_chars = total_chars > _MAX_TRANSCRIPT_CHARS
-        if not over_count and not over_chars:
+        over_nodes = total_nodes > _MAX_TRANSCRIPT_NODES and len(children) > _TRANSCRIPT_MIN_ROWS
+        if not over_count and not over_chars and not over_nodes:
             self._prune_cached_total = total_chars
+            self._prune_cached_nodes = total_nodes
             return
         protected: set[int] = {
             id(w)
@@ -5251,14 +5265,20 @@ class NovaApp(App):
         # Oldest first; stop once we're back at the low-water mark.
         target_count = _TRANSCRIPT_LOW_WATER if over_count else len(children)
         target_chars = _TRANSCRIPT_CHARS_LOW_WATER if over_chars else total_chars
+        target_nodes = _TRANSCRIPT_NODES_LOW_WATER if over_nodes else total_nodes
         remaining = len(children)
-        for w, weight in zip(children, weights):
-            if remaining <= target_count and total_chars <= target_chars:
+        for w, weight, nodes in zip(children, weights, node_counts):
+            if (
+                remaining <= target_count
+                and total_chars <= target_chars
+                and (total_nodes <= target_nodes or remaining <= _TRANSCRIPT_MIN_ROWS)
+            ):
                 break
             if id(w) not in protected and not w.has_class("ralph-active"):
                 to_remove.append(w)
                 remaining -= 1
                 total_chars -= weight
+                total_nodes -= nodes
         if not to_remove:
             return
         # ONE batched removal, not N individual ones. Widget.remove() returns an
@@ -5283,6 +5303,7 @@ class NovaApp(App):
             id(child) for child in children if id(child) not in {id(w) for w in to_remove}
         }
         self._prune_cached_total = total_chars
+        self._prune_cached_nodes = total_nodes
 
     def _scroll_end(self, *, force: bool = False) -> None:
         """Scroll the transcript to the newest content.
