@@ -449,7 +449,9 @@ class ReviewRunner:
                 raw = getattr(review_msg, "content", "")
             content = raw if isinstance(raw, str) else str(raw)
 
-            await self._apply_review_content(content, task_id=task_id, evidence=evidence)
+            await self._apply_review_content(
+                content, task_id=task_id, evidence=evidence, model=model
+            )
         except Exception as e:  # noqa: BLE001
             # A known provider problem (region opt-in, auth, quota) on the review's
             # out-of-band model call means it can't run right now — one clean line,
@@ -588,7 +590,7 @@ class ReviewRunner:
         evidence = tuple(parsed.get("_evidence") or ())
         from novacode_cli.hermes.ledger import auto_approve_enabled
 
-        auto = auto_approve_enabled()  # skills only, and only after a passing evaluation
+        auto = auto_approve_enabled()  # skills and lessons, only after a passing evaluation
         staged: list = []  # evaluated by candidate_eval once back on the event loop
         for lesson in parsed.get("lessons", []):
             bullets = lesson.get("bullets") or []
@@ -668,7 +670,12 @@ class ReviewRunner:
         return ledger, staged, auto
 
     async def _apply_review_content(
-        self, response_content: str, *, task_id: str = "", evidence: tuple[str, ...] = ()
+        self,
+        response_content: str,
+        *,
+        task_id: str = "",
+        evidence: tuple[str, ...] = (),
+        model: Any = None,  # noqa: ANN401 - the session's chat model; it judges proposals
     ) -> None:
         """Store proposals and scoped metadata without any global promotion."""
         if not self._enabled:
@@ -686,13 +693,14 @@ class ReviewRunner:
         from novacode_cli.hermes import candidate_eval
 
         for record in staged:
-            # Lessons are judged for review but always wait for the user; a skill
-            # is auto-approved only on a pass, and only when /learning auto is on.
+            # A skill or lesson is auto-approved only on a pass, and only when
+            # /learning auto is on; it is judged with the model the review used.
             candidate_eval.schedule(
                 record,
                 ledger=ledger,
                 store=self._store,
-                auto_approve=auto and record.kind == "skill",
+                auto_approve=auto and record.kind in candidate_eval.AUTO_APPROVED_KINDS,
+                model=model,
             )
         review_id = uuid.uuid4().hex
         await self._store.aput(

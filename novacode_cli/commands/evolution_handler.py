@@ -35,8 +35,8 @@ def evolution_summary(counters: dict[str, int]) -> str:
     enabled = "on" if counters.get("learning_enabled") else "off"
     automatic = "on" if counters.get("auto_approve") else "off"
     return (
-        f"Learning {enabled} · auto approval {automatic} (skills that pass evaluation; "
-        "lessons always wait for /learning review)\n"
+        f"Learning {enabled} · auto approval {automatic} (skills and lessons that pass "
+        "evaluation)\n"
         f"{counters.get('candidate', 0)} pending review · "
         f"{counters.get('approved', 0)} approved · {counters.get('applied', 0)} applied"
     )

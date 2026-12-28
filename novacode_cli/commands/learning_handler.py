@@ -131,10 +131,10 @@ async def handle_learning_command(ctx: CommandContext) -> bool:
     elif args in {"auto on", "auto off"}:
         cfg.set_learning_auto_approve(args == "auto on")
         console.print(
-            f"Automatic approval of generated skills {args.split()[1]}; "
-            "a skill is approved only after it passes evaluation against "
-            "the failures it cites. "
-            "Wiki lessons and prompt changes still require /learning review."
+            f"Automatic approval of generated skills and lessons {args.split()[1]}; "
+            "each is approved only after it passes evaluation against "
+            "the failures it addresses. "
+            "Prompt changes, habits and user notes still require /learning review."
         )
     elif args.startswith("evaluate"):
         from novacode_cli.hermes.candidate_eval import evaluate_now
@@ -149,6 +149,7 @@ async def handle_learning_command(ctx: CommandContext) -> bool:
                     reference,
                     agent_dir=settings.get_agent_dir(ctx.assistant_id),
                     project=project_memory_key(Path.cwd()),
+                    model=getattr(ctx.session_state, "_model", None),
                 ),
                 markup=False,
             )

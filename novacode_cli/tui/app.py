@@ -17902,6 +17902,7 @@ class NovaApp(App):
                     reference,
                     agent_dir=settings.get_agent_dir(self.assistant_id),
                     project=project_memory_key(Path.cwd()),
+                    model=getattr(self.session_state, "_model", None),
                 )
                 self._log(Text(result), transcript=True)
             except (ValueError, OSError) as error:
@@ -17912,9 +17913,9 @@ class NovaApp(App):
             cfg.set_learning_auto_approve(arg == "auto on")
             self._log(
                 Text(
-                    "● New skills will be approved automatically once they pass evaluation "
-                    "against the failures they cite; wiki lessons and prompt changes still "
-                    "wait for /learning review."
+                    "● New skills and lessons will be approved automatically once they pass "
+                    "evaluation against the failures they address; prompt changes, habits and "
+                    "user notes still wait for /learning review."
                     if arg == "auto on"
                     else "● New skills, wiki lessons and prompt changes will wait for /learning review.",
                     style=themed("success"),

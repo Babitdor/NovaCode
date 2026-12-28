@@ -286,7 +286,7 @@ async def test_learning_evaluate_judges_now_and_checks_the_reference(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_learning_evaluate_never_auto_approves_a_lesson(tmp_path, monkeypatch):
+async def test_learning_evaluate_auto_approves_a_passing_lesson(tmp_path, monkeypatch):
     import novacode_cli.hermes.ledger as ledger_module
 
     monkeypatch.setattr(ledger_module, "auto_approve_enabled", lambda: True)
@@ -298,8 +298,8 @@ async def test_learning_evaluate_never_auto_approves_a_lesson(tmp_path, monkeypa
         store=store,
         model=FairJudge(responses=[]),
     )
-    assert "pass" in message
-    assert ledger.history(record.id)[-1].status == "candidate"
+    assert message.endswith("Approved automatically.")
+    assert ledger.history(record.id)[-1].status == "approved"
 
 
 # -- display and storage -----------------------------------------------------------
@@ -349,19 +349,28 @@ SKILL = (
     "<skill><name>pytest-check</name><description>Check pytest exists.</description>"
     "<body>When pytest is missing, run `python -m pytest`.</body><scope>general</scope></skill>"
 )
+LESSON = '<lesson topic="testing">- when pytest is missing, run `python -m pytest`</lesson>'
 
 
 @pytest.mark.asyncio
 async def test_a_recurring_failure_flows_from_the_tracker_to_an_approved_skill(
     tmp_path, monkeypatch
 ):
-    """Failures in three sessions -> review cites the signature -> judge passes -> approved."""
+    """Failures in three sessions -> review cites the signature -> judge passes -> approved.
+
+    The judge is the model the review ran on, never a freshly built default.
+    """
     import novacode_cli.config.model_create as model_create
     import novacode_cli.hermes.ledger as ledger_module
     from novacode_cli.hermes.review import ReviewRunner
 
     monkeypatch.setattr(ledger_module, "auto_approve_enabled", lambda: True)
-    monkeypatch.setattr(model_create, "create_model", lambda: FairJudge(responses=[]))
+
+    def no_default_model():  # noqa: ANN202
+        message = "the evaluator must use the session's model"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(model_create, "create_model", no_default_model)
     store = InMemoryStore()
     for session in ("earlier-session", "another-session"):
         await ToolUsageTracker(store, owner=session).record_tool_usage(
@@ -384,8 +393,10 @@ async def test_a_recurring_failure_flows_from_the_tracker_to_an_approved_skill(
             return self
 
         async def ainvoke(self, messages, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ARG002
+            if "you are the gate" in messages[0].content:
+                return await FairJudge(responses=[]).ainvoke(messages)
             reviewed.append(messages[-1].content)
-            return AIMessage(SKILL)
+            return AIMessage(SKILL + LESSON)
 
     runner = ReviewRunner(store, tracker, None, agent_dir=tmp_path, project="a")
     await runner.run_review(
@@ -403,6 +414,8 @@ async def test_a_recurring_failure_flows_from_the_tracker_to_an_approved_skill(
     verdict = ledger.evaluation(skill.reference)  # the approved revision keeps its verdict
     assert verdict["verdict"] == "pass"
     assert verdict["cited"] == 2, "the failed episode and the signature, not the success"
+    (lesson,) = [r for r in ledger.list() if r.kind == "lesson"]
+    assert lesson.status == "approved", "a passing lesson is approved like a skill"
 
 
 @pytest.mark.asyncio

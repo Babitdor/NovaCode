@@ -40,6 +40,8 @@ logger = logging.getLogger("nova.hermes.candidate_eval")
 PASS_SCORE = 0.6
 TIMEOUT_SECONDS = 120.0
 EVALUATED_KINDS = frozenset({"skill", "lesson", "memory"})
+#: Kinds a passing verdict may approve when /learning auto is on.
+AUTO_APPROVED_KINDS = frozenset({"skill", "lesson"})
 #: The judge sees at most this many episodes and signatures; a review window
 #: can cite dozens, and the failures are what matter.
 _MAX_EVIDENCE = 10
@@ -261,8 +263,12 @@ def schedule(
     ledger: LearningLedger,
     store: BaseStore | None,
     auto_approve: bool,
+    model: Any = None,  # noqa: ANN401 - any LangChain chat model
 ) -> asyncio.Task | None:
     """Evaluate a staged candidate in the background; the turn never waits.
+
+    Pass the model the session runs on: ``create_model()`` reads only the saved
+    default and silently falls back to another provider when it is unusable.
 
     Call from the event loop (not a worker thread). Proposals are staged with
     ``auto_approve=False``; approval, when allowed, waits for a passing verdict.
@@ -278,7 +284,7 @@ def schedule(
         from langchain_core.runnables.config import var_child_runnable_config
 
         var_child_runnable_config.set(None)
-        await gate(record, ledger=ledger, store=store, auto_approve=auto_approve)
+        await gate(record, ledger=ledger, store=store, auto_approve=auto_approve, model=model)
 
     try:
         task = asyncio.get_running_loop().create_task(run(), name=f"nova-eval-{record.id}")
@@ -324,7 +330,11 @@ async def evaluate_now(
         from novacode_cli.memory.store import get_async_durable_store
 
         store = await get_async_durable_store()
-    auto = record.status == "candidate" and record.kind == "skill" and auto_approve_enabled()
+    auto = (
+        record.status == "candidate"
+        and record.kind in AUTO_APPROVED_KINDS
+        and auto_approve_enabled()
+    )
     result = await gate(record, ledger=ledger, store=store, auto_approve=auto, model=model)
     suffix = " Approved automatically." if result.get("approved") else ""
     return f"{record.reference}: {evaluation_line(result)}.{suffix}"

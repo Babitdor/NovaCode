@@ -127,7 +127,7 @@ async def test_console_learning_routes_settings_and_revision_decisions(tmp_path,
     ctx.cmd_args = "auto on"
     await handle_learning_command(ctx)
     assert settings.auto is True
-    assert "prompt changes still require" in print_result.call_args.args[0]
+    assert "Prompt changes, habits and user notes still require" in print_result.call_args.args[0]
     ctx.cmd_args = "off"
     ctx.session_state = None
     await handle_learning_command(ctx)

@@ -3002,6 +3002,7 @@ class SettingsScreen(ModalScreen[None]):
                     )
                     yield Static("Approve new lessons automatically", classes="settings-label")
                 yield Static(
+                    "On: a lesson or skill is approved once it passes evaluation. "
                     "Off: they wait for /learning review. Prompt changes always wait.",
                     classes="settings-description",
                 )
