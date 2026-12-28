@@ -71,6 +71,7 @@ ROUTE_KEY = {
     "read_modes": "taskId",
     "set_mode": "taskId",
     "close_task": "taskId",
+    "warm_voice": "taskId",
     "launch_options": "host",
     "create_task": "host",
     "read_image": "id",
@@ -703,6 +704,13 @@ class MobileBridge:
             }
         if name == "upload":
             return self._upload(args)
+        if name == "warm_voice":
+            # The phone opened its microphone: load the speech model while it records.
+            from novacode_cli.remote.voice_notes import warm_voice
+
+            task = asyncio.get_running_loop().create_task(warm_voice())
+            self._warming = task  # held so the task is not collected mid-load
+            return {"ok": True}
         if name == "respond_approval":
             nonce, approve = args.get("id"), args.get("approve")
             if nonce not in self._approvals or not isinstance(approve, bool):

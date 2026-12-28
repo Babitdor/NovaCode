@@ -8,7 +8,6 @@ that vanishes is indistinguishable from a dead bot.
 
 from __future__ import annotations
 
-import asyncio
 import math
 import struct
 
@@ -16,6 +15,14 @@ import numpy as np
 import pytest
 
 from novacode_cli.remote import voice_notes as vn
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_backend():
+    """Each test builds its own backend: the module keeps one between notes."""
+    vn._stt = None
+    yield
+    vn._stt = None
 
 
 # ── Fakes ───────────────────────────────────────────────────────────────────
@@ -152,6 +159,64 @@ def test_configured_provider_is_used_not_a_hardcoded_one(monkeypatch):
     monkeypatch.setattr("novacode_cli.audio.pipeline.stt_from_voice_config", _fake)
     vn._load_stt()
     assert "stt_provider" in seen["cfg"] or "providers" in seen["cfg"]
+
+
+class _Loading(_FakeSTT):
+    """Counts model loads, like Transcriber's lazy _ensure_model."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.loads = 0
+
+    def _ensure_model(self) -> None:
+        self.loads += 1
+
+
+def _counting_factory(monkeypatch, config: dict):
+    built: list[_Loading] = []
+
+    def _fake(cfg):
+        built.append(_Loading())
+        return built[-1]
+
+    monkeypatch.setattr("novacode_cli.audio.pipeline.stt_from_voice_config", _fake)
+    monkeypatch.setattr(
+        "novacode_cli.config.nova_config.NovaConfig.get_voice_config", lambda self: dict(config)
+    )
+    return built
+
+
+@pytest.mark.asyncio
+async def test_one_backend_serves_every_note_until_the_settings_change(monkeypatch):
+    """Building a backend per note reloaded the model (seconds) for every phone message."""
+    config = {"stt_provider": "faster-whisper", "stt_model": "base"}
+    built = _counting_factory(monkeypatch, config)
+    await vn.transcribe_voice_note(_wav_bytes())
+    await vn.transcribe_voice_note(_wav_bytes())
+    assert len(built) == 1
+    assert len(built[0].seen) == 2
+
+    config["stt_model"] = "small"
+    await vn.transcribe_voice_note(_wav_bytes())
+    assert len(built) == 2, "a new /voice choice gets its own backend"
+
+
+@pytest.mark.asyncio
+async def test_warming_loads_the_model_the_next_note_uses(monkeypatch):
+    built = _counting_factory(monkeypatch, {"stt_provider": "faster-whisper"})
+    await vn.warm_voice()
+    assert built[0].loads == 1
+    await vn.transcribe_voice_note(_wav_bytes())
+    assert len(built) == 1 and built[0].seen, "the note used the warmed backend"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_warm_up_is_quiet(monkeypatch):
+    def _broken(cfg):
+        raise ImportError("no voice extra")
+
+    monkeypatch.setattr("novacode_cli.audio.pipeline.stt_from_voice_config", _broken)
+    await vn.warm_voice()  # must not raise: the phone's call returns either way
 
 
 # ── The STT factory shared with the live pipeline ───────────────────────────

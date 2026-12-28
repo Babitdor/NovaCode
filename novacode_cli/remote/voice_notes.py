@@ -18,8 +18,11 @@ sender, who is not at the terminal and cannot read a traceback.
 
 from __future__ import annotations
 
+import asyncio
 import io
+import json
 import logging
+import threading
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -74,12 +77,47 @@ def _decode_to_pcm16(data: bytes) -> np.ndarray:
     return (np.clip(audio, -1.0, 1.0) * 32767.0).astype(np.int16)
 
 
+#: The backend built for the current ``/voice`` settings, kept between notes:
+#: a fresh one loads its model again (seconds on CPU) for every message.
+_stt: tuple[str, Any] | None = None
+
+
 def _load_stt() -> Any:
-    """Build the STT backend from the saved ``/voice`` settings."""
+    """The STT backend for the saved ``/voice`` settings, built once per setting."""
+    global _stt  # noqa: PLW0603 - module-level memoization
     from novacode_cli.audio.pipeline import stt_from_voice_config
     from novacode_cli.config.nova_config import NovaConfig
 
-    return stt_from_voice_config(NovaConfig().get_voice_config())
+    config = NovaConfig().get_voice_config()
+    key = json.dumps(config, sort_keys=True, default=str)
+    if _stt is None or _stt[0] != key:
+        _stt = (key, stt_from_voice_config(config))
+    return _stt[1]
+
+
+#: One load at a time: a warm-up and a note arriving together load the model once.
+_loading = threading.Lock()
+
+
+def _warm_sync() -> Any:
+    with _loading:
+        backend = _load_stt()
+        ensure = getattr(backend, "_ensure_model", None)
+        if callable(ensure):
+            ensure()
+        return backend
+
+
+async def warm_voice() -> None:
+    """Load the speech model now, while the phone records, so the note is read at once.
+
+    Best effort: with the voice extra missing or a hosted provider there is
+    nothing to load, and the note itself reports any real problem.
+    """
+    try:
+        await asyncio.to_thread(_warm_sync)
+    except Exception:  # noqa: BLE001 - warming must never fail the phone's call
+        logger.debug("Voice warm-up failed", exc_info=True)
 
 
 async def transcribe_voice_note(
@@ -115,6 +153,6 @@ async def transcribe_voice_note(
     pcm = _decode_to_pcm16(data)
     if pcm.size == 0:
         return ""
-    backend = stt if stt is not None else _load_stt()
+    backend = stt if stt is not None else await asyncio.to_thread(_warm_sync)
     text = await backend.transcribe(pcm)
     return (text or "").strip()
