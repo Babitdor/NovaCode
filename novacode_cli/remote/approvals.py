@@ -98,6 +98,29 @@ def _details(kind: str, payload: object) -> tuple[str, int] | None:
     return (text, count) if valid else None
 
 
+def _prompts(kind: str, text: str, platform: str, label_json: str, *, native: bool) -> list[str]:
+    """The pages that show a request; the controls are appended to the last."""
+    if kind == "plan" and platform == "telegram":
+        # Render the whole document before paging and keep approval controls
+        # outside its Markdown, including any unclosed fences or links.
+        controls = "**Plan approval**"
+        if label_json:
+            controls += f"\n\nSession `{label_json[1:-1]}`"
+        return [json.loads(text)["plan"], controls]
+    if kind == "plan" and platform == "mobile" and native:
+        # The phone's approval card has its own buttons and renders Markdown,
+        # so the plan goes on it whole, as written.
+        return [f"Review plan approval\n\n{json.loads(text)['plan']}"]
+    heading = f"Review {kind} approval"
+    if label_json:
+        heading += f"\nLabel (JSON):\n```\n{label_json}\n```"
+    pages = [text[i : i + _PART_SIZE] for i in range(0, len(text), _PART_SIZE)]
+    return [
+        f"{heading}\nDetails {index}/{len(pages)} (JSON):\n```\n{page}\n```"
+        for index, page in enumerate(pages, 1)
+    ]
+
+
 @dataclass
 class _Pending:
     owner: Owner
@@ -199,23 +222,13 @@ class RemoteApprovalBroker:
         try:
             try:
                 async with asyncio.timeout(APPROVAL_TTL):
-                    if kind == "plan" and owner[0] == "telegram":
-                        # Render the whole document before paging and keep approval controls
-                        # outside its Markdown, including any unclosed fences or links.
-                        plan = json.loads(text)["plan"]
-                        controls = "**Plan approval**"
-                        if label:
-                            controls += f"\n\nSession `{label_json[1:-1]}`"
-                        prompts = [plan, controls]
-                    else:
-                        heading = f"Review {kind} approval"
-                        if label:
-                            heading += f"\nLabel (JSON):\n```\n{label_json}\n```"
-                        pages = [text[i : i + _PART_SIZE] for i in range(0, len(text), _PART_SIZE)]
-                        prompts = [
-                            f"{heading}\nDetails {index}/{len(pages)} (JSON):\n```\n{page}\n```"
-                            for index, page in enumerate(pages, 1)
-                        ]
+                    prompts = _prompts(
+                        kind,
+                        text,
+                        owner[0],
+                        label_json if label else "",
+                        native=native_approval is not None,
+                    )
                     for index, prompt in enumerate(prompts, 1):
                         final_page = index == len(prompts)
                         if final_page:

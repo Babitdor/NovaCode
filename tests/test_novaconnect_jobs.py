@@ -64,6 +64,6 @@ def test_stop_and_restart(registry: JobRegistry, bridge: MobileBridge) -> None:
 
 def test_sessions_count_their_waiting_approvals(registry: JobRegistry, bridge: MobileBridge) -> None:
     del registry
-    bridge._approvals["n1"] = ("cli", "Run rm?")
+    bridge._approvals["n1"] = ("cli", "Run rm?", "Approval needed", "approval")
     tasks = _call(bridge, "list_tasks")[0]["tasks"]
     assert tasks[0]["approvals"] == 1

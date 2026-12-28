@@ -287,3 +287,30 @@ def test_clear_from_the_phone_starts_its_chat_over() -> None:
         assert now["cleared"] == after["cleared"]
 
     asyncio.run(run())
+
+
+def test_a_plan_reaches_the_phone_as_its_markdown_on_one_card() -> None:
+    from novacode_cli.remote.approvals import RemoteApprovalBroker
+
+    async def run() -> None:
+        bridge, _ = _bridge()
+        broker = RemoteApprovalBroker()
+        plan = "# Rebrand\n\n## Goal\nEvery name reads `NovaDive`.\n\n1. Rename the UI\n2. Keep it"
+        msg = bridge._target(bridge._feed_of(None))
+        request = broker.request(msg, "plan", {"plan": plan}, label="main")
+        decision = asyncio.create_task(request)
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            page, _ = await _tool(bridge, "read_task", since=0)
+            if page["approvals"]:
+                break
+        [card] = page["approvals"]
+        assert card["text"] == plan
+        assert (card["title"], card["kind"]) == ("Plan ready for review", "plan")
+        assert not [i for i in page["items"] if i["kind"] == "question"]  # no JSON pages
+
+        await _tool(bridge, "respond_approval", taskId="cli", id=card["id"], approve=True)
+        await broker.handle(bridge._queue.get_nowait())
+        assert (await decision)["response"]["approved"] is True
+
+    asyncio.run(run())

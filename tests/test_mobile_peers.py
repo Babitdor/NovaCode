@@ -125,7 +125,7 @@ async def test_a_leader_lists_and_reaches_a_followers_sessions(monkeypatch):
     feed = follower._feeds["root"]
     feed.add("image", image="img1", width=1, height=1, caption="shot")
     follower._images["img1"] = b"PIXELS"
-    follower._approvals["n1"] = (feed.task_id, "Run it?")
+    follower._approvals["n1"] = (feed.task_id, "Run it?", "Approval needed", "approval")
 
     leader_queue: asyncio.Queue = asyncio.Queue()
     leader = MobileBridge(

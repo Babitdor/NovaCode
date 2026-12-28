@@ -143,7 +143,8 @@ class MobileBridge:
         self._topics: dict[int, str] = {}  # topic id -> sid
         self._next_topic = 0
         self._feed_for(ROOT, "NovaCode")
-        self._approvals: dict[str, tuple[str, str]] = {}  # broker nonce -> (task id, prompt)
+        # broker nonce -> (task id, text, title, kind)
+        self._approvals: dict[str, tuple[str, str, str, str]] = {}
         self._images: OrderedDict[str, bytes] = OrderedDict()
         self._uploads: dict[str, dict] = {}
         self._sent: OrderedDict[str, None] = OrderedDict()  # client ids of sends already taken
@@ -357,12 +358,19 @@ class MobileBridge:
         The prompt is written for chat apps; the card has its own buttons and
         renders Markdown, so the session label and button hint are dropped.
         """
-        text = re.sub(r"Label \(JSON\):\n```\n.*?\n```\n", "", prompt, flags=re.S)
-        text = re.sub(r"Details \d+/\d+ \(JSON\):\n```", "```json", text)
-        text = text.replace("Choose Approve or Reject below.\n", "")
-        self._approvals[nonce] = (feed.task_id, text[:TEXT])
-        self._changed()
         title, kind = approval_notice(prompt)
+        if kind == "plan":
+            # The broker sends a plan as its Markdown; the card's title says what it is.
+            text = prompt.removeprefix("Review plan approval\n\n")
+            text = text.replace("\nChoose Approve or Reject below.\nExpires in 5 minutes.", "")
+            if len(text) > TEXT:
+                text = text[:TEXT] + "\n\n… The rest of the plan is on the computer."
+        else:
+            text = re.sub(r"Label \(JSON\):\n```\n.*?\n```\n", "", prompt, flags=re.S)
+            text = re.sub(r"Details \d+/\d+ \(JSON\):\n```", "```json", text)
+            text = text.replace("Choose Approve or Reject below.\n", "")[:TEXT]
+        self._approvals[nonce] = (feed.task_id, text, title, kind)
+        self._changed()
         self._notify(title, kind, feed, approval=nonce if kind == "approval" else "")
 
         async def retract():
@@ -435,7 +443,7 @@ class MobileBridge:
                 "main": f.sid == ROOT,
                 "group": f.group or self._group,
                 "closable": self.launcher is not None and f.sid != ROOT,
-                "approvals": sum(task == f.task_id for task, _ in self._approvals.values()),
+                "approvals": sum(entry[0] == f.task_id for entry in self._approvals.values()),
             }
             for f in feeds
         ]
@@ -663,8 +671,8 @@ class MobileBridge:
                 "state": "running" if feed.running else "idle",
                 "startedAt": feed.started,
                 "approvals": [
-                    {"id": nonce, "text": text, "title": "Approval needed"}
-                    for nonce, (task, text) in self._approvals.items()
+                    {"id": nonce, "text": text, "title": title, "kind": kind}
+                    for nonce, (task, text, title, kind) in self._approvals.items()
                     if task == feed.task_id
                 ],
             }
@@ -699,7 +707,7 @@ class MobileBridge:
             nonce, approve = args.get("id"), args.get("approve")
             if nonce not in self._approvals or not isinstance(approve, bool):
                 raise ValueError("That approval is no longer pending.")
-            task, _ = self._approvals.pop(nonce)  # answered once; the broker checks it again
+            task = self._approvals.pop(nonce)[0]  # answered once; the broker checks it again
             answer = self._target(self._feed_of(task))
             answer.text = f"{'approve' if approve else 'reject'} {nonce}"
             self._changed()
