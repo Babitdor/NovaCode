@@ -67,8 +67,8 @@ async def test_switch_returns_before_history_and_rapid_switch_keeps_render_owner
     async with app.run_test() as pilot:
         first = await _add_pane(app, "one")
         second = await _add_pane(app, "two")
-        first.state = fresh_state()
-        second.state = fresh_state()
+        first.state = fresh_state(session_state=app.session_state)
+        second.state = fresh_state(session_state=app.session_state)
         monkeypatch.setattr(app, "_render", render)
         for i in range(100):
             await app._deliver(
@@ -105,7 +105,7 @@ async def test_live_events_follow_buffered_history_without_overtaking(monkeypatc
 
     async with app.run_test():
         child = await _add_pane(app)
-        child.state = fresh_state()
+        child.state = fresh_state(session_state=app.session_state)
         monkeypatch.setattr(app, "_render", render)
         for i in range(20):
             await app._deliver(
@@ -207,7 +207,7 @@ async def test_history_worker_cancellation_does_not_spawn_a_replacement(monkeypa
 
     async with app.run_test():
         child = await _add_pane(app)
-        child.state = fresh_state()
+        child.state = fresh_state(session_state=app.session_state)
         monkeypatch.setattr(app, "_render", render)
         for i in range(3):
             await app._deliver(
