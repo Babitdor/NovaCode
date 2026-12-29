@@ -1,3 +1,3 @@
 """Version information for NOVA CLI."""
 
-__version__ = "1.2.166"
+__version__ = "1.2.167"

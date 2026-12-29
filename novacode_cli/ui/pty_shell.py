@@ -17,6 +17,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _PTY_EXIT_DRAIN_SECONDS = 0.3
+_PTY_READ_TIMEOUT = 0.1
+# pywinpty 3 hands ConPTY output over a line or two at a time (under 100
+# characters); keep reading while more follows within this gap, so a noisy
+# command still arrives in bursts large enough to parse off the UI loop.
+_PTY_BURST_GAP = 0.01
 
 
 class PtyUnavailableError(RuntimeError):
@@ -63,7 +68,7 @@ class PtyShell:
                 env=os.environ.copy(),
                 dimensions=(rows, columns),
             )
-            process.fileobj.settimeout(0.1)
+            process.fileobj.settimeout(_PTY_READ_TIMEOUT)
             return cls(process)
 
         import pty
@@ -89,6 +94,24 @@ class PtyShell:
             os.close(slave)
         return cls(process, master)
 
+    def _read_burst(self, size: int) -> str:
+        """Read one ConPTY chunk, then whatever follows it straight away, up to ``size``."""
+        data = self._process.read(size)
+        sock = self._process.fileobj
+        sock.settimeout(_PTY_BURST_GAP)
+        try:
+            while data and len(data) < size:
+                try:
+                    more = self._process.read(size - len(data))
+                except (TimeoutError, EOFError):
+                    break  # quiet, or closed: the next read reports EOF
+                if not more:
+                    break
+                data += more
+        finally:
+            sock.settimeout(_PTY_READ_TIMEOUT)
+        return data
+
     @property
     def returncode(self) -> int | None:
         """Return the exit code when the child has finished."""
@@ -100,7 +123,7 @@ class PtyShell:
         """Read output; return None while idle and an empty string at EOF."""
         if self._master is None:
             try:
-                data = await asyncio.to_thread(self._process.read, size)
+                data = await asyncio.to_thread(self._read_burst, size)
             except EOFError:
                 return ""
             except TimeoutError:

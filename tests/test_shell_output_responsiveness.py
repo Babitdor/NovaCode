@@ -239,13 +239,22 @@ async def test_conpty_drain_waits_for_silence_not_a_fixed_window(monkeypatch):
     # Old behaviour: EOF at the third timeout (0.4 s after exit), before row-2 arrived.
     reads = iter([TimeoutError, "row-1\n", TimeoutError, "row-2\n", *[TimeoutError] * 3])
 
+    class Socket:
+        timeout = pty_shell._PTY_READ_TIMEOUT
+
+        def settimeout(self, value):
+            self.timeout = value
+
     class Exited:
         pid, exitstatus = 1, 0
+        fileobj = Socket()
 
         def isalive(self):
             return False
 
         def read(self, _size):
+            if self.fileobj.timeout == pty_shell._PTY_BURST_GAP:
+                raise TimeoutError  # nothing follows straight away
             clock[0] += 0.2  # each read on a slow runner
             item = next(reads)
             if item is TimeoutError:
