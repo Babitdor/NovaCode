@@ -111,7 +111,9 @@ from textual.app import App, ComposeResult
 from textual.color import Color
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
+from textual.cache import LRUCache
 from textual.css.query import NoMatches
+from textual.css.stylesheet import Stylesheet
 from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import (
@@ -1409,6 +1411,26 @@ def _batched_restyle(app: Any) -> Iterator[None]:  # noqa: ANN401
             App.update_styles(app, node, animate=animate)
 
 
+class _WarmStylesheet(Stylesheet):
+    """A stylesheet whose parsed rules stay cached across a ``reparse``.
+
+    Textual reparses into a throwaway copy, leaving this cache empty after every
+    theme change or first screen with its own CSS. The next widget class to
+    mount then re-tokenized every CSS source on the UI loop (0.6 s here).
+    """
+
+    def __init__(self, *, variables: dict[str, str] | None = None) -> None:
+        super().__init__(variables=variables)
+        # Textual keeps 64 sources; more than that and every parse misses them all.
+        self._parse_cache = LRUCache(1024)
+
+    def reparse(self) -> None:
+        # ``set_variables`` empties the cache, so new theme colors still apply.
+        self._invalid_css = set()
+        self._require_parse = True
+        self.parse()
+
+
 class NovaApp(App):
     """Phase-1 Nova chat TUI."""
 
@@ -2551,6 +2573,7 @@ class NovaApp(App):
         sandbox_meta: dict | None = None,
     ) -> None:
         super().__init__()
+        self.stylesheet = _WarmStylesheet(variables=self.stylesheet._variables)
         self.agent = agent
         self.assistant_id = assistant_id
         self._question_future: asyncio.Future | None = None
