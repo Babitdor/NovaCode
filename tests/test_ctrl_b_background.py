@@ -34,6 +34,8 @@ async def test_focused_prompt_ctrl_b_detaches_shell_and_preserves_draft(monkeypa
 
 
 async def test_bang_command_background_handoff_keeps_process_and_finishes(tmp_path):
+    from novacode_cli.tui.screens import BackgroundTasksScreen
+
     script = tmp_path / "command.py"
     script.write_text(
         "import time\nprint('started', flush=True)\ntime.sleep(1)\nprint('finished', flush=True)\n"
@@ -42,15 +44,18 @@ async def test_bang_command_background_handoff_keeps_process_and_finishes(tmp_pa
     async with app.run_test() as pilot:
         await app._run_bash(f'!"{sys.executable}" "{script}"')
         for _ in range(100):
-            if any(job.command.endswith('"command.py"') for job in jobs.get_registry().active()):
+            if any(job.command.endswith('command.py"') for job in jobs.get_registry().active()):
                 break
             await asyncio.sleep(0.01)
         active = jobs.get_registry().active()
         assert len(active) == 1
         pid = active[0].pid
         assert pid is not None
+        # A ! command is a background job from the start: Ctrl+B shows it in the panel.
         await pilot.press("ctrl+b")
+        assert isinstance(app.screen, BackgroundTasksScreen)
         assert active[0].pid == pid
+        await pilot.press("escape")
         await app.workers.wait_for_complete()
         assert active[0].pid == pid
         assert active[0].status == "done"
@@ -113,7 +118,7 @@ async def test_running_execute_hint_hides_when_tool_finishes():
         await app._render(
             ev.ToolCall(name="execute", display_str="pytest", icon="$", call_id="command")
         )
-        hint = app.query_one("#tool-group-background-hint", Static)
+        hint = app.query_one(".background-shell-hint", Static)
         assert hint.display and "Ctrl+B" in str(hint.content)
         await app._render(
             ev.ToolResult(call_id="command", preview="Done", full_output="OK", is_error=False)
@@ -121,16 +126,20 @@ async def test_running_execute_hint_hides_when_tool_finishes():
         assert not hint.display
 
 
-async def test_interrupted_tool_group_hides_background_hint():
+async def test_interrupted_tool_row_stops_and_hides_background_hint():
     import novacode_cli.ui_events as ev
+    from novacode_cli.tui.code_mode_panel import CodeModePanel
 
     app = _app()
     async with app.run_test():
         await app._render(ev.ToolCall(name="bash", display_str="sleep", icon="$", call_id="c"))
-        hint = app.query_one("#tool-group-background-hint", Static)
-        assert hint.display
-        app._close_tool_group()
+        row = app.query_one(CodeModePanel)
+        hint = row.query_one(".background-shell-hint", Static)
+        assert hint.display and row._ticker is not None
+        app._reset_streaming()
         assert not hint.display
+        assert row._ticker is None  # an interrupted row must not tick forever
+        assert "Interrupted" in row.preview.render().plain
 
 
 async def test_detached_inline_command_can_be_killed_from_registry(tmp_path):

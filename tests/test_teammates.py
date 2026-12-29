@@ -587,7 +587,10 @@ async def test_paused_graph_recovers_pending_tool_without_replaying_input(
     snapshot = await controller.handle.agent.aget_state(
         {"configurable": {"thread_id": controller.data["thread"]}}
     )
-    assert "never replay automatically" in str(snapshot.values["messages"])
+    messages = snapshot.values["messages"]
+    receipt = next(m for m in messages if getattr(m, "tool_call_id", None) == "interrupted")
+    assert "Cancelled by the user before it finished" in receipt.content
+    assert "never replay them blindly" in str(messages)
 
 
 async def test_forbidden_tool_calls_cannot_reach_host(

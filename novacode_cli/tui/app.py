@@ -7030,6 +7030,7 @@ class NovaApp(App):
         self._reasoning_buf = ""
         self._reasoning_started_at = None
         self._stream_flush_scheduled = False
+        self._settle_open_tools()
         self._tool_components.clear()
         self._last_tool = None
         self._close_tool_group()
@@ -8272,6 +8273,20 @@ class NovaApp(App):
         if len(text) > _TOOL_ERROR_MAX_CHARS:
             text = text[:_TOOL_ERROR_MAX_CHARS] + "\n… (truncated)"
         self._tool_group_entries[idx]["error_detail"] = text
+
+    def _settle_open_tools(self) -> None:
+        """Finish rows whose result will never come, or each ticks every second forever."""
+        moved = getattr(self, "_detach_cancelling", False)
+        rows = {id(entry[0]): entry[0] for entry in self._tool_components.values()}
+        if self._last_tool is not None:
+            rows[id(self._last_tool[0])] = self._last_tool[0]
+        for row in rows.values():
+            if isinstance(row, CodeModePanel) and row.is_attached:
+                for hint in row.query(".background-shell-hint"):
+                    hint.display = False
+                row.finish(
+                    "", is_error=False, preview="Moved to background" if moved else "Interrupted"
+                )
 
     def _finalize_tool(
         self, call_id: str | None, preview: str, full_output: str, *, is_error: bool
