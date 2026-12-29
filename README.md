@@ -188,6 +188,12 @@ Nova applies workspace trust, tool policies, and approval controls. **Plan execu
 
 Requests may send prompts, selected source content, attachments, and retrieved memory to configured providers or integrations. Local models avoid hosted inference for those calls, but enabled search, remote, and external-tool features can still use network services. Review integrations and generated changes before using them with sensitive projects. [Permission and guardrail details](docs/security-guardrails.md).
 
+## Benchmark results
+
+On Terminal-Bench 2.0 (89 tasks), Nova with `opencode/deepseek-v4.1-flash` passed **72 of 89 tasks (80.9%)** in one attempt per task, run on 2026-12-16 with Code Mode on, learning off, and reasoning effort `high`. An earlier run (2026-10-13, reasoning off, before several harness changes) scored 49/89 (55.1%).
+
+This is a self-run, single-attempt result, not an official leaderboard entry. With 89 tasks the 95% confidence interval is roughly 73–89%. It is not a ranking: leaderboard scores use other harnesses and several trials per task, and the aggregator sites we checked disagree with each other. Method, failure breakdown, and caveats are in [nova-evaluation/README.md](nova-evaluation/README.md#results).
+
 ## Development
 
 Nova uses **Python, LangGraph, deepagents, and Textual**. The terminal, headless interface, and remote bridges share the agent loop in `novacode_cli/core/agent_loop.py`.

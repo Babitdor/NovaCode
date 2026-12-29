@@ -14,6 +14,11 @@ Local Whisper now runs on an NVIDIA graphics card when one is there, so a voice 
 - **The `voice-gpu` extra** installs the CUDA libraries Whisper needs on Windows and Linux (about 2 GB): `uv tool install "novacode-cli[voice,voice-gpu]"`.
 - **Voice notes inside the message.** NovaConnect 1.21.0 sends a short voice note with the message itself, which saves an upload round trip. Follower sessions get it as before.
 
+## Docs
+
+- **Benchmark results.** The README and `nova-evaluation/README.md` now give the Terminal-Bench 2.0 run of 2026-12-16: 72 of 89 tasks (80.9%) with `opencode/deepseek-v4.1-flash`, one attempt per task, with the method, the failures and the caveats. The evaluation README also notes that on Windows `uv sync` needs Python 3.13 or 3.12.
+- This release also carries v1.2.164 (memory Nova can find again), which was not published on its own.
+
 ## Install
 
 ```bash

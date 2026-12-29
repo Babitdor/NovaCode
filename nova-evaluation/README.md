@@ -19,6 +19,8 @@ cd nova-evaluation
 uv sync          # installs harbor plus the NovaCode checkout in .. (editable)
 ```
 
+On Windows, use `uv sync --python 3.13` (or 3.12). With Python 3.14, `pywinpty` has no wheel and the build fails.
+
 Model keys are read from `.env` here or in the repo root (`OPENCODE_API_KEY`,
 `NVIDIA_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...).
 
@@ -98,6 +100,36 @@ make run-terminal-bench-docker     # 1 task, Docker
 make run-terminal-bench-daytona    # 40 tasks, Daytona
 make run-terminal-bench-modal      # 4 tasks, Modal
 ```
+
+---
+
+## Results
+
+### Terminal-Bench 2.0, 2026-12-16
+
+- **Score:** 72/89 tasks passed (80.9%), one attempt per task. 95% confidence interval roughly 73–89%.
+- **Agent:** NovaCode with `opencode/deepseek-v4.1-flash`, Code Mode on, learning off, reasoning effort `high`.
+- **Environment:** Modal, four concurrent trials, standard task time limits. Job: `jobs/tb2/2026-12-16__08-25-47`.
+- **Usage:** about 114M input tokens (108M cached) and 2.5M output tokens.
+- **Previous run:** 49/89 (55.1%) on 2026-10-13 with reasoning off. The two runs are not a controlled comparison: reasoning effort and the harness changed between them, so the gain cannot be assigned to one change.
+
+Failures (17):
+
+| Group | Trials | Tasks |
+| --- | ---: | --- |
+| Verifier task failure | 14 | `adaptive-rejection-sampler`, `caffe-cifar-10`, `configure-git-webserver`, `dna-insert`, `extract-moves-from-video`, `filter-js-from-html`, `large-scale-text-editing`, `log-summary-date-ranges`, `model-extraction-relu-logits`, `qemu-alpine-ssh`, `qemu-startup`, `raman-fitting`, `sam-cell-seg`, `video-processing` |
+| Agent timeout | 2 | `gpt2-codegolf`, `make-doom-for-mips` |
+| Verifier timeout | 1 | `query-optimize` (no score) |
+
+There were no harness graph-cutoff stops (four in the 2026-10-13 run).
+
+Caveats:
+
+- Self-run, not an official leaderboard entry. Published scores come from other harnesses and several trials per task, and the aggregator sites checked (llm-stats.com, llmboard.ai, Vals.ai) disagree on figures and dates. Compare only after a matched run.
+- The job was stopped and resumed twice (a memory kill and a manual pause). Trials cut off mid-run were re-run from scratch, so each task has one complete result.
+- `OPENAI_API_KEY` was set in the environment, so NovaCode built a secondary `gpt-5-mini` model about once per trial. All recorded agent usage is `deepseek-v4.1-flash`, but small secondary calls are not ruled out. Unset the key for a strict single-model run.
+- NovaCode could not look up the model's context size and assumed a 128,000-token window, which sets when context compaction triggers.
+- Learning mode was not run.
 
 ---
 
