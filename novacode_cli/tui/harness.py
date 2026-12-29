@@ -109,6 +109,7 @@ class UIHarness:
         self.applied = self.committed.model_copy(deep=True)
         self.base_theme = app.theme
         self.activity: deque[str] = deque(maxlen=100)
+        self._activity_views: list[Static] = []
 
     def inspect(self) -> dict:
         """The staged and rendered layouts, supported types and protected regions."""
@@ -147,6 +148,7 @@ class UIHarness:
         dock = self.app.query_one("#ui-harness-dock", HarnessDock)
         stage = VerticalScroll()
         stage.display = False
+        views: list[Static] = []
         for panel in spec.panels:
             body = (
                 DirectoryTree(str(self.workspace))
@@ -158,6 +160,8 @@ class UIHarness:
             )
             if panel.type == "activity":
                 body.add_class("harness-activity")
+                if panel.visible:
+                    views.append(body)
             widget = VerticalScroll(
                 Static(panel.title or panel.id, classes="harness-title", markup=False),
                 body,
@@ -180,6 +184,9 @@ class UIHarness:
         dock.display = any(panel.visible for panel in spec.panels)
         self.app.theme = spec.theme or self.base_theme
         self.applied = spec.model_copy(deep=True)
+        # Events may have arrived while the panel was mounting.
+        self._activity_views = views
+        self._paint_activity()
 
     async def execute(self, operation: str, payload: dict | None = None) -> dict:
         """Execute one validated operation in the host event loop."""
@@ -237,6 +244,10 @@ class UIHarness:
             line = f"{event.label or event.subagent_type}: {event.status}"
         if line:
             self.activity.append(line)
-            for widget in self.app.query(".harness-activity"):
-                if isinstance(widget, Static):
-                    widget.update("\n".join(self.activity))
+            self._paint_activity()
+
+    def _paint_activity(self) -> None:
+        # No DOM query: this runs for every tool and subagent event, and a
+        # query walks the whole transcript even when no activity panel exists.
+        for widget in self._activity_views:
+            widget.update("\n".join(self.activity))

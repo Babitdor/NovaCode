@@ -113,3 +113,31 @@ async def test_tools_headless_are_unavailable():
     from novacode_cli.tools.ui_tools import ui_preview
 
     assert "running local Nova TUI" in await ui_preview.ainvoke({})
+
+
+@pytest.mark.asyncio
+async def test_activity_costs_no_dom_query_without_a_visible_panel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Every tool and subagent event passes through observe(); it must stay O(1)."""
+    from unittest.mock import Mock
+
+    from novacode_cli import ui_events as ev
+
+    app = _app()
+    async with app.run_test():
+        harness = app._ui_harness
+        harness.path = tmp_path / "profile.json"
+        query = Mock(wraps=app.query)
+        monkeypatch.setattr(app, "query", query)
+        for i in range(200):
+            harness.observe(ev.ToolCall("read_file", "read", "r", call_id=f"call-{i}"))
+        query.assert_not_called()
+        # Opening the panel later still shows what happened while it was closed.
+        await harness.execute("patch", {"panels": [{"id": "activity", "type": "activity"}]})
+        await harness.execute("preview")
+        assert "read_file" in str(app.query_one(".harness-activity").render())
+        query.reset_mock()
+        harness.observe(ev.ToolResult("ok", call_id="call-new"))
+        query.assert_not_called()
+        assert "call-new" in str(app.query_one(".harness-activity").render())

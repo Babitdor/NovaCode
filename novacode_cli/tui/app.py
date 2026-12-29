@@ -1185,8 +1185,9 @@ def _cap_pane_buffer(pane) -> None:
     never dropped. Used by both the queued-live-preview and the hidden-pane
     history append paths.
     """
-    if len(pane.buffer) > _PANE_BUFFER_MAX:
-        del pane.buffer[: len(pane.buffer) - _PANE_BUFFER_MAX]
+    # One at a time: the buffer is a deque, which cannot delete a slice.
+    while len(pane.buffer) > _PANE_BUFFER_MAX:
+        del pane.buffer[0]
 
 
 _LOG_MAX_LINES = 2_000
@@ -12912,9 +12913,11 @@ class NovaApp(App):
                     row.append("  └  " if not emitted and not index else "     ", style="dim")
                     row.append(line)
                     rows.append(row)
-                log_widget.write_lines(rows)
             else:
-                log_widget.write("\n".join(lines[skipped:]))
+                # Literal, like the foreground rows: write() would parse command
+                # output as markup and re-split the joined batch on the UI loop.
+                rows = [Text(line) for line in lines[skipped:]]
+            log_widget.write_lines(rows)
             emitted += len(lines)
 
         set_state("◐", "running")

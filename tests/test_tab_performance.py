@@ -270,3 +270,21 @@ async def test_project_picker_disk_checks_do_not_block_the_event_loop(tmp_path, 
     await NovaApp._request_telegram_session_launch(app, msg, "")
     assert reads and all(thread != loop_thread for thread in reads)
     app._post_telegram_keyboard.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_hidden_session_survives_a_flood_past_its_history_cap():
+    """The cap sliced a deque, which raised and severed the session's reader."""
+    app = _app()
+    async with app.run_test():
+        child = await _add_pane(app)
+        for i in range(1000):
+            await app._on_child_message(
+                child.sid,
+                {
+                    "t": "ev",
+                    "c": "AssistantMessage",
+                    "d": {"text": str(i), "agent_name": "n", "agent_color": "cyan"},
+                },
+            )
+        assert [event.text for event in child.buffer] == [str(i) for i in range(600, 1000)]

@@ -391,3 +391,37 @@ def test_scrollbar_width_switching_only_wraps_new_lines(monkeypatch):
             body._wrap_rows(width)
             assert [row[0] for row in body._rows if row[1] == 0] == list(lines)
     assert len(wrapped) == 2 * (100 + 9)
+
+
+async def test_background_job_output_stays_literal_and_unparsed(monkeypatch):
+    """A Ctrl+B job's batch is stored line by line, never parsed as markup."""
+    from tests.test_tui_sessions import _app
+
+    stream = asyncio.StreamReader()
+    stream.feed_data(b"[info] step 1\n[/done] step 2\n" * 50)
+    stream.feed_eof()
+
+    class Process:
+        pid = 987654321
+        returncode = 0
+        stdout = stream
+
+        async def wait(self):
+            return 0
+
+    async def spawn(*_args, **_kwargs):
+        return Process()
+
+    parsed = []
+    original = OutputLog.write
+    monkeypatch.setattr(
+        OutputLog, "write", lambda self, content: (parsed.append(content), original(self, content))[1]
+    )
+    app = _app()
+    async with app.run_test():
+        monkeypatch.setattr(asyncio, "create_subprocess_shell", spawn)
+        await app._bg_shell_worker("noisy", 1).wait()
+        stored = [line.plain for line in app._transcript().query_one(".bgshell-log")._output_lines]
+        assert stored[:2] == ["[info] step 1", "[/done] step 2"]
+        assert len(stored) == 100
+        assert not parsed
