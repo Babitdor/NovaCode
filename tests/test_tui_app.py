@@ -2040,7 +2040,7 @@ def test_tui_stream_accumulation_is_linear():
 
 
 async def _drive_custom_agent_stream_and_color():
-    """Verify that a custom assistant (e.g. 'ralph') streams and commits with correct name and color."""
+    """Verify that a custom assistant (e.g. 'scout') streams and commits with correct name and color."""
     import novacode_cli.ui_events as ev
     from textual.widgets import Static
     from rich.text import Text
@@ -2049,11 +2049,11 @@ async def _drive_custom_agent_stream_and_color():
     from novacode_cli.ui.ui_elements import TokenTracker
     from novacode_cli.config.config import set_agent_color
 
-    set_agent_color("ralph", "#ff007f")
+    set_agent_color("scout", "#ff007f")
 
     app = NovaApp(
         agent=_FakeAgent(),
-        assistant_id="ralph",
+        assistant_id="scout",
         session_state=_SS(),
         backend=None,
         token_tracker=TokenTracker(),
@@ -2062,17 +2062,17 @@ async def _drive_custom_agent_stream_and_color():
     )
     async with app.run_test() as pilot:
         # 1. TextDelta streams
-        await app._render(ev.TextDelta("Hello from Ralph"))
+        await app._render(ev.TextDelta("Hello from Scout"))
         assert app._stream_msg is not None
 
         # Verify the streaming card has correct headers and borders
         role_static = app._stream_msg.query_one(".role", Static)
-        assert "Ralph" in str(role_static.render())
+        assert "Scout" in str(role_static.render())
         assert app._stream_msg._custom_color == "#ff007f"
 
         # 2. AssistantMessage commits
         await app._render(
-            ev.AssistantMessage(text="Hello from Ralph", agent_name="Ralph", agent_color="#ff007f")
+            ev.AssistantMessage(text="Hello from Scout", agent_name="Scout", agent_color="#ff007f")
         )
         assert app._stream_msg is None
 
@@ -2080,7 +2080,7 @@ async def _drive_custom_agent_stream_and_color():
         last_msg = app._transcript().children[-1]
         assert isinstance(last_msg, ChatMessage)
         role_static = last_msg.query_one(".role", Static)
-        assert "Ralph" in str(role_static.render())
+        assert "Scout" in str(role_static.render())
         assert last_msg._custom_color == "#ff007f"
 
 
