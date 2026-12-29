@@ -231,7 +231,7 @@ class ProcessManager:
                     cwd=str(working_dir),
                     env=process_env,
                     stdin=asyncio.subprocess.DEVNULL,
-                    **process_group_options(),
+                    **process_group_options(background=True),
                 )
             except Exception as e:
                 raise RuntimeError(f"Failed to start process: {e}") from e

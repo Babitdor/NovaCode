@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Self, cast
 from urllib.parse import quote
 
+from novacode_cli.utils.proc import BACKGROUND_FLAGS
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -532,7 +534,11 @@ class AgentServerProcess:
             stdout=log_handle,
             stderr=subprocess.STDOUT,
             start_new_session=(sys.platform != "win32"),
-            creationflags=(_WINDOWS_CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0),
+            creationflags=(
+                _WINDOWS_CREATE_NEW_PROCESS_GROUP | BACKGROUND_FLAGS
+                if sys.platform == "win32"
+                else 0
+            ),
         )
         with self._state_lock:
             self._process = process

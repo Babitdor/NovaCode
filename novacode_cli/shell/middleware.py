@@ -36,6 +36,7 @@ from novacode_cli.shell.output import (
 )
 from novacode_cli.shell.patterns import _NPX_YES_RE
 from novacode_cli.shell.tool_surface import ALIAS_MARKER, execution_tool, execution_tools
+from novacode_cli.utils.proc import BACKGROUND_FLAGS
 from novacode_cli.shell.utils import (
     _convert_unix_command_to_windows,
     _sanitize_env,
@@ -1239,6 +1240,7 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
         stdin: int,
         stdout: int,
         stderr: int,
+        background: bool = False,
     ) -> asyncio.subprocess.Process:
         """Create the subprocess in the correct shell.
 
@@ -1268,7 +1270,11 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
         if sys.platform == "win32":
             import subprocess as _sp
 
-            kwargs["creationflags"] = _sp.CREATE_NEW_PROCESS_GROUP
+            # Only background jobs yield to the UI: below normal, a command the
+            # user waits on gets no CPU at all while other apps saturate it.
+            kwargs["creationflags"] = _sp.CREATE_NEW_PROCESS_GROUP | (
+                BACKGROUND_FLAGS if background else 0
+            )
         else:
             kwargs["start_new_session"] = True
         if prog is not None:
@@ -1339,6 +1345,7 @@ class ShellMiddleware(AgentMiddleware[AgentState, Any]):
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                background=True,
             )
             reg.attach_pid(job_id, proc.pid)
             while True:

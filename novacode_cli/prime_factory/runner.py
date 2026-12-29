@@ -542,7 +542,7 @@ class SpecialistRunner:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     env={**environment, "NOVA_TEAM_ATTEMPT": attempt["id"]},
-                    **process_group_options(),
+                    **process_group_options(background=True),
                 )
             except OSError as exc:
                 return None, "", str(exc)

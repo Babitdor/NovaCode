@@ -7,6 +7,12 @@ import subprocess
 import tempfile
 from contextlib import suppress
 
+#: ``creationflags`` for background work, so it cannot starve the UI of CPU:
+#: below normal in the Windows scheduler, and inherited by whatever the child
+#: starts. 0 elsewhere (on Linux each new session is its own autogroup, where
+#: nice does not rank it against the UI).
+BACKGROUND_FLAGS = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+
 
 def run_bounded(
     cmd: list[str], *, timeout: float, env: dict[str, str] | None = None

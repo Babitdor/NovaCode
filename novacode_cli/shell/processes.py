@@ -10,11 +10,14 @@ import subprocess
 import sys
 from typing import Any
 
+from novacode_cli.utils.proc import BACKGROUND_FLAGS
 
-def process_group_options() -> dict[str, Any]:
+
+def process_group_options(*, background: bool = False) -> dict[str, Any]:
     """Create an isolated group so stopping a command never signals Nova itself."""
     if sys.platform == "win32":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        extra = BACKGROUND_FLAGS if background else 0
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | extra}
     return {"start_new_session": True}
 
 

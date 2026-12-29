@@ -19,6 +19,7 @@ from aiohttp import web
 from novacode_cli.security.secret_files import write_secret_json
 from novacode_cli.teammates.registry import TeammateRegistry
 from novacode_cli.teams.models import TeamError
+from novacode_cli.utils.proc import BACKGROUND_FLAGS
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -67,7 +68,9 @@ async def request(action: str, payload: dict | None = None, *, launch: bool = Tr
             "cwd": str(directory),
         }
         if os.name == "nt":
-            options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+            options["creationflags"] = (
+                subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS | BACKGROUND_FLAGS
+            )
         else:
             options["start_new_session"] = True
         # Concurrent launchers may spawn candidates. SQLite ownership allows

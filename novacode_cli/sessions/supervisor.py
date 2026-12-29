@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from novacode_cli.teams.scheduler import ProcessBudget
 
 from novacode_cli.sessions import protocol
+from novacode_cli.utils.proc import BACKGROUND_FLAGS
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +237,7 @@ class SessionSupervisor:
                 stderr=asyncio.subprocess.PIPE,
                 limit=_STREAM_LIMIT,
                 env={**self._child_env(), **(env or {})},
+                creationflags=BACKGROUND_FLAGS,
             )
         except BaseException:
             if self._process_budget is not None:

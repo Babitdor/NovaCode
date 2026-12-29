@@ -12980,8 +12980,13 @@ class NovaApp(App):
         try:
             import subprocess
 
+            from novacode_cli.utils.proc import BACKGROUND_FLAGS
+
             group_options = (
-                {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                {
+                    "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+                    | (0 if foreground else BACKGROUND_FLAGS)
+                }
                 if os.name == "nt"
                 else {"start_new_session": True}
             )
