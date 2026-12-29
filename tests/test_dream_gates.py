@@ -154,20 +154,26 @@ async def test_auto_dream_runs_only_when_the_gates_open(isolated, monkeypatch):
     from novacode_cli.agents import dream_agent
     from novacode_cli.commands import dream_handler
     from novacode_cli.config import model_create
-    from novacode_cli.ui_events import AssistantMessage, Done
+    from novacode_cli.ui_events import AssistantMessage, Done, ToolCall
     from tests.test_tui_sessions import _app
 
     agent_dir, sessions = isolated
     runs: list[str] = []
 
+    rows: list[str] = []
+    models: list[object] = []
+    session_model = object()
+
     async def fake_stream(prompt, *args, **kwargs):
         runs.append(prompt)
+        yield ToolCall(name="read_file", display_str="read_file(INDEX.md)", icon="")
+        rows.extend(str(w.render()) for w in app.query(".logline"))
         yield AssistantMessage(text="Merged two duplicate topics.", agent_name="d", agent_color="")
         yield Done()
 
     monkeypatch.setattr(dream_handler, "handle_dream_command", AsyncMock(return_value="DREAM"))
     monkeypatch.setattr(model_create, "create_model", lambda: object())
-    monkeypatch.setattr(dream_agent, "create_dream_agent", lambda model, path: object())
+    monkeypatch.setattr(dream_agent, "create_dream_agent", lambda model, _path: models.append(model))
     monkeypatch.setattr("novacode_cli.agent_stream.run_agent_stream", fake_stream)
 
     app = _app()
@@ -179,9 +185,12 @@ async def test_auto_dream_runs_only_when_the_gates_open(isolated, monkeypatch):
         _set_last_dream(agent_dir, now - timedelta(hours=25))
         for i in range(5):
             _session(sessions, f"s{i}", now - timedelta(hours=1))
+        app.session_state._model = session_model
         await app._auto_dream()
         await pilot.pause()
         assert len(runs) == 1
+        assert models == [session_model], "auto-dream ignored the session model"
+        assert any("1 step · read_file(INDEX.md)" in row for row in rows), rows
         assert runs[0].startswith("DREAM")
         assert "Running in the background" in runs[0]
         lines = [str(w.render()) for w in app.query(".logline")]

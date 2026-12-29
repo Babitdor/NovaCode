@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 from novacode_cli.tui.palette import _mix, themed
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterator, Sequence
+    from collections.abc import AsyncIterator, Collection, Iterator, Sequence
 
     from textual.screen import Screen
     from textual.timer import Timer
@@ -18691,10 +18691,53 @@ class NovaApp(App):
                     block.append("\n")
             self._log(block, transcript=True)
 
-        if isinstance(result, str) and result.strip():
-            self._log(Text("∴ Dreaming over memories…", style="bold"))
-            if await self._stream_dream_prompt(result, agent_dir=agent_dir) is not None:
-                await asyncio.to_thread(gates.record_dream, agent_dir, "manual", "completed")
+        if (
+            isinstance(result, str)
+            and result.strip()
+            and await self._stream_dream_prompt(result, agent_dir=agent_dir) is not None
+        ):
+            await asyncio.to_thread(gates.record_dream, agent_dir, "manual", "completed")
+
+    @contextlib.asynccontextmanager
+    async def _dream_progress(self, row: Static) -> AsyncIterator[Callable[[str], None]]:
+        """Animate ``row`` while a dream runs; yields a recorder for each tool step.
+
+        A dream has no known length, so the row shows elapsed time, the number
+        of steps and the current one rather than a percentage.
+        """
+        from novacode_cli.tui import motion
+
+        started = time.monotonic()
+        steps, activity = 0, "reading memories"
+
+        def paint() -> None:
+            elapsed = time.monotonic() - started
+            frame = motion.spinner(int(elapsed * motion.CLOCK_FPS))
+            count = f" · {steps} step{'s' if steps != 1 else ''}" if steps else ""
+            with contextlib.suppress(Exception):  # the row may be pruned mid-dream
+                _paint(
+                    row,
+                    Text(
+                        f"{frame} Dreaming… {elapsed:.0f}s{count} · {activity}",
+                        style=themed("dim primary"),
+                    ),
+                )
+
+        def step(display: str) -> None:
+            nonlocal steps, activity
+            steps += 1
+            activity = " ".join(display.split())[:80]
+            paint()
+
+        self._close_tool_group()
+        paint()
+        await self._transcript().mount(row)
+        self._scroll_end()
+        timer = self.set_interval(0.2 if self._low_resource_mode else 0.1, paint)
+        try:
+            yield step
+        finally:
+            timer.stop()
 
     async def _stream_dream_prompt(
         self, prompt: str, *, agent_dir: Path | None = None
@@ -18704,7 +18747,7 @@ class NovaApp(App):
 
         from novacode_cli.agent_stream import run_agent_stream
         from novacode_cli.agents.dream_agent import create_dream_agent
-        from novacode_cli.ui_events import AssistantMessage, Done, Error
+        from novacode_cli.ui_events import AssistantMessage, Done, Error, ToolCall
 
         model = getattr(self.session_state, "_model", None)
         if model is None:
@@ -18723,27 +18766,37 @@ class NovaApp(App):
         async def _run() -> str | None:
             report: list[str] = []
             completed = False
-            async for event in run_agent_stream(
-                prompt,
-                dream_agent,
-                "dream-agent",
-                _DreamSession(),
-                backend=None,
-                seen_message_ids=set(),
-            ):
-                if isinstance(event, AssistantMessage):
-                    report.append(event.text)
-                elif isinstance(event, Error):
-                    self._log(Text(f"Dream stopped: {event.message[:200]}", style=themed("warning")))
-                    return None
-                elif isinstance(event, Done):
-                    completed = True
-                    break
+            row = Static(classes="nova-event")
+            try:
+                async with self._dream_progress(row) as step:
+                    async for event in run_agent_stream(
+                        prompt,
+                        dream_agent,
+                        "dream-agent",
+                        _DreamSession(),
+                        backend=None,
+                        seen_message_ids=set(),
+                    ):
+                        if isinstance(event, ToolCall):
+                            step(event.display_str)
+                        elif isinstance(event, AssistantMessage):
+                            report.append(event.text)
+                        elif isinstance(event, Error):
+                            self._log(
+                                Text(f"Dream stopped: {event.message[:200]}", themed("warning"))
+                            )
+                            return None
+                        elif isinstance(event, Done):
+                            completed = True
+                            break
+            finally:
+                with contextlib.suppress(Exception):  # the session may be closing
+                    await row.remove()
             if not completed:
                 self._log(Text("Dream stopped before completion.", style=themed("warning")))
                 return None
-            result = "\n".join(report) or "Dream completed without a semantic proposal."
-            self._log(Text(result), transcript=True)
+            result = "\n\n".join(report) or "Dream completed without a semantic proposal."
+            self._log(Markdown(result), transcript=True)
             return result
 
         lock = getattr(self.session_state, "_remote_message_lock", None)
@@ -18770,10 +18823,7 @@ class NovaApp(App):
         lock = gates.DreamLock(agent_dir)
         if not await asyncio.to_thread(lock.acquire):
             return
-        line = Static(
-            Text("∴ Dreaming in the background — consolidating memory…", style="dim italic"),
-            classes="logline",
-        )
+        line = Static(classes="logline")
         try:
             outcome, summary = await self._dream_in_background(agent_dir, line)
             if outcome:
@@ -18795,7 +18845,7 @@ class NovaApp(App):
         from novacode_cli.agents.dream_agent import BACKGROUND_NOTE, create_dream_agent
         from novacode_cli.commands.dream_handler import handle_dream_command
         from novacode_cli.config.model_create import create_model
-        from novacode_cli.ui_events import AssistantMessage, Done, Error
+        from novacode_cli.ui_events import AssistantMessage, Done, Error, ToolCall
 
         class _DreamSession:
             thread_id = f"dream-{uuid.uuid4().hex[:12]}"
@@ -18808,26 +18858,30 @@ class NovaApp(App):
         )
         if not isinstance(prompt, str) or not prompt.strip():
             return "nothing to do", None
-        model = await asyncio.to_thread(_quiet_call, create_model)
+        model = getattr(self.session_state, "_model", None)
+        if model is None:
+            model = await asyncio.to_thread(_quiet_call, create_model)
         agent = await asyncio.to_thread(_quiet_call, create_dream_agent, model, agent_dir)
-        self._close_tool_group()
-        await self._transcript().mount(line)
         report: list[str] = []
-        async for event in run_agent_stream(
-            prompt + "\n\n" + BACKGROUND_NOTE,
-            agent,
-            "dream-agent",
-            _DreamSession(),
-            backend=None,
-            seen_message_ids=set(),
-        ):
-            if isinstance(event, AssistantMessage):
-                report.append(event.text)
-            elif isinstance(event, Error):
-                # Not recorded: the gates stay open so the next start retries.
-                return "", Text(f"∴ The background dream stopped: {event.message[:200]}", themed("warning"))
-            elif isinstance(event, Done):
-                break
+        async with self._dream_progress(line) as step:
+            async for event in run_agent_stream(
+                prompt + "\n\n" + BACKGROUND_NOTE,
+                agent,
+                "dream-agent",
+                _DreamSession(),
+                backend=None,
+                seen_message_ids=set(),
+            ):
+                if isinstance(event, ToolCall):
+                    step(event.display_str)
+                elif isinstance(event, AssistantMessage):
+                    report.append(event.text)
+                elif isinstance(event, Error):
+                    # Not recorded: the gates stay open so the next start retries.
+                    message = f"∴ The background dream stopped: {event.message[:200]}"
+                    return "", Text(message, themed("warning"))
+                elif isinstance(event, Done):
+                    break
         summary = " ".join((report[-1] if report else "").split())[:240]
         return "completed", Text(f"∴ Dreamed: {summary or 'memory consolidated.'}", style="dim")
 
