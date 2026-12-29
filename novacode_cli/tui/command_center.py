@@ -233,6 +233,9 @@ class CommandCenterScreen(ModalScreen[CommandSession | None]):
         self._loading = True
         self._error = ""
         self._detail_key: str | None = None
+        # What the list and details pane show now, so the 1 s tick can skip them.
+        self._listed: list[tuple[str | None, bool, str | Text]] = []
+        self._detail_text: str | Text | None = None
         self._preview: tuple[str, str] = ("", "")
         self._preview_lock = asyncio.Lock()
 
@@ -391,6 +394,8 @@ class CommandCenterScreen(ModalScreen[CommandSession | None]):
     def _paint(self) -> None:
         if not self.is_mounted:
             return
+        from novacode_cli.tui.app import _paint as paint_static
+
         listing = self.query_one("#cc-list", OptionList)
         previous = self._selected()
         scroll_y = listing.scroll_y
@@ -398,7 +403,7 @@ class CommandCenterScreen(ModalScreen[CommandSession | None]):
         self._rows = {row.key: row for row in rows}
         visible = self._filtered_rows(rows)
         group = ("Project", "Status", "None")[self._group_index]
-        self.query_one("#cc-group", Static).update(f"Group: {group}  g")
+        paint_static(self.query_one("#cc-group", Static), f"Group: {group}  g")
 
         def group_key(row: CommandSession) -> str:
             return row.project or "No project" if group == "Project" else row.status
@@ -409,7 +414,7 @@ class CommandCenterScreen(ModalScreen[CommandSession | None]):
                 visible.sort(key=lambda row: (row.project != current_project, group_key(row)))
             else:
                 visible.sort(key=lambda row: STATUSES.index(row.status))
-        listing.clear_options()
+        options: list[Option] = []
         groups = groupby(visible, group_key) if group != "None" else [("", visible)]
         first = restore = None
         preferred = (
@@ -420,14 +425,14 @@ class CommandCenterScreen(ModalScreen[CommandSession | None]):
         for label, group_members in groups:
             members = list(group_members)
             if label:
-                if listing.option_count:
-                    listing.add_option(Option("", disabled=True))
-                listing.add_option(
+                if options:
+                    options.append(Option("", disabled=True))
+                options.append(
                     Option(Text(f"{label}  {len(members)}", style="dim"), disabled=True)
                 )
             for row in members:
-                position = listing.option_count
-                listing.add_option(
+                position = len(options)
+                options.append(
                     Option(
                         self._line(
                             f"● {row.title}" if row.pane_id else f"○ {row.title}",
@@ -442,29 +447,47 @@ class CommandCenterScreen(ModalScreen[CommandSession | None]):
                     restore = position
         if self._has_more:
             if first is None:
-                first = listing.option_count
-            listing.add_option(Option("Show more saved sessions…", id="cc-more"))
-        listing.highlighted = restore if restore is not None else first
-        listing.scroll_to(y=scroll_y, animate=False)
-        self.query_one("#cc-columns", Static).update(self._line("Tasks", "Status", "Updated"))
+                first = len(options)
+            options.append(Option("Show more saved sessions…", id="cc-more"))
+        listed = [(option.id, option.disabled, option.prompt) for option in options]
+        if [item[:2] for item in listed] == [item[:2] for item in self._listed]:
+            # Same rows as last tick: rewrite only the changed ones, which also
+            # leaves the selection and scroll position alone.
+            for index, (old, new) in enumerate(zip(self._listed, listed, strict=True)):
+                if old[2] != new[2]:
+                    listing.replace_option_prompt_at_index(index, new[2])
+        else:
+            listing.clear_options()
+            listing.add_options(options)
+            listing.highlighted = restore if restore is not None else first
+            listing.scroll_to(y=scroll_y, animate=False)
+        self._listed = listed
+        paint_static(
+            self.query_one("#cc-columns", Static), self._line("Tasks", "Status", "Updated")
+        )
         empty = self.query_one("#cc-empty", Static)
         empty.display = not visible
-        empty.update(
+        paint_static(
+            empty,
             "Loading…"
             if self._loading
-            else "No matching sessions. Try All, change your search, or start a conversation."
+            else "No matching sessions. Try All, change your search, or start a conversation.",
         )
         notice = self.query_one("#cc-notice", Static)
         notice.display = self._loading or bool(self._error)
-        notice.update(self._error or "Loading saved sessions…")
+        paint_static(notice, self._error or "Loading saved sessions…")
         self._update_details()
+
+    def _set_details(self, text: str | Text) -> None:
+        # Wrapped prose: any change needs a layout, so only identical text is skipped.
+        if text != self._detail_text:
+            self._detail_text = text
+            self.query_one("#cc-detail-text", Static).update(text)
 
     def _update_details(self) -> None:
         row = self._selected()
         if row is None:
-            self.query_one("#cc-detail-text", Static).update(
-                "Task details\n\nSelect a session to inspect it."
-            )
+            self._set_details("Task details\n\nSelect a session to inspect it.")
             return
         if row.key != self._detail_key:
             self._detail_key = row.key
@@ -496,7 +519,7 @@ class CommandCenterScreen(ModalScreen[CommandSession | None]):
         for label, value in values:
             text.append(label + "\n", style="dim")
             text.append(value + "\n\n", style="not bold")
-        self.query_one("#cc-detail-text", Static).update(text)
+        self._set_details(text)
 
     @work(group="command-center-preview")
     async def _load_preview(self, row: CommandSession) -> None:

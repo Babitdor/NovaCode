@@ -3593,14 +3593,17 @@ class ContextScreen(ModalScreen[None]):
 
     def refresh_data(self) -> None:
         """Render a fresh tracker snapshot without querying the active agent."""
+        # _paint: most ticks change nothing, and a number changing needs no layout.
+        from novacode_cli.tui.app import _paint
+
         try:
             breakdown = self._tracker.get_breakdown()
         except Exception:  # noqa: BLE001
             breakdown = None
         if breakdown is None:
-            self.query_one("#context-hero", Static).update("No token usage captured yet.")
-            self.query_one("#context-breakdown", Static).update("")
-            self.query_one("#context-metrics", Static).update("")
+            _paint(self.query_one("#context-hero", Static), "No token usage captured yet.")
+            _paint(self.query_one("#context-breakdown", Static), "")
+            _paint(self.query_one("#context-metrics", Static), "")
             return
 
         tracker = self._tracker
@@ -3650,7 +3653,7 @@ class ContextScreen(ModalScreen[None]):
                 )
             for reference in snapshot.get("recovery", []):
                 hero.append(f"\nRecovery: {reference}", style="dim")
-        self.query_one("#context-hero", Static).update(hero)
+        _paint(self.query_one("#context-hero", Static), hero)
 
         categories = (
             ("System + memory", "system_prompt_tokens", themed("primary")),
@@ -3680,7 +3683,7 @@ class ContextScreen(ModalScreen[None]):
                 f" · server list in the prompt ~{mcp_prompt:,}\n",
                 style=themed("dim primary"),
             )
-        self.query_one("#context-breakdown", Static).update(details)
+        _paint(self.query_one("#context-breakdown", Static), details)
 
         try:
             from novacode_cli.context._analysis import compact_threshold_pct
@@ -3713,7 +3716,7 @@ class ContextScreen(ModalScreen[None]):
         cache_summary = tracker.cache_summary() if hasattr(tracker, "cache_summary") else None
         if cache_summary:
             metrics.append(f"\n{cache_summary}", style="dim")
-        self.query_one("#context-metrics", Static).update(metrics)
+        _paint(self.query_one("#context-metrics", Static), metrics)
 
     @staticmethod
     def _strategies_text(breakdown: object, window: int, compact_pct: float) -> Text:
@@ -6316,6 +6319,7 @@ class RemoteScreen(ModalScreen[None]):
 
     def _refresh(self) -> None:
         from novacode_cli.remote.config import load_remote_config
+        from novacode_cli.tui.app import _paint
 
         palette = cached_palette(self.app.get_theme(self.app.theme) or NOVA_TOKYO_NIGHT)
         mgr = getattr(self._ss, "_remote_bridge_manager", None)
@@ -6356,11 +6360,12 @@ class RemoteScreen(ModalScreen[None]):
             saved = {}
         access_platform = self._access_platform()
         users = saved.get(access_platform, {}).get("allowed_user_ids", [])
-        self.query_one("#remote-authorized-users", Static).update(
+        _paint(
+            self.query_one("#remote-authorized-users", Static),
             Text(
                 f"Authorized {access_platform.title()} users: "
                 + (", ".join(map(str, users)) if users else "none")
-            )
+            ),
         )
         if saved:
             t.append("\n▣ Saved Configurations:\n", style=f"bold {palette.accent}")
@@ -6394,7 +6399,7 @@ class RemoteScreen(ModalScreen[None]):
             "\nLive streaming: local TUI tasks and remote replies.\nAnswers and tool activity appear separately.",
             style="dim",
         )
-        self.query_one("#remote-status", Static).update(t)
+        _paint(self.query_one("#remote-status", Static), t)
 
     def _build_args(self, platform: str) -> str:
         token = self.query_one("#remote-token", Input).value.strip()
@@ -6560,6 +6565,9 @@ class BackgroundTasksScreen(ModalScreen[dict | None]):
         super().__init__()
         self._tasks: list[Any] = []
         self._row_signatures: dict[int, str] = {}
+        # Built rows by task id: a rebuild reuses unchanged ones, whose wrapped
+        # text Textual has already cached.
+        self._options: dict[str, tuple[str, Option]] = {}
         # Mirror of the OptionList's row order, by task id ("_" = placeholder).
         self._row_option_ids: list[str] = []
         self._extra_tasks = extra_tasks or (lambda: [])
@@ -6620,9 +6628,17 @@ class BackgroundTasksScreen(ModalScreen[dict | None]):
         """
         if self._event_flush_timer is None:
             self._refresh()
-            self._event_flush_timer = self.set_timer(0.25, self._flush_event_refresh)
+            self._event_flush_timer = self.set_timer(0.25, self._close_event_window)
             return
         self._events_dirty = True
+
+    def _close_event_window(self) -> None:
+        # A trailing refresh opens the next window, or a steady storm would run
+        # leading + trailing edges in each one (twice the intended rate).
+        dirty = self._events_dirty
+        self._flush_event_refresh()
+        if dirty:
+            self._event_flush_timer = self.set_timer(0.25, self._close_event_window)
 
     def _flush_event_refresh(self) -> None:
         self._event_flush_timer = None
@@ -6727,7 +6743,11 @@ class BackgroundTasksScreen(ModalScreen[dict | None]):
                     ol.replace_option_prompt_at_index(index, line)
                 else:
                     self._row_signatures[index] = line.plain
-                    rebuilt.append(Option(line))
+                    cached = self._options.get(t.task_id)
+                    # Running rows are replaced in place every tick, so never reuse.
+                    if t.status == "running" or cached is None or cached[0] != line.plain:
+                        cached = self._options[t.task_id] = (line.plain, Option(line))
+                    rebuilt.append(cached[1])
             if rebuilt:
                 ol.add_options(rebuilt)
             self._row_option_ids = list(new_ids)
