@@ -137,6 +137,7 @@ def test_bang_has_a_tty_and_reports_output(tmp_path):
 def test_double_bang_can_return_to_chat_while_command_runs(tmp_path):
     """The terminal view returns to Nova without stopping its command."""
     from novacode_cli.shell.jobs import get_registry
+    from novacode_cli.tui.terminal_view import TerminalCommandScreen
     from novacode_cli.tui.widgets import PromptInput
 
     script = tmp_path / "prompt.py"
@@ -153,11 +154,15 @@ def test_double_bang_can_return_to_chat_while_command_runs(tmp_path):
             prompt.value = "!!" + command
             prompt.focus()
             await pilot.press("enter")
-            for _ in range(8):
-                await pilot.pause()
+            for _ in range(50):
+                await asyncio.sleep(0.1)
+                if isinstance(app.screen, TerminalCommandScreen) and app.screen.terminal.has_focus:
+                    break
+            approve_before = app.session_state.auto_approve
             await pilot.press("shift+tab")
             await pilot.press("n", "o", "v", "a")
             draft = prompt.value
+            assert app.session_state.auto_approve is approve_before  # the key did not reach edit mode
             job = get_registry().list_jobs()[-1]
             get_registry().terminate(job.id)
             await app.workers.wait_for_complete()

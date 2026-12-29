@@ -9033,6 +9033,18 @@ class NovaApp(App):
         with contextlib.suppress(NoMatches):
             _paint(self._w("#composer-modes", Static), line)
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Leave shift+tab to a focused terminal, whose hint says it returns to chat.
+
+        The edit-mode binding has priority, so it would otherwise take the key
+        first and turn on accept edits without the user asking for it.
+        """
+        if action == "cycle_edit_mode":
+            from novacode_cli.tui.terminal_view import InlineTerminal
+
+            return not isinstance(self.focused, InlineTerminal)
+        return super().check_action(action, parameters)
+
     async def action_cycle_edit_mode(self) -> None:
         """shift+tab: normal → accept edits → plan mode → normal.
 
