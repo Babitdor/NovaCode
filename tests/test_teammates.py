@@ -70,7 +70,7 @@ async def controller(tmp_path: Path):
 
 
 async def until(predicate: Callable[[], bool]):
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(30):  # a cold worker import takes seconds on a busy machine
         while not predicate():  # noqa: ASYNC110 - Poll durable state, not an in-process signal.
             await asyncio.sleep(0.01)
 

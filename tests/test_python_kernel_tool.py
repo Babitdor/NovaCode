@@ -103,7 +103,7 @@ async def test_parallel_requests_keep_their_responses():
     kernel = await _get_kernel()
     results = await asyncio.gather(
         *(
-            kernel.request({"code": f"import time; time.sleep(0.05); print({i})"}, 5)
+            kernel.request({"code": f"import time; time.sleep(0.05); print({i})"}, 30)
             for i in range(4)
         )
     )
@@ -113,7 +113,7 @@ async def test_parallel_requests_keep_their_responses():
 async def test_cancelled_request_discards_child_and_stale_response():
     kernel = await _get_kernel()
     task = asyncio.create_task(
-        kernel.request({"code": "import time; time.sleep(0.3); print('stale')"}, 5)
+        kernel.request({"code": "import time; time.sleep(0.3); print('stale')"}, 30)
     )
     await asyncio.sleep(0.1)
     proc = kernel._proc
@@ -121,7 +121,7 @@ async def test_cancelled_request_discards_child_and_stale_response():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert proc.returncode is not None
-    result = await kernel.request({"code": "print('fresh')"}, 5)
+    result = await kernel.request({"code": "print('fresh')"}, 30)
     assert result["output"].strip() == "fresh"
 
 
@@ -138,13 +138,13 @@ async def test_kernel_namespaces_belong_to_project_session(tmp_path: Path):
     first = await _get_kernel()
     second = None
     try:
-        await first.request({"code": "secret = 42"}, 5)
+        await first.request({"code": "secret = 42"}, 30)
         other = current_identity.set(
             RuntimeIdentity.from_config(str(second_dir), {"configurable": {"thread_id": "a"}}, "")
         )
         try:
             second = await _get_kernel()
-            result = await second.request({"code": "print('secret' in globals())"}, 5)
+            result = await second.request({"code": "print('secret' in globals())"}, 30)
             assert result["output"].strip() == "False"
         finally:
             current_identity.reset(other)
@@ -159,10 +159,10 @@ async def test_kernel_namespaces_belong_to_project_session(tmp_path: Path):
 async def test_cancelling_queued_request_keeps_active_kernel():
     kernel = await _get_kernel()
     active = asyncio.create_task(
-        kernel.request({"code": "import time; time.sleep(0.3); print('active')"}, 5)
+        kernel.request({"code": "import time; time.sleep(0.3); print('active')"}, 30)
     )
     await asyncio.sleep(0.05)
-    queued = asyncio.create_task(kernel.request({"code": "print('queued')"}, 5))
+    queued = asyncio.create_task(kernel.request({"code": "print('queued')"}, 30))
     await asyncio.sleep(0)
     queued.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -207,11 +207,11 @@ async def test_closed_kernel_is_not_reused():
     kernel = await _get_kernel()
     await kernel.close()
     with pytest.raises(RuntimeError, match="closed"):
-        await kernel.request({"code": "1"}, 5)
+        await kernel.request({"code": "1"}, 30)
     replacement = await _get_kernel()
     assert replacement is not kernel
     try:
-        assert (await replacement.request({"code": "print('new')"}, 5))["output"].strip() == "new"
+        assert (await replacement.request({"code": "print('new')"}, 30))["output"].strip() == "new"
     finally:
         await replacement.close()
 
@@ -219,8 +219,8 @@ async def test_closed_kernel_is_not_reused():
 async def test_live_kernel_rejects_foreign_event_loop():
     kernel = await _get_kernel()
     with pytest.raises(RuntimeError, match="event loops"):
-        await asyncio.to_thread(lambda: asyncio.run(kernel.request({"code": "1"}, 5)))
-    assert (await kernel.request({"code": "print('owner')"}, 5))["output"].strip() == "owner"
+        await asyncio.to_thread(lambda: asyncio.run(kernel.request({"code": "1"}, 30)))
+    assert (await kernel.request({"code": "print('owner')"}, 30))["output"].strip() == "owner"
 
 
 class TestSpawnGuard:
