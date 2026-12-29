@@ -6,6 +6,7 @@ import asyncio
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -37,6 +38,21 @@ class Lease:
 
 
 current_lease: ContextVar[Lease | None] = ContextVar("nova_checkpoint_lease", default=None)
+
+#: The Code Mode heap channel: a bsdiff patch chain of up to 100 turns.
+_SNAPSHOT_CHANNEL = "_quickjs_snapshot_payload"
+#: Threads whose replayed heap is kept in memory (a few MB each).
+_REPLAY_CACHE_SIZE = 4
+
+
+def _replay_snapshot(seed: Any, values: list[Any]) -> bytes:
+    """LangGraph's own replay of the heap chain, runnable off the event loop."""
+    from langchain_quickjs._snapshot import replay_snapshot_chain
+    from langgraph.channels import DeltaChannel
+
+    channel = DeltaChannel(replay_snapshot_chain, bytes).from_checkpoint(seed)
+    channel.replay_writes([("", _SNAPSHOT_CHANNEL, value) for value in values])
+    return channel.value
 
 
 class CoordinatedSqliteSaver(AsyncSqliteSaver):
@@ -132,6 +148,46 @@ class CoordinatedSqliteSaver(AsyncSqliteSaver):
                 "WHERE thread=? AND owner=? AND fence=?",
                 (lease.thread, lease.owner, lease.fence),
             )
+
+    async def aget_delta_channel_history(self, *, config: Any, channels: Any) -> Any:
+        """Hand LangGraph the heap already replayed, so no state read blocks the loop.
+
+        LangGraph replays the chain synchronously on the event loop on every
+        state read; seconds for a long thread. Replay it in a thread instead and
+        return it as the seed with nothing left to apply. Stored data is unchanged.
+        """
+        histories = await super().aget_delta_channel_history(config=config, channels=channels)
+        history = histories.get(_SNAPSHOT_CHANNEL)
+        if not history or not history["writes"]:
+            return histories
+        heap = await self._replayed_heap(
+            (str(config["configurable"]["thread_id"]), config["configurable"].get("checkpoint_ns")),
+            history.get("seed"),
+            [value for _, _, value in history["writes"]],
+        )
+        return {**histories, _SNAPSHOT_CHANNEL: {"seed": heap, "writes": []}}
+
+    async def _replayed_heap(self, key: Any, seed: Any, values: list[Any]) -> bytes:
+        # Created here because coordinate_saver swaps __class__, skipping __init__.
+        if not hasattr(self, "_replays"):
+            self._replays, self._replay_lock = OrderedDict(), asyncio.Lock()
+        # One replay at a time: concurrent readers of a cold thread share it.
+        async with self._replay_lock:
+            cached = self._replays.get(key)
+            # Same seed and same leading writes: only the newer turns need applying.
+            if cached and cached[0] == seed and values[: len(cached[1])] == cached[1]:
+                base, pending = cached[2], values[len(cached[1]) :]
+            else:
+                base, pending = seed, values
+            if pending:
+                heap = await asyncio.to_thread(_replay_snapshot, base, pending)
+            else:
+                heap = base
+            self._replays[key] = (seed, values, heap)
+            self._replays.move_to_end(key)
+            while len(self._replays) > _REPLAY_CACHE_SIZE:
+                self._replays.popitem(last=False)
+        return heap
 
     async def aput(self, config: Any, checkpoint: Any, metadata: Any, new_versions: Any) -> Any:
         """Publish a checkpoint under transactionally validated ownership."""
@@ -375,6 +431,7 @@ class CoordinatedGraph:
 
     async def _bind_resume_task(self, value: Any, config: Any) -> None:
         from langgraph.types import Command
+
         if value is None or isinstance(value, Command):
             state = await self.graph.aget_state(config)
             task = state.values.get("nova_task_identity")

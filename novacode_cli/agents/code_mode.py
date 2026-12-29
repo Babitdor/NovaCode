@@ -757,16 +757,37 @@ class CodeModeMiddleware(CodeInterpreterMiddleware):
                 return {"_quickjs_snapshot_payload": None}
         return None
 
-    async def aafter_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        """Keep the installed snapshot lifecycle and surface snapshot loss."""
+    async def aafter_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:  # noqa: ARG002
+        """Upstream's snapshot lifecycle with the diff off the loop; surface snapshot loss."""
         thread = _resolve_thread_id(self._fallback_thread_id)
         async with self._execution_locks.setdefault(thread, asyncio.Lock()):
-            update = await super().aafter_agent(state, runtime)
+            update = await self._snapshot_and_evict(state, thread)
         if update is not None and update.get("_quickjs_snapshot_payload") is None:
             self._state_warnings[thread] = (
                 "JavaScript state could not be saved; variables were cleared."
             )
         return update
+
+    async def _snapshot_and_evict(self, state: Any, thread: str) -> dict[str, Any] | None:
+        """Upstream ``aafter_agent``, which runs ``bsdiff4.diff`` on the event loop."""
+        self._ptc_tools_by_thread.pop(thread, None)
+        repl = self._registry.get_if_exists(thread)
+        if repl is None:
+            return None
+        try:
+            return await asyncio.to_thread(
+                self._snapshot_update,
+                payload=await repl.acreate_snapshot(),
+                prior=state.get("_quickjs_snapshot_payload") or b"",
+                thread_id=thread,
+            )
+        except Exception:  # Saving the heap is best effort.
+            logger.warning(
+                "Failed to create QuickJS snapshot for thread_id=%s", thread, exc_info=True
+            )
+            return {"_quickjs_snapshot_payload": None}
+        finally:
+            await self._registry.aevict(thread)
 
     @staticmethod
     def _model_request(request: ModelRequest, *, enabled: bool) -> ModelRequest:
