@@ -108,6 +108,12 @@ _TECHNICAL_TERMS = frozenset(
 _MAX_RESULTS = 20
 _EXCERPT_CHARS = 240
 _MAX_RERANK_CANDIDATES = 20
+#: One embedded passage. A page is matched by its best passage, so a fact deep in
+#: a long page is as findable as one at the top.
+_PASSAGE_CHARS = 1200
+_MAX_PASSAGES = 64
+#: Decisions that withdraw an imported lesson page from recall.
+_WITHDRAWN = frozenset({"rejected", "rollback_pending", "rolled_back"})
 
 
 @dataclass(frozen=True)
@@ -152,6 +158,32 @@ def search_excerpt(body: str, query_tokens: frozenset[str]) -> str:
     if len(excerpt) > _EXCERPT_CHARS:
         return excerpt[:_EXCERPT_CHARS].rstrip() + "…"
     return excerpt
+
+
+def passages(body: str) -> list[str]:
+    """Split a page at its ``##`` headings, then into embeddable lengths."""
+    pieces: list[str] = []
+    for section in re.split(r"(?m)^(?=## )", body):
+        current = ""
+        for line in section.splitlines(keepends=True):
+            if current and len(current) + len(line) > _PASSAGE_CHARS:
+                pieces.append(current)
+                current = ""
+            current += line
+        if current.strip():
+            pieces.append(current[:_PASSAGE_CHARS])
+    return pieces[:_MAX_PASSAGES] or [""]
+
+
+def _same_page(imported: str, path: Path) -> bool:
+    """Whether *path* still says what was imported, ignoring generated wiki links."""
+    from novacode_cli.memory.wiki import _body
+
+    try:
+        current = path.read_text(encoding="utf-8")
+        return _body(current).strip() == _body(imported).strip()
+    except (OSError, ValueError):
+        return False
 
 
 class MemorySearchService:
@@ -294,17 +326,23 @@ class MemorySearchService:
         exact_topic = query.strip().lower().replace(" ", "-").replace("_", "-")
         rows: list[tuple[str, str, int]] = []
         descriptors: list[str] = []
+        spans: list[tuple[int, int]] = []
         for topic, (title_tokens, body, body_tokens) in corpus.items():
             lexical = 2 * len(query_tokens & title_tokens) + len(query_tokens & body_tokens)
             excerpt = search_excerpt(body, query_tokens)
             rows.append((topic, excerpt, lexical))
-            descriptors.append(f"{topic.replace('-', ' ')}\n{body[:1200]}")
+            name = topic.replace("-", " ")
+            found = [f"{name}\n{passage}" for passage in passages(body)]
+            spans.append((len(descriptors), len(descriptors) + len(found)))
+            descriptors.extend(found)
 
         semantic_scores: list[float] = []
         if query.strip():
             from novacode_cli.memory import semantic
 
-            semantic_scores = semantic.similarities(query, descriptors)
+            found = semantic.similarities(query, descriptors)
+            if len(found) == len(descriptors):
+                semantic_scores = [max(found[start:end]) for start, end in spans]
 
         scored: list[tuple[float, str, str]] = []
         has_semantics = len(semantic_scores) == len(rows)
@@ -370,7 +408,7 @@ class MemorySearchService:
         return corpus
 
     def _load_learning_records(self) -> tuple[list[LearningRecord], set[str]]:
-        """Load activated ledger entries and legacy file references."""
+        """Load activated entries, and the imported pages they replace or withdraw."""
         from novacode_cli.hermes.ledger import LearningLedger
 
         ledger_path = self.agent_dir / "learning.sqlite3"
@@ -378,10 +416,16 @@ class MemorySearchService:
             return [], set()
         ledger = LearningLedger(ledger_path)
         records = ledger.list(project=self.project_key, active=True)
+        served = {record.reference for record in records}
+        # A pending review hides nothing: the page stays until the ledger serves
+        # its replacement here, or someone withdraws that exact text.
         imported = {
             record.evidence[0]
             for record in ledger.list()
-            if record.origin == "legacy" and record.evidence
+            if record.origin == "legacy"
+            and record.evidence
+            and (record.reference in served or record.status in _WITHDRAWN)
+            and _same_page(ledger.history(record.id)[0].content, Path(record.evidence[0]))
         }
         return records, imported
 

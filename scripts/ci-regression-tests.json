@@ -83,6 +83,7 @@
   "tests/test_memory_notices.py": 1,
   "tests/test_memory_search.py": 1,
   "tests/test_memory_rerank.py": 1,
+  "tests/test_memory_retrieval_layout.py": 2,
   "tests/test_context_learning_properties.py": 3.25,
   "tests/test_phase45.py": 1,
   "tests/test_skill_selection.py": 1,

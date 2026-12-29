@@ -956,6 +956,7 @@ class AgentMemoryMiddleware(AgentMiddleware):
                 agent_dir_display=self.agent_dir_display,
                 project_memory_info=project_memory_info,
                 project_deepagents_dir=project_deepagents_dir,
+                project_key=self._project_key,
                 memory_index=memory_index,
                 habits_memory=habits_memory,
                 learning_overview=learning_overview,

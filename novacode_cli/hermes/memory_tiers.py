@@ -509,6 +509,35 @@ def rollback_approved_lesson(agent_dir: Path, change: dict[str, Any]) -> None:
 PROJECTS_DIRNAME = "projects"
 
 
+def project_page_error(projects_dir: Path, target: Path, session_key: str) -> str | None:
+    """Why *target* must not be written as a project memory page, else None.
+
+    Recall reads exactly ``projects/<key>/<topic>.md`` for the session's key, so a
+    flat page or a made-up folder name (``projects/my-app/``) is never found
+    again. Another project's folder is accepted only if it already exists under a
+    real key. Both paths must already be resolved. Without a session key, any
+    folder name is accepted and only flat or nested writes are refused.
+    """
+    try:
+        parts = target.relative_to(projects_dir).parts
+    except ValueError:
+        return None
+    if not parts:
+        return None
+    if len(parts) == len(("<key>", "<page>")):
+        folder = parts[0]
+        if not session_key or folder == session_key or folder.startswith("sandbox-"):
+            return None
+        if re.fullmatch(r".+-[0-9a-f]{8}", folder) and (projects_dir / folder).is_dir():
+            return None
+    where = f"/memories/memories/projects/{session_key or '<project-key>'}/{parts[-1]}"
+    return (
+        "Project memory pages live at projects/<project-key>/<topic>.md, never flat "
+        "inside projects/ or under an invented folder name: memory_search, the wiki "
+        f"and /dream would not find them. Write to {where} instead."
+    )
+
+
 def project_memory_key(workspace_root: Path | str | None, sandbox_id: str | None = None) -> str:
     """A stable directory name for the codebase a session is working in.
 

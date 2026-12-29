@@ -1196,6 +1196,24 @@ def _host_drive_roots(workspace_root: Path) -> list[str]:
 _PROJECT_SEARCH_ROUTES = frozenset({"/.nova/plans/", "/project-memory/"})
 
 
+def _session_project_key(workspace_root: Path, sandbox: SandboxBackendProtocol | None) -> str:
+    """The project-memory folder for this session, shared by recall and writes.
+
+    A sandbox may name the project it holds (``project_id``); otherwise each
+    sandbox instance is its own project. The name matters when the same work is
+    opened in a fresh sandbox: keyed by instance, a second run would count as a
+    second project and "confirm" its own lessons as general.
+    """
+    from novacode_cli.hermes.memory_tiers import project_memory_key
+
+    sandbox_project = (
+        (getattr(sandbox, "project_id", None) or getattr(sandbox, "id", None))
+        if sandbox is not None
+        else None
+    )
+    return project_memory_key(workspace_root, sandbox_project)
+
+
 def _build_composite_backend(
     *,
     sandbox: SandboxBackendProtocol | None,
@@ -1334,9 +1352,11 @@ def _build_composite_backend(
     # from the filesystem at startup, but the /memories/ route enables
     # the agent to re-read them during execution.
     if agent_dir:
-        # Guarded view: refuses flat projects/<topic>.md writes so memory pages
+        # Guarded view: refuses flat or misnamed project pages so memory pages
         # always land in the scoped layout the wiki, /dream and memory_search read.
-        _agent_backend = AgentMemoryBackend(str(agent_dir))
+        _agent_backend = AgentMemoryBackend(
+            str(agent_dir), project_key=_session_project_key(workspace_root, sandbox)
+        )
         _routes["/memories/"] = _agent_backend
 
     # /cleared/ route → offloaded tool results (see agents/tool_offload.py).
@@ -1690,16 +1710,7 @@ def _build_middleware_stack(
     # and read from, that project's own memory only.
     from novacode_cli.hermes.memory_tiers import project_memory_key
 
-    # A sandbox may name the project it holds (`project_id`); otherwise each
-    # sandbox instance is its own project. The name matters when the same work
-    # is opened in a fresh sandbox: keyed by instance, a second run would count
-    # as a second project and "confirm" its own lessons as general.
-    _sandbox_project = (
-        (getattr(sandbox, "project_id", None) or getattr(sandbox, "id", None))
-        if sandbox is not None
-        else None
-    )
-    _project_key = project_memory_key(workspace_root, _sandbox_project)
+    _project_key = _session_project_key(workspace_root, sandbox)
     _base_memory_model = model if isinstance(model, BaseChatModel) else None
 
     def resolve_memory_model(state: Mapping[str, Any]) -> BaseChatModel | None:
