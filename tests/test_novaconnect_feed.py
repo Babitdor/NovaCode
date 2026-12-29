@@ -314,3 +314,32 @@ def test_a_plan_reaches_the_phone_as_its_markdown_on_one_card() -> None:
         assert (await decision)["response"]["approved"] is True
 
     asyncio.run(run())
+
+
+def test_a_voice_note_can_ride_in_the_send(monkeypatch) -> None:
+    """`audioData` carries a short note inline, saving the upload's round trip."""
+    from novacode_cli.remote import voice_notes
+
+    heard: list[bytes] = []
+
+    async def transcribe(data: bytes, **_kwargs) -> str:
+        heard.append(data)
+        return "open the settings"
+
+    monkeypatch.setattr(voice_notes, "transcribe_voice_note", transcribe)
+
+    async def scenario():
+        bridge, queue = _bridge()
+        hello = await bridge.call({"id": 1, "method": "initialize"})
+        assert hello["result"]["capabilities"]["inlineAudio"]
+        note = base64.b64encode(b"m4a bytes").decode()
+        sent, error = await _tool(bridge, "send_message", audioData=note)
+        assert not error and sent["text"] == "open the settings"
+        assert heard == [b"m4a bytes"]
+        assert queue.get_nowait().text == "open the settings"
+        page, _ = await _tool(bridge, "read_task", since=0)
+        assert page["items"][-1]["voice"] is True
+        _, error = await _tool(bridge, "send_message", audioData="not base64!")
+        assert error
+
+    asyncio.run(scenario())

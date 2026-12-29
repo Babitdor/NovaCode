@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "novacode-cli"
-version = "1.2.164"
+version = "1.2.165"
 description = "Agentic Coding Tool that runs in your terminal"
 authors = [{ name = "Babitdor", email = "babitdorbryan14@gmail.com" }]
 readme = {file = "README.md", content-type = "text/markdown"}
@@ -123,6 +123,13 @@ voice = [
     "silero-vad>=5.1",         # VAD (utterance endpointing)
     "piper-tts>=1.2.0",        # TTS
     "sounddevice>=0.4.6",      # microphone capture + playback
+]
+# Optional, heavy (~2 GB): NVIDIA's cuBLAS and cuDNN, so faster-whisper runs on
+# an NVIDIA GPU (a second of speech in well under a second) instead of the CPU.
+# Nova finds them inside its own environment; no CUDA install needed.
+voice-gpu = [
+    "nvidia-cublas-cu12; sys_platform == 'win32' or sys_platform == 'linux'",
+    "nvidia-cudnn-cu12>=9,<10; sys_platform == 'win32' or sys_platform == 'linux'",
 ]
 # Optional, heavy: Orpheus LLM-based TTS (CPU via llama.cpp). Opt-in — kept out
 # of [voice] because it pulls a ~2GB model. orpheus-cpp imports llama-cpp-python

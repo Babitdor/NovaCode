@@ -9,7 +9,11 @@ The model is loaded lazily and cached; transcription is blocking, so callers use
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import logging
+import os
+import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -42,21 +46,61 @@ def _hf_repo_for(model_size: str) -> str:
 def _resolve_device(device: str) -> tuple[str, str]:
     """Map a requested device to a concrete ``(device, compute_type)`` pair.
 
-    ``"auto"`` uses CUDA (float16) when available, else CPU (int8).
+    ``"auto"`` uses CUDA when CTranslate2 sees an NVIDIA GPU, else CPU (int8).
+    The probe asks CTranslate2 itself, not PyTorch: a CPU-only torch build (the
+    common install) reported no GPU, and Whisper ran ~45x slower on the CPU.
+    On the GPU, int8 weights with float16 maths: as accurate here, and faster
+    and lighter than float16 on a laptop card.
     """
     if device in ("cuda", "gpu"):
-        return "cuda", "float16"
+        return "cuda", "int8_float16"
     if device == "cpu":
         return "cpu", "int8"
-    # auto
     try:
-        import torch
+        import ctranslate2
 
-        if torch.cuda.is_available():
-            return "cuda", "float16"
+        if ctranslate2.get_cuda_device_count() > 0:
+            return "cuda", "int8_float16"
     except Exception:  # noqa: BLE001 — best-effort hardware probe; any failure ⇒ CPU
         logger.debug("CUDA probe failed; using CPU", exc_info=True)
     return "cpu", "int8"
+
+
+def _load_cuda_libraries() -> None:
+    """Make the NVIDIA wheels' cuBLAS and cuDNN (the ``voice-gpu`` extra) loadable.
+
+    CTranslate2 opens them by name when it first runs on the GPU, which finds
+    nothing inside a virtual environment: put their folders on the search path
+    and load the main ones now, by full path. A no-op without the wheels.
+    """
+    try:
+        import nvidia
+    except ImportError:
+        return
+    windows = sys.platform == "win32"
+    for root in map(Path, getattr(nvidia, "__path__", [])):
+        for package in ("cublas", "cudnn"):
+            folder = root / package / ("bin" if windows else "lib")
+            if not folder.is_dir():
+                continue
+            if windows:
+                os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"
+                os.add_dll_directory(str(folder))
+            pattern = "*64_*.dll" if windows else "lib*.so.*"
+            main = ("cublas", "cudnn64") if windows else ("libcublas", "libcudnn.so")
+            for library in sorted(folder.glob(pattern)):
+                if not library.name.startswith(main):
+                    continue
+                if windows:
+                    ctypes.WinDLL(str(library))
+                else:
+                    ctypes.CDLL(str(library), mode=ctypes.RTLD_GLOBAL)
+
+
+def _gpu_hint() -> str:
+    from novacode_cli.install_commands import install_command
+
+    return install_command(["nvidia-cublas-cu12", "nvidia-cudnn-cu12"], "voice-gpu")
 
 
 class Transcriber:
@@ -100,9 +144,32 @@ class Transcriber:
 
     def _ensure_model(self) -> None:
         if self._model is None:
+            import numpy as np
             from faster_whisper import WhisperModel
 
             device, compute_type = _resolve_device(self._device_pref)
+            if device == "cuda":
+                try:
+                    _load_cuda_libraries()
+                    model = WhisperModel(self._model_size, device=device, compute_type=compute_type)
+                    # The GPU libraries load at the first encode, not at load:
+                    # run one on silence so a missing one shows up now.
+                    silence = np.zeros(16_000, np.float32)
+                    list(model.transcribe(silence, language=self._language, beam_size=1)[0])
+                except Exception as exc:  # any GPU failure falls back to the CPU
+                    if self._device_pref in ("cuda", "gpu"):
+                        raise
+                    logger.warning(
+                        "Whisper cannot use the GPU (%s); transcribing on the CPU, which is "
+                        "much slower. For the GPU, install NVIDIA's libraries: %s",
+                        exc,
+                        _gpu_hint(),
+                    )
+                    device, compute_type = "cpu", "int8"
+                else:
+                    logger.info("Loaded Faster-Whisper '%s' on the GPU", self._model_size)
+                    self._model = model
+                    return
             logger.info(
                 "Loading Faster-Whisper '%s' on %s (%s)",
                 self._model_size,

@@ -606,8 +606,8 @@ class MobileBridge:
     async def _attach(self, peer: peers.Peer, args: dict) -> dict:
         """Attachments arrive here before the phone says which session gets them: pass them on."""
 
-        async def pass_on(upload_id: object) -> str:
-            encoded = base64.b64encode(self._take(upload_id)).decode()
+        async def pass_on(data: bytes) -> str:
+            encoded = base64.b64encode(data).decode()
             remote = None
             for start in range(0, max(len(encoded), 1), UPLOAD_CHUNK):
                 piece = {"data": encoded[start : start + UPLOAD_CHUNK]}
@@ -619,9 +619,11 @@ class MobileBridge:
 
         sent = dict(args)
         if isinstance(args.get("images"), list):
-            sent["images"] = [await pass_on(upload) for upload in args["images"]]
-        if args.get("audio") is not None:
-            sent["audio"] = await pass_on(args["audio"])
+            sent["images"] = [await pass_on(self._take(upload)) for upload in args["images"]]
+        if args.get("audio") is not None or args.get("audioData") is not None:
+            # A follower may be an older Nova: an inline note goes over as an upload.
+            sent.pop("audioData", None)
+            sent["audio"] = await pass_on(self._audio_of(args))
         return sent
 
     async def _route(self, name: str, args: dict):
@@ -828,6 +830,16 @@ class MobileBridge:
         upload["at"] = now
         return {"id": upload_id, "size": len(upload["data"])}
 
+    def _audio_of(self, args: dict) -> bytes:
+        """A voice note sent inline (`audioData`, base64: one round trip fewer) or uploaded."""
+        data = args.get("audioData")
+        if not isinstance(data, str):
+            return self._take(args.get("audio"))
+        try:
+            return base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("The voice note arrived damaged; record it again.") from None
+
     def _take(self, upload_id: object) -> bytes:
         upload = self._uploads.pop(upload_id, None) if isinstance(upload_id, str) else None
         if upload is None:
@@ -875,14 +887,15 @@ class MobileBridge:
             image_id = secrets.token_hex(8)
             self._images[image_id] = data
             shown.append(image_id)
-        if args.get("audio") is not None:
+        voice = args.get("audio") is not None or args.get("audioData") is not None
+        if voice:
             from novacode_cli.remote.voice_notes import (
                 VoiceNotesUnavailable,
                 VoiceNoteTooLong,
                 transcribe_voice_note,
             )
 
-            audio = self._take(args.get("audio"))
+            audio = self._audio_of(args)
             try:
                 spoken = (await transcribe_voice_note(audio)).strip()
             except (VoiceNotesUnavailable, VoiceNoteTooLong) as exc:
@@ -902,7 +915,7 @@ class MobileBridge:
         if not was_running:
             feed.begin_turn()
         if not clearing:
-            feed.add("user", text=text, images=shown, voice=args.get("audio") is not None)
+            feed.add("user", text=text, images=shown, voice=voice)
         message = self._target(feed)
         message.text = text
         message.user_name = "Phone"
@@ -931,6 +944,7 @@ class MobileBridge:
                     "novaconnect": 2,
                     "push": self.relay is not None,
                     "jobs": True,
+                    "inlineAudio": True,
                 },
             }
             return {"jsonrpc": "2.0", "id": cid, "result": result}
