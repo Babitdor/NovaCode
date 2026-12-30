@@ -72,6 +72,7 @@ ROUTE_KEY = {
     "set_mode": "taskId",
     "close_task": "taskId",
     "warm_voice": "taskId",
+    "read_usage": "taskId",
     "launch_options": "host",
     "create_task": "host",
     "read_image": "id",
@@ -665,7 +666,7 @@ class MobileBridge:
         if name == "list_commands":
             return {"commands": self._menu}
         if name == "read_usage":
-            return await self._usage()
+            return await self._usage(args.get("taskId"))
         if name == "read_task":
             feed = self._feed_of(args.get("taskId"))
             body = {
@@ -733,8 +734,18 @@ class MobileBridge:
             return self._job_tool(name, args)
         raise ValueError(f"{name} is not available from NovaCode")
 
-    async def _usage(self) -> dict:
-        """What ``/usage`` shows, plus the main session's context window."""
+    def _tracker_of(self, feed: Feed):
+        """*feed*'s own context counter: each TUI pane keeps one; the app holds the front pane's."""
+        app = self.app
+        pane = next((p for p in getattr(app, "_panes", ()) if p.sid == feed.sid), None)
+        if pane is None and feed.sid != ROOT:
+            return None
+        if pane is None or pane is getattr(app, "_active_pane", None):
+            return getattr(app, "token_tracker", None)
+        return pane.state.get("token_tracker")
+
+    async def _usage(self, task_id: object = None) -> dict:
+        """What ``/usage`` shows, plus the context window of the session *task_id*."""
         from novacode_cli.commands.provider_usage import all_usage
 
         found = await asyncio.to_thread(all_usage)
@@ -752,10 +763,14 @@ class MobileBridge:
                 for usage in found
             ]
         }
-        tracker = getattr(self.app, "token_tracker", None)
+        try:
+            feed = self._feed_of(task_id)
+        except ValueError:  # closed since the phone asked: the plans still show
+            return value
+        tracker = self._tracker_of(feed)
         if tracker is not None and tracker.context_window_size:
             value["context"] = {
-                "title": self._feed_of(None).title,
+                "title": feed.title,
                 "used": tracker.current_context,
                 "window": tracker.context_window_size,
             }

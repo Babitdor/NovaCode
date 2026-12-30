@@ -343,3 +343,38 @@ def test_a_voice_note_can_ride_in_the_send(monkeypatch) -> None:
         assert error
 
     asyncio.run(scenario())
+
+
+def test_each_session_shows_its_own_context_window(monkeypatch) -> None:
+    """The usage ring reads the open session's context, not the pane in front."""
+    from novacode_cli.commands import provider_usage
+
+    monkeypatch.setattr(provider_usage, "all_usage", list)
+
+    def tracker(used: int) -> SimpleNamespace:
+        return SimpleNamespace(current_context=used, context_window_size=200_000)
+
+    async def scenario():
+        bridge, _ = _bridge()
+        await bridge.ensure_session_topic("root", "s0", "main")
+        await bridge.ensure_session_topic("pane-2", "s1", "Refactor")
+        root = SimpleNamespace(sid="root", state={})
+        pane = SimpleNamespace(sid="pane-2", state={"token_tracker": tracker(50_000)})
+        # The root pane is in front, so the app holds its counter.
+        bridge.app = SimpleNamespace(
+            _panes=[root, pane], _active_pane=root, token_tracker=tracker(9_000)
+        )
+        main, _ = await _tool(bridge, "read_usage")
+        other, _ = await _tool(bridge, "read_usage", taskId="pane-2")
+        assert main["context"]["used"] == 9_000 and main["context"]["title"] == "NovaCode"
+        assert other["context"] == {"title": "Refactor", "used": 50_000, "window": 200_000}
+        # Switched: the app now holds pane-2's counter, and the root's is saved on its pane.
+        root.state["token_tracker"] = bridge.app.token_tracker
+        bridge.app._active_pane, bridge.app.token_tracker = pane, tracker(51_000)
+        main, _ = await _tool(bridge, "read_usage", taskId="cli")
+        other, _ = await _tool(bridge, "read_usage", taskId="pane-2")
+        assert (main["context"]["used"], other["context"]["used"]) == (9_000, 51_000)
+        closed, error = await _tool(bridge, "read_usage", taskId="gone")
+        assert not error and closed == {"plans": []}
+
+    asyncio.run(scenario())
