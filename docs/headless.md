@@ -139,3 +139,18 @@ headless.
 Fail-closed by default: policy-allowed actions run, everything needing a human
 is rejected unless `--auto-approve` (one-shot) or answered over pipe
 (`approval` frames). `--deny-tools` rejects everything.
+
+## Model only: `--mode pipe --no-tools`
+
+```
+nova --mode pipe --no-tools [--model provider:model]
+```
+
+For an application that only needs your configured model and runs any actions
+itself. No agent is built, so there are no tools, MCP servers, plugins or file
+access, and no workspace approval. The other pipe flags do not apply.
+
+Input frames: `prompt` (`id`, `content`, optional `system` and `images`),
+`cancel`, `ping`, `shutdown`. Output frames: `ready` (with `tools: false`),
+`started`, `reasoning_delta`, `text_delta`, `error`, `done`, `stopped`. The last six
+exchanges are kept as context, without their images.

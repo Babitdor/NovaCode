@@ -2008,6 +2008,14 @@ def cli_main() -> None:
         if getattr(args, "safe_ui", False):
             os.environ["NOVA_SAFE_UI"] = "1"
 
+        # A model-only pipe builds no agent, so nothing below applies to it.
+        if args.mode == "pipe" and args.no_tools:
+            from novacode_cli.headless import complete
+
+            # os._exit: the thread blocked on stdin would crash a normal shutdown on
+            # Windows. Frames are written unbuffered, so nothing is lost.
+            os._exit(complete.run(args.model, _setup_headless_io()))
+
         # Nova's own specialists live as editable files in ~/.nova/agents/.
         from novacode_cli.config.config import seed_builtin_agents
 

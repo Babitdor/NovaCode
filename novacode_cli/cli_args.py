@@ -606,6 +606,12 @@ def parse_args() -> argparse.Namespace:  # noqa: PLR0912, PLR0915 — one existi
         help="Persistent JSONL interface for remote-app bridges: --mode pipe",
     )
     parser.add_argument("--headless", action="store_true", help="Alias for --mode pipe")
+    parser.add_argument(
+        "--no-tools",
+        action="store_true",
+        help="Pipe mode only: stream the model's replies with no agent, tools, MCP "
+        "servers or file access, for hosts that act on the text themselves.",
+    )
     parser.add_argument("--input-format", choices=("jsonl", "text"), default="jsonl")
     parser.add_argument("--startup-timeout", type=positive_seconds, default=120)
     parser.add_argument("--request-timeout", type=positive_seconds, default=None)
@@ -787,6 +793,8 @@ def parse_args() -> argparse.Namespace:  # noqa: PLR0912, PLR0915 — one existi
             "Pipe mode cannot use --print, subcommands, --session-worker, --resume, "
             "or --import; resume with --continue <id>"
         )
+    if args.no_tools and args.mode != "pipe":
+        parser.error("--no-tools requires --mode pipe")
     if args.model and (":" not in args.model or not all(args.model.split(":", 1))):
         parser.error("--model requires provider:model")
     if args.mode == "pipe" and (args.timeout or args.max_turns or args.include_partial_messages):
