@@ -86,7 +86,7 @@ def test_cli_success_reads_updated_version_after_install(monkeypatch, capsys):
     )
     monkeypatch.setattr(updates, "detect_installation", lambda: updates.Installation("9.8.6", "uv-tool"))
 
-    def install(progress):
+    def install(progress, _target=""):
         nonlocal installed
         installed = True
         return True
@@ -106,7 +106,7 @@ def test_failed_update_keeps_progress_and_does_not_show_success(monkeypatch, cap
         updates, "check_for_update", lambda **kwargs: updates.UpdateStatus(True, "old", "new")
     )
 
-    def install(progress):
+    def install(progress, _target=""):
         print("Installer diagnostics")
         raise subprocess.CalledProcessError(1, "installer")
 

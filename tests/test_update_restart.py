@@ -229,11 +229,16 @@ def test_handoff_wait_without_a_parent_is_a_no_op(monkeypatch):
     assert updates.HANDOFF_PID_ENV not in os.environ
 
 
-@pytest.mark.parametrize(("update_code", "relaunched"), [(0, True), (1, False), (130, False)])
+@pytest.mark.parametrize(
+    ("update_code", "starts", "relaunched"),
+    [(0, True, True), (1, True, True), (1, False, False), (130, True, False)],
+)
 def test_the_clean_updater_waits_then_updates_then_restarts(
-    monkeypatch, capsys, update_code, relaunched
+    monkeypatch, capsys, update_code, starts, relaunched
 ):
+    """A failed update restarts Nova only when the environment still imports it."""
     calls = []
+    monkeypatch.setattr(updates, "_still_starts", lambda: starts)
     monkeypatch.setenv(updates.CLEAN_UPDATE_ENV, "1")
     monkeypatch.setenv(updates.RESTART_SESSION_ENV, "s1")
     monkeypatch.setenv(updates.CONTINUE_ENV, "1")
@@ -266,7 +271,7 @@ def test_restarting_update_says_it_restarts(monkeypatch, capsys):
         updates, "check_for_update", lambda **_kw: updates.UpdateStatus(True, "1.0", "1.1")
     )
     monkeypatch.setattr(updates, "detect_installation", lambda: updates.Installation("1.0", "uv-tool"))
-    monkeypatch.setattr(updates, "install_update", lambda progress: True)
+    monkeypatch.setattr(updates, "install_update", lambda progress, _target="": True)
     monkeypatch.setattr(updates, "installed_version", lambda _python: "1.1")
     from novacode_cli import update_ui
 

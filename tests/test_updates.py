@@ -144,10 +144,11 @@ def test_update_uses_original_manager(
     U.install_update()
     arguments = run.call_args.args[0]
     if kind == "uv-tool":
-        expected = ["uv", "tool", "upgrade", "novacode-cli", "--compile-bytecode"]
-        if U.sys.platform == "win32":
-            expected.extend(["--reinstall-package", "novacode-cli"])
-        assert arguments == expected
+        # Reinstalling just Nova refetches its version list: a fresh release is seen.
+        assert arguments == [
+            "uv", "tool", "upgrade", "novacode-cli", "--compile-bytecode",
+            "--reinstall-package", "novacode-cli",
+        ]
     elif kind == "git":
         assert "--force-reinstall" in arguments
         assert "git+https://github.com/Babitdor/NovaCode.git@main" in arguments[-1]
@@ -386,7 +387,7 @@ def test_update_command_rejects_a_version_below_the_advertised_release(
 ) -> None:
     monkeypatch.setattr(U, "detect_installation", lambda: U.Installation("1.0", "uv-tool"))
     monkeypatch.setattr(U, "check_for_update", lambda **_: U.UpdateStatus(True, "1.0", "1.2"))
-    monkeypatch.setattr(U, "install_update", lambda _progress: changed)
+    monkeypatch.setattr(U, "install_update", lambda _progress, _target="": changed)
     monkeypatch.setattr(U, "installed_version", lambda _python: "1.1" if changed else "1.0")
 
     assert U.update_main([]) == 1
@@ -403,7 +404,89 @@ def test_a_failed_step_prints_its_output_then_the_error(
         U, "check_for_update", lambda **_kw: U.UpdateStatus(available=True, current="a", latest="b")
     )
     command = [sys.executable, "-c", "print('resolving'); print('error: no network'); raise SystemExit(3)"]
-    monkeypatch.setattr(U, "install_update", lambda progress: U._run(command, progress=progress))
+    monkeypatch.setattr(U, "install_update", lambda progress, _target="": U._run(command, progress=progress))
     assert U.update_main([]) == 1
     err = capsys.readouterr().err
     assert "error: no network" in err and err.index("no network") < err.index("Update failed")
+
+
+def _receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requirements: str) -> None:
+    (tmp_path / "uv-receipt.toml").write_text(
+        f'[tool]\nrequirements = [{requirements}]\npython = "3.14"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(U.sys, "prefix", str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("specifier", "target", "held"),
+    [
+        ("", "1.2.169", False),
+        ("==1.2.168", "1.2.169", True),
+        ("==1.2.168", "", True),  # no target to test: any pin counts
+        (">=1.2.100", "1.2.169", False),
+        (">=1.2.100", "", False),
+        ("<1.3", "1.2.169", False),
+        ("<1.3", "1.3.0", True),
+    ],
+)
+def test_a_pinned_receipt_is_held_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, specifier: str, target: str, held: bool
+) -> None:
+    _receipt(tmp_path, monkeypatch, f'{{ name = "novacode-cli", specifier = "{specifier}" }}')
+    assert U._held_back(target) is held
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_a_pinned_install_installs_the_release_with_its_extras_python_and_packages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, platform: str
+) -> None:
+    """`uv tool upgrade` obeys an exact pin ("Nothing to upgrade"), so the release is installed."""
+    _receipt(
+        tmp_path,
+        monkeypatch,
+        '{ name = "novacode-cli", extras = ["voice", "voice-gpu"], specifier = "==1.2.168" }, '
+        '{ name = "rich", specifier = ">=13" }',
+    )
+    monkeypatch.setattr(U.sys, "platform", platform)
+    monkeypatch.setattr(U, "detect_installation", lambda: U.Installation("1.2.168", "uv-tool"))
+    monkeypatch.setattr(U, "_vcs_requirement", lambda: "")
+    monkeypatch.setattr(U, "_move_launchers_aside", lambda _uv: [])
+    monkeypatch.setattr(U, "_cache_path", lambda: tmp_path / "cache.json")
+    monkeypatch.setattr(U.shutil, "which", lambda _name: "uv")
+    states = iter([("1.2.168", ""), ("1.2.169", "")])
+    monkeypatch.setattr(U, "_installed_state", lambda: next(states))
+    run = Mock(return_value="")
+    monkeypatch.setattr(U, "_run", run)
+
+    assert U.install_update(target="1.2.169") is True
+
+    arguments = run.call_args.args[0]
+    python = f"{sys.version_info[0]}.{sys.version_info[1]}"  # Nova's own, not the receipt's or uv's
+    assert arguments[:4] == ["uv", "tool", "install", "novacode-cli[voice,voice-gpu]>=1.2.169"]
+    assert arguments[4:8] == ["--python", python, "--with", "rich>=13"]
+    assert "--refresh-package" in arguments and "--upgrade-package" in arguments
+    assert ("--reinstall-package" in arguments) is (platform == "win32")
+
+
+def test_a_custom_extra_package_is_not_dropped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _receipt(
+        tmp_path,
+        monkeypatch,
+        '{ name = "novacode-cli", specifier = "==1.0" }, '
+        '{ name = "tool", git = "https://example.com/tool.git" }',
+    )
+    with pytest.raises(ValueError, match="custom source"):
+        U._with_arguments()
+
+
+@pytest.mark.parametrize(
+    ("text", "in_use"),
+    [
+        ("error: failed to remove file x.pyd: Access is denied. (os error 5)", True),
+        ("The process cannot access the file because it is being used by another process", True),
+        ("Expected NovaCode 1.2.169 or newer, but uv left 1.2.168 installed.", False),
+        ("No solution found when resolving tool dependencies", False),
+    ],
+)
+def test_only_a_file_in_use_suggests_closing_other_windows(text: str, in_use: bool) -> None:
+    assert U._file_in_use(text) is in_use

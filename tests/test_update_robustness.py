@@ -55,7 +55,8 @@ def test_registry_tool_install_still_upgrades(monkeypatch: pytest.MonkeyPatch) -
     U.install_update()
 
     assert run.call_args.args[0] == [
-        "uv", "tool", "upgrade", "novacode-cli", "--compile-bytecode"
+        "uv", "tool", "upgrade", "novacode-cli", "--compile-bytecode",
+        "--reinstall-package", "novacode-cli",
     ]
 
 

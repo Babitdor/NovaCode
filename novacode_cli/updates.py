@@ -343,6 +343,15 @@ def _restore_launchers(moved: list[tuple[Path, Path]]) -> None:
                 aside.rename(launcher)
 
 
+def _file_in_use(text: str) -> bool:
+    """Whether an installer's error is Windows refusing a file another process holds."""
+    text = text.casefold()
+    return any(
+        sign in text
+        for sign in ("os error 32", "os error 5)", "being used by another process", "access is denied")
+    )
+
+
 def _uv_entrypoint_is_locked(error: subprocess.CalledProcessError) -> bool:
     """Identify uv failing only when it copies an entrypoint in use on Windows."""
     output = str(error.output or "").casefold()
@@ -351,14 +360,17 @@ def _uv_entrypoint_is_locked(error: subprocess.CalledProcessError) -> bool:
     )
 
 
-def install_update(progress: Progress | None = None) -> bool:
-    """Update with the original manager; return whether anything changed."""
+def install_update(progress: Progress | None = None, target: str = "") -> bool:
+    """Update with the original manager; return whether anything changed.
+
+    *target* is the release the check found, when it found one.
+    """
     with installation_lock(exclusive=True):
         check_update_blockers()
-        return _install_update(progress)
+        return _install_update(progress, target)
 
 
-def _install_update(progress: Progress | None = None) -> bool:
+def _install_update(progress: Progress | None = None, target: str = "") -> bool:
     """Mutate packages only while this installer owns the environment."""
     progress = progress or Progress()
     installation = detect_installation()
@@ -408,13 +420,27 @@ def _install_update(progress: Progress | None = None) -> bool:
                 uv, "tool", "install", "--force", "--reinstall", "--compile-bytecode",
                 requirement,
             ]
+        elif _held_back(target):
+            # A pinned receipt: install the release instead, which also loosens the
+            # pin so a plain `uv tool upgrade` works afterwards. Same Python and extras.
+            arguments = [
+                uv, "tool", "install", _tool_requirement(f">={target or installation.version}"),
+                "--python", _running_python(), *_with_arguments(), "--compile-bytecode",
+                # PyPI lets uv reuse its list of versions for 10 minutes: a release
+                # minutes old would not be in it.
+                "--refresh-package", "novacode-cli", "--upgrade-package", "novacode-cli",
+            ]
+            if sys.platform == "win32":
+                arguments.extend(["--reinstall-package", "novacode-cli"])
         else:
             # Precompiled, so the first launch after an update does not compile every module.
-            arguments = [uv, "tool", "upgrade", "novacode-cli", "--compile-bytecode"]
-            if sys.platform == "win32":
-                # Reinstall just Nova so uv repairs a launcher even when an earlier
-                # failed update already advanced the installed package's version.
-                arguments.extend(["--reinstall-package", "novacode-cli"])
+            # Reinstalling just Nova makes uv fetch its version list again (`tool
+            # upgrade` has no --refresh-package), so a release minutes old is seen;
+            # on Windows it also repairs a launcher an earlier failed update left.
+            arguments = [
+                uv, "tool", "upgrade", "novacode-cli", "--compile-bytecode",
+                "--reinstall-package", "novacode-cli",
+            ]
         before = _installed_state()
         moved: list[tuple[Path, Path]] = []
         if sys.platform == "win32":
@@ -450,20 +476,78 @@ def _install_update(progress: Progress | None = None) -> bool:
     return changed
 
 
-def _receipt_requirement(version: str) -> tuple[str, str | None]:
-    """``novacode-cli[extras]==version`` as this uv tool was installed, and its Python."""
+def _receipt_requirements() -> list[dict]:
+    """The requirements this uv tool was installed with, from its receipt; empty when unreadable."""
     import tomllib
 
-    extras: list[str] = []
-    python = None
-    with suppress(OSError, ValueError):
+    with suppress(OSError, ValueError, KeyError, TypeError):
         tool = tomllib.loads((Path(sys.prefix) / "uv-receipt.toml").read_text("utf-8"))["tool"]
-        python = tool.get("python")
-        for requirement in tool.get("requirements", []):
-            if requirement.get("name") == "novacode-cli":
-                extras = [str(e) for e in requirement.get("extras", [])]
-    named = "novacode-cli" + (f"[{','.join(extras)}]" if extras else "")
-    return f"{named}=={version}", python
+        return [r for r in tool.get("requirements", []) if isinstance(r, dict)]
+    return []
+
+
+def _running_python() -> str:
+    """This environment's Python as ``3.11``: uv must keep the tool on it, not its own default."""
+    return f"{sys.version_info[0]}.{sys.version_info[1]}"
+
+
+def _tool_requirement(specifier: str) -> str:
+    """``novacode-cli[extras]<specifier>`` with the extras this uv tool was installed with."""
+    extras = next(
+        ([str(e) for e in r.get("extras", [])] for r in _receipt_requirements()
+         if r.get("name") == "novacode-cli"),
+        [],
+    )
+    return "novacode-cli" + (f"[{','.join(extras)}]" if extras else "") + specifier
+
+
+def _receipt_requirement(version: str) -> tuple[str, str]:
+    """``novacode-cli[extras]==version`` as this uv tool was installed, and its Python."""
+    return _tool_requirement(f"=={version}"), _running_python()
+
+
+def _held_back(target: str) -> bool:
+    """Whether the receipt pins novacode-cli below *target*, so ``uv tool upgrade`` cannot move it.
+
+    An exact install (``uv tool install novacode-cli==1.2.168``) records its pin,
+    and ``uv tool upgrade`` obeys it: "Nothing to upgrade", forever. With no
+    target to test against, any pinning operator counts.
+    """
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
+    from packaging.version import InvalidVersion, Version
+
+    spec = next(
+        (str(r.get("specifier") or "") for r in _receipt_requirements()
+         if r.get("name") == "novacode-cli"),
+        "",
+    ).strip()
+    if not spec:
+        return False
+    with suppress(InvalidSpecifier, InvalidVersion):
+        if target:
+            return not SpecifierSet(spec).contains(Version(target), prereleases=True)
+    return any(operator in spec for operator in ("==", "<", "~="))
+
+
+def _with_arguments() -> list[str]:
+    """``--with`` for each other package the receipt holds, so a reinstall keeps them."""
+    arguments = []
+    for requirement in _receipt_requirements():
+        name = str(requirement.get("name", ""))
+        if not name or name == "novacode-cli":
+            continue
+        if set(requirement) - {"name", "extras", "specifier", "marker"}:
+            # ponytail: a --with from Git, a URL or a folder is not rebuilt here.
+            _fail(
+                f"NovaCode was installed with {name} from a custom source. "
+                "Reinstall it with uv tool install to update."
+            )
+        extras = [str(e) for e in requirement.get("extras", [])]
+        spec = name + (f"[{','.join(extras)}]" if extras else "") + str(requirement.get("specifier") or "")
+        if requirement.get("marker"):
+            spec += f"; {requirement['marker']}"
+        arguments += ["--with", spec]
+    return arguments
 
 
 _UV_SIZE = re.compile(r"^Downloading (\S+) \(([\d.]+)\s*([KMG]?i?B)\)")
@@ -562,7 +646,11 @@ def prefetch_update(
             "UV_TOOL_BIN_DIR": str(Path(scratch, "bin")),
             "NO_COLOR": "1",
         }
-        command = [uv, "tool", "install", requirement, *(["--python", python] if python else [])]
+        # Fresh metadata for Nova: uv may still hold a version list from before the release.
+        command = [
+            uv, "tool", "install", requirement, "--python", python,
+            "--refresh-package", "novacode-cli",
+        ]
         try:
             run_command(command, meter, timeout=timeout, env=env)  # type: ignore[arg-type]
         except CommandFailed as error:
@@ -648,8 +736,8 @@ def _update_with_progress(*, restarting: bool = False) -> int:
                 "could not check, updating anyway" if status.error
                 else f"{status.current[:12]} → {status.latest[:12]}"
             )
-            changed = install_update(progress)
-        verify_target = status.available and not status.error and not installation.revision
+            verify_target = status.available and not status.error and not installation.revision
+            changed = install_update(progress, status.latest if verify_target else "")
         new = installed_version(sys.executable) if changed or verify_target else old
         if verify_target:
             from packaging.version import InvalidVersion, Version
@@ -659,7 +747,7 @@ def _update_with_progress(*, restarting: bool = False) -> int:
             except InvalidVersion:
                 reached_target = False
             if not reached_target:
-                _fail(f"Expected NovaCode {status.latest} or newer, but found {new}.")
+                _fail(f"Expected NovaCode {status.latest} or newer, but uv left {new} installed.")
         if changed:
             from novacode_cli.brand import wordmark
 
@@ -678,8 +766,8 @@ def _update_with_progress(*, restarting: bool = False) -> int:
         if isinstance(log, str) and log.strip():
             print("\n".join(log.strip().splitlines()[-30:]), file=sys.stderr)
         print(f"\nUpdate failed: {error}", file=sys.stderr)
-        if sys.platform == "win32":
-            print("If a file was in use, close other Nova windows and run nova update again.", file=sys.stderr)
+        if sys.platform == "win32" and _file_in_use(f"{error}\n{log or ''}"):
+            print("A file was in use: close other Nova windows and run nova update again.", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return EXIT_INTERRUPTED
@@ -690,8 +778,8 @@ def restart_after_update() -> int:
 
     On Windows uv cannot remove a native extension this process has mapped, so
     the update is handed to a fresh interpreter that waits for this one to exit.
-    That interpreter also restarts Nova; if the update fails it leaves the shell
-    instead of starting an environment that may no longer import.
+    That interpreter also restarts Nova; if the update fails it restarts only an
+    environment that still imports, and otherwise leaves the shell.
 
     Elsewhere the update runs here (as before): a failed update restarts the
     current version so the user is never left at a bare prompt.
@@ -767,10 +855,28 @@ def _update_after_exit() -> int:
         print("\nThe installation is unchanged. Resuming this session…", file=sys.stderr)
         return _relaunch(session, continue_turn=continue_turn)
     if code:
+        if _still_starts():
+            # Most failures leave the installation untouched (no network, a version
+            # uv could not find): nothing is gained by leaving the user at a prompt.
+            print("\nThe update did not finish. Starting Nova again…", file=sys.stderr)
+            return _relaunch(session, continue_turn=continue_turn)
         print("\nNova was not restarted: the update did not finish.", file=sys.stderr)
         print("Run `nova update` to retry.", file=sys.stderr)
         return code
     return _relaunch(session, continue_turn=continue_turn)
+
+
+def _still_starts() -> bool:
+    """Whether this environment still imports Nova, after an update that failed partway."""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", "import novacode_cli.main"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=180,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
 
 
 def _wait_for_handoff(timeout_ms: int = 60_000) -> None:

@@ -62,7 +62,9 @@ def test_it_installs_the_same_extras_and_python_into_a_scratch_tool_folder(uv_to
         "install",
         "novacode-cli[voice,bedrock]==1.2.114",
         "--python",
-        "3.11",
+        f"{sys.version_info[0]}.{sys.version_info[1]}",  # the Python Nova runs on
+        "--refresh-package",
+        "novacode-cli",  # a release minutes old is not in uv's cached version list
     ]
     # Never the real tool folder or launchers: the running Nova stays untouched.
     assert "nova-update-" in env["UV_TOOL_DIR"]
